@@ -1248,7 +1248,7 @@ using std::int32_t; using std::int64_t;
       const uint32_t shift = 8 * (16 - digits); // 0..88
       const uint64_t wide = b >> (shift & 63);
       const uint64_t both = (a >> (shift & 63)) | ((b << 1) << (~shift & 63));
-      a = shift & 64 ? wide : both;
+      a = both ^ ((both ^ wide) & (0 - uint64_t(shift >> 6))); // no branch, please
       b = wide; // meaningless past the last digit
       std::memcpy(buf, &a, 8);
       std::memcpy(buf + 8, &b, 8);
