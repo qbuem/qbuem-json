@@ -121,3 +121,23 @@ TEST(NumberRounding, WholeWordPathMatchesStrtodForEveryShape) {
           }
         }
 }
+
+// ── Long tokens ───────────────────────────────────────────────────────────────
+
+TEST(LongTokens, StringsBeyond64KiB) {
+  for (size_t n : {65535u, 65536u, 65537u, 1000003u}) {
+    std::string text(n, 'x');
+    text[n / 2] = 'y';
+    const std::string json = "{\"s\":\"" + text + "\",\"" + text + "\":[1,2],\"k\":3}";
+    for (const bool relaxed : {false, true}) {
+      qbuem::Document doc;
+      auto root = relaxed ? qbuem::parse_relaxed(doc, json) : qbuem::parse(doc, json);
+      EXPECT_TRUE(root["s"].as<std::string>() == text) << n;
+      EXPECT_EQ(root[text].size(), 2u);
+      EXPECT_EQ(root["k"].as<int>(), 3);
+      EXPECT_TRUE(root.dump() == json) << n;
+      root["k"] = 4; // the other dump path
+      EXPECT_TRUE(root.dump() == json.substr(0, json.size() - 2) + "4}") << n;
+    }
+  }
+}

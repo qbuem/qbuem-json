@@ -613,17 +613,17 @@ TEST(SecurityHardening, ValidatorRejectsDeepNesting) {
   EXPECT_THROW(rfc8259::validate(json), std::runtime_error);
 }
 
-// ── INTEGRITY: tokens larger than the 16-bit length field were silently
+// ── INTEGRITY: tokens larger than the length field were silently
 // truncated (round-trip corruption).  They must now be rejected cleanly.
 TEST(DataIntegrity, OversizeStringTokenRejected) {
-  std::string big(70000, 'a');
+  std::string big(size_t{1} << 26, 'a');
   std::string json = "{\"k\":\"" + big + "\"}";
   Document doc;
   EXPECT_THROW(parse(doc, json), std::runtime_error);
 }
 
 TEST(DataIntegrity, SubMaxStringTokenRoundTrips) {
-  std::string big(60000, 'a'); // < 65535: must parse and round-trip exactly
+  std::string big(60000, 'a'); // must parse and round-trip exactly
   std::string json = "{\"k\":\"" + big + "\"}";
   Document doc;
   Value r = parse(doc, json);
@@ -632,7 +632,7 @@ TEST(DataIntegrity, SubMaxStringTokenRoundTrips) {
 }
 
 TEST(DataIntegrity, OversizeNumberTokenRejected) {
-  std::string num(70000, '1');
+  std::string num(size_t{1} << 26, '1');
   std::string json = "[" + num + "]";
   Document doc;
   EXPECT_THROW(parse(doc, json), std::runtime_error);
@@ -754,15 +754,17 @@ TEST(DataIntegrity, NexusSequenceForwardProgress) {
   EXPECT_NO_THROW({ auto r = qbuem::fuse<FuseVec>(R"({"v":[1,"x",2]})"); (void)r; });
 }
 
-// ── INTEGRITY: inserting a value whose escaped form exceeds the 64KB token
+// ── INTEGRITY: inserting a value whose escaped form exceeds the token
 // limit must not crash.  operator[] (noexcept) re-parses the inserted value
 // via get_synthetic; that parse now rejects the oversize token, and the throw
 // must not escape the noexcept accessor (previously std::terminate).
 TEST(DataIntegrity, InsertOversizeEscapedValueNoTerminate) {
   Document doc;
   Value root = parse(doc, "{}");
-  // 13000 control bytes -> each escapes to \u00XX (6 bytes) -> ~78KB token.
-  std::string big(13000, '\x01');
+  std::string some(13000, '\x01'); // 78 KB with escapes
+  root.insert("s", std::string_view(some));
+  EXPECT_EQ(root["s"].as<std::string>(), some);
+  std::string big(11500000, '\x01'); // each byte becomes \u0001: over 64 MiB
   root.insert("k", std::string_view(big));
   Value v;
   EXPECT_NO_THROW({ v = root["k"]; }); // must not terminate

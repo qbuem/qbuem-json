@@ -66,6 +66,8 @@ Windows/MSVC is intentionally unsupported by design.
 - `decoded(std::string &buffer)` returns a view and copies only if there are escapes.
 
 ### Fixed
+- **Strings longer than 64 KiB** (an image in base64, for example) were rejected by the DOM.
+  The limit is 64 MiB now, with nodes of the same size; `read<T>` and `fuse<T>` have none.
 - **DOM keys are compared by meaning** (RFC 8259 section 8.3): `root["a"]` finds a member
   written `"\u0061"`. The spelling in the document is still accepted as well.
 - `insert()` / `insert_json()` wrote a key with a quote, backslash or control character

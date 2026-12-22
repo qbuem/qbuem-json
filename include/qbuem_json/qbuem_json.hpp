@@ -220,9 +220,9 @@
  * paths.
  *
  * 4. Limits & Invariants (enforced at parse time)
- *    - Max token length: 65535 bytes. A single string or number token longer
- * than this is REJECTED (the TapeNode length field is 16 bits; accepting it
- * would silently truncate on dump). Parse returns failure / throws "Invalid
+ *    - Max token length in the DOM: TapeNode::kMaxLength (64 MiB). A longer string
+ * or number is REJECTED (it does not fit the length field of a TapeNode; accepting it
+ * would silently truncate on dump). read<T>() and fuse<T>() have no such limit. Parse returns failure / throws "Invalid
  * JSON". Whole documents may of course be far larger.
  *    - Max nesting depth: Parser::kMaxDepth (1088) for the tape engine and 1024
  * for the rfc8259 validator / Nexus skip path. Deeper input is rejected — this
@@ -604,9 +604,9 @@ QBUEM_INLINE uint64_t prefix_xor(uint64_t x) noexcept {
 // TapeNode — 8 bytes (compaction)
 //
 // meta layout (uint32_t):
-//   bits 31-24 : TapeNodeType  (8 bits, values 0-10)
-//   bits 23-16 : flags         (8 bits, currently always 0)
-//   bits 15-0  : length        (16 bits, max 65535)
+//   bits 31-28 : TapeNodeType  (values 0-10)
+//   bits 27-26 : separator that dump() writes in front: none, comma, colon
+//   bits 25-0  : length of the token, or the node count of a container
 //
 // Dropped: next_sib (4 bytes) — was written but never read.
 // Halves store operations per push(): 5 → 2.
@@ -627,35 +627,34 @@ enum class TapeNodeType : uint8_t {
 };
 
 struct TapeNode {
-  uint32_t meta;   // bits 31-24: type | bits 23-16: flags | bits 15-0: length
+  uint32_t meta;   // type << 28 | separator << 26 | length
   uint32_t offset; // byte offset into source (max 4 GB)
                    // = 8 bytes total
 
+  static constexpr uint32_t kMaxLength = (1u << 26) - 1; // 64 MiB
+
   TapeNode() = default;
 
-  // Packed-meta constructor used by push()
-  TapeNode(TapeNodeType t, uint16_t l, uint32_t o)
-      : meta((static_cast<uint32_t>(t) << 24) | static_cast<uint32_t>(l)),
-        offset(o) {}
+  static constexpr uint32_t pack(TapeNodeType t, uint32_t sep, uint32_t len) noexcept {
+    return static_cast<uint32_t>(t) << 28 | sep << 26 | len;
+  }
 
   // Field accessors — inline, zero overhead in optimised builds
   QBUEM_INLINE TapeNodeType type() const noexcept {
-    return static_cast<TapeNodeType>((meta >> 24) & 0xFFu);
+    return static_cast<TapeNodeType>(meta >> 28);
   }
-  QBUEM_INLINE uint8_t flags() const noexcept { return (meta >> 16) & 0xFFu; }
-  QBUEM_INLINE uint16_t length() const noexcept {
-    return static_cast<uint16_t>(meta & 0xFFFFu);
-  }
+  QBUEM_INLINE uint8_t separator() const noexcept { return (meta >> 26) & 3u; }
+  QBUEM_INLINE uint32_t length() const noexcept { return meta & kMaxLength; }
 };
 static_assert(sizeof(TapeNode) == 8, "TapeNode must be exactly 8 bytes");
 
 // A container's start node stores its node count (start..end inclusive) in the
 // otherwise unused length bits, so skipping it is O(1). 0 means "too large for
-// 16 bits": the reader then hops over the children, which carry their own spans.
+// the field": the reader then hops over the children, which carry their own spans.
 QBUEM_INLINE void set_container_span(TapeNode *base, uint32_t start,
                                      uint32_t next) noexcept {
   const uint32_t span = next - start;
-  if (QBUEM_LIKELY(span <= 0xFFFFu))
+  if (QBUEM_LIKELY(span <= TapeNode::kMaxLength))
     base[start].meta |= span;
 }
 
@@ -2351,7 +2350,7 @@ using std::int32_t; using std::int64_t;
       const uint64_t first = sig / 10000000000000000ULL;
       const uint64_t rest = sig - first * 10000000000000000ULL;
       const uint32_t top = uint32_t(rest / 100000000);
-#if defined(QBUEM_HAS_SIXTEEN_DIGITS)
+#if defined(QBUEM_HAS_SIXTEEN_DIGITS) && defined(__clang__) // slower with GCC 14
       const auto text = sixteen_digits(top, uint32_t(rest - uint64_t(top) * 100000000));
       const uint64_t w1 = first_eight(text), w2 = last_eight(text);
 #else
@@ -4128,9 +4127,8 @@ public:
 
     for (size_t i = 0; i < ntape; ++i) {
       const TapeNode &nd = doc_->tape[i];
-      const uint32_t meta = nd.meta;
-      const auto type = static_cast<TapeNodeType>((meta >> 24) & 0xFF);
-      const uint8_t sep = (meta >> 16) & 0xFFu;
+      const auto type = nd.type();
+      const uint8_t sep = nd.separator();
 
       // Write pre-computed separator (branch-free for common case)
       // attempt (sep-per-case + StringRaw batch write) REVERTED:
@@ -4202,7 +4200,7 @@ public:
         break;
 
       case TapeNodeType::StringRaw: {
-        const uint16_t slen = static_cast<uint16_t>(meta & 0xFFFFu);
+        const uint32_t slen = nd.length();
         const char *sp = src + nd.offset;
         *w++ = '"';
 #if QBUEM_HAS_NEON
@@ -4250,7 +4248,7 @@ public:
             vst1q_u8(uw + slen - 16, vld1q_u8(up + slen - 16));
             w += slen;
           } else {
-            uint16_t rem = slen;
+            uint32_t rem = slen;
             if (rem >= 16) {
               uint64_t a, b;
               std::memcpy(&a, sp, 8);
@@ -4267,7 +4265,7 @@ public:
               std::memcpy(w, &a, 8);
               sp += 8;
               w += 8;
-              rem = static_cast<uint16_t>(rem - 8);
+              rem -= 8;
             }
             if (rem >= 4) {
               uint32_t a;
@@ -4275,7 +4273,7 @@ public:
               std::memcpy(w, &a, 4);
               sp += 4;
               w += 4;
-              rem = static_cast<uint16_t>(rem - 4);
+              rem -= 4;
             }
             while (rem--)
               *w++ = *sp++;
@@ -4293,7 +4291,7 @@ public:
         // causing citm parse to regress +14% (598→684μs) for only −5% serialize
         // gain. Scalar 16-8-4-1 preserves parse performance.
         if (QBUEM_LIKELY(slen <= 31)) {
-          uint16_t rem = slen;
+          uint32_t rem = slen;
           if (rem >= 16) {
             uint64_t a, b;
             std::memcpy(&a, sp, 8);
@@ -4302,7 +4300,7 @@ public:
             std::memcpy(w + 8, &b, 8);
             sp += 16;
             w += 16;
-            rem = static_cast<uint16_t>(rem - 16);
+            rem -= 16;
           }
           if (rem >= 8) {
             uint64_t a;
@@ -4310,7 +4308,7 @@ public:
             std::memcpy(w, &a, 8);
             sp += 8;
             w += 8;
-            rem = static_cast<uint16_t>(rem - 8);
+            rem -= 8;
           }
           if (rem >= 4) {
             uint32_t a;
@@ -4318,7 +4316,7 @@ public:
             std::memcpy(w, &a, 4);
             sp += 4;
             w += 4;
-            rem = static_cast<uint16_t>(rem - 4);
+            rem -= 4;
           }
           while (rem--)
             *w++ = *sp++;
@@ -4334,7 +4332,7 @@ public:
       case TapeNodeType::Integer:
       case TapeNodeType::NumberRaw:
       case TapeNodeType::Double: {
-        const uint16_t nlen = static_cast<uint16_t>(meta & 0xFFFFu);
+        const uint32_t nlen = nd.length();
         std::memcpy(w, src + nd.offset, nlen);
         w += nlen;
         break;
@@ -4417,9 +4415,8 @@ public:
 
     for (size_t i = 0; i < ntape; ++i) {
       const TapeNode &nd = doc_->tape[i];
-      const uint32_t meta = nd.meta;
-      const auto type = static_cast<TapeNodeType>((meta >> 24) & 0xFF);
-      const uint8_t sep = (meta >> 16) & 0xFFu;
+      const auto type = nd.type();
+      const uint8_t sep = nd.separator();
 
 #if QBUEM_ARCH_APPLE_SILICON
       {
@@ -4479,7 +4476,7 @@ public:
         break;
 
       case TapeNodeType::StringRaw: {
-        const uint16_t slen = static_cast<uint16_t>(meta & 0xFFFFu);
+        const uint32_t slen = nd.length();
         const char *sp = src + nd.offset;
         *w++ = '"';
 #if QBUEM_HAS_NEON
@@ -4513,7 +4510,7 @@ public:
             vst1q_u8(uw + slen - 16, vld1q_u8(up + slen - 16));
             w += slen;
           } else {
-            uint16_t rem = slen;
+            uint32_t rem = slen;
             if (rem >= 16) {
               uint64_t a, b;
               std::memcpy(&a, sp, 8);
@@ -4530,7 +4527,7 @@ public:
               std::memcpy(w, &a, 8);
               sp += 8;
               w += 8;
-              rem = static_cast<uint16_t>(rem - 8);
+              rem -= 8;
             }
             if (rem >= 4) {
               uint32_t a;
@@ -4538,7 +4535,7 @@ public:
               std::memcpy(w, &a, 4);
               sp += 4;
               w += 4;
-              rem = static_cast<uint16_t>(rem - 4);
+              rem -= 4;
             }
             while (rem--)
               *w++ = *sp++;
@@ -4550,7 +4547,7 @@ public:
 #endif // QBUEM_ARCH_APPLE_SILICON
 #else
         if (QBUEM_LIKELY(slen <= 31)) {
-          uint16_t rem = slen;
+          uint32_t rem = slen;
           if (rem >= 16) {
             uint64_t a, b;
             std::memcpy(&a, sp, 8);
@@ -4559,7 +4556,7 @@ public:
             std::memcpy(w + 8, &b, 8);
             sp += 16;
             w += 16;
-            rem = static_cast<uint16_t>(rem - 16);
+            rem -= 16;
           }
           if (rem >= 8) {
             uint64_t a;
@@ -4567,7 +4564,7 @@ public:
             std::memcpy(w, &a, 8);
             sp += 8;
             w += 8;
-            rem = static_cast<uint16_t>(rem - 8);
+            rem -= 8;
           }
           if (rem >= 4) {
             uint32_t a;
@@ -4575,7 +4572,7 @@ public:
             std::memcpy(w, &a, 4);
             sp += 4;
             w += 4;
-            rem = static_cast<uint16_t>(rem - 4);
+            rem -= 4;
           }
           while (rem--)
             *w++ = *sp++;
@@ -4591,7 +4588,7 @@ public:
       case TapeNodeType::Integer:
       case TapeNodeType::NumberRaw:
       case TapeNodeType::Double: {
-        const uint16_t nlen = static_cast<uint16_t>(meta & 0xFFFFu);
+        const uint32_t nlen = nd.length();
         std::memcpy(w, src + nd.offset, nlen);
         w += nlen;
         break;
@@ -4805,7 +4802,7 @@ public:
       return i + span;
     return skip_large_(base, tsz, i);
   }
-  // A container of more than 65535 nodes: hop over its children.
+  // A container of more than TapeNode::kMaxLength nodes: hop over its children.
   static QBUEM_NOINLINE uint32_t skip_large_(const TapeNode *base, uint32_t tsz,
                                              uint32_t i) noexcept {
     auto is_open = [](TapeNodeType t) {
@@ -5650,12 +5647,11 @@ private:
 
     for (uint32_t i = idx_; i < end_i; ++i) {
       const TapeNode &nd = doc_->tape[i];
-      const uint32_t meta = nd.meta;
-      const auto type = static_cast<TapeNodeType>((meta >> 24) & 0xFF);
+      const auto type = nd.type();
       // sep for the first node (idx_) is suppressed — it belongs to parent
       // context
       const uint8_t sep =
-          (i == idx_) ? 0u : static_cast<uint8_t>((meta >> 16) & 0xFFu);
+          (i == idx_) ? 0u : nd.separator();
       if (sep)
         *w++ = (sep == 0x02u) ? ':' : ',';
 
@@ -5704,7 +5700,7 @@ private:
         *w++ = ']';
         break;
       case TapeNodeType::StringRaw: {
-        const uint16_t slen = static_cast<uint16_t>(meta & 0xFFFFu);
+        const uint32_t slen = nd.length();
         const size_t src_sz = doc_->source.size();
         const size_t safe_slen =
             (nd.offset < src_sz) ? std::min<size_t>(slen, src_sz - nd.offset)
@@ -5718,7 +5714,7 @@ private:
       case TapeNodeType::Integer:
       case TapeNodeType::NumberRaw:
       case TapeNodeType::Double: {
-        const uint16_t nlen = static_cast<uint16_t>(meta & 0xFFFFu);
+        const uint32_t nlen = nd.length();
         const size_t src_sz = doc_->source.size();
         const size_t safe_nlen =
             (nd.offset < src_sz) ? std::min<size_t>(nlen, src_sz - nd.offset)
@@ -5828,7 +5824,7 @@ private:
         // without mutations. This is an edge case, but for completeness, we'll
         // dump the original value.
         const TapeNode &nd = doc_->tape[i];
-        const uint16_t len = static_cast<uint16_t>(nd.meta & 0xFFFFu);
+        const uint32_t len = nd.length();
         const size_t src_sz = doc_->source.size();
         const size_t safe_len = (nd.offset < src_sz)
                                     ? std::min<size_t>(len, src_sz - nd.offset)
@@ -5906,7 +5902,7 @@ private:
     while (i < end_c) {
       const TapeNode &nd = doc_->tape[i];
       const TapeNodeType type =
-          static_cast<TapeNodeType>((nd.meta >> 24) & 0xFF);
+          nd.type();
 
       // At key position: check if deleted (object member)
       if (top >= 0 && stk[top].is_obj && !stk[top].next_val &&
@@ -5978,7 +5974,7 @@ private:
           done_elem(stk[top]);
         break;
       case TapeNodeType::StringRaw: {
-        const uint16_t slen = static_cast<uint16_t>(nd.meta & 0xFFFFu);
+        const uint32_t slen = nd.length();
         const size_t src_sz = doc_->source.size();
         const size_t safe_slen =
             (nd.offset < src_sz) ? std::min<size_t>(slen, src_sz - nd.offset)
@@ -5993,7 +5989,7 @@ private:
       case TapeNodeType::Integer:
       case TapeNodeType::NumberRaw:
       case TapeNodeType::Double: {
-        const uint16_t nlen = static_cast<uint16_t>(nd.meta & 0xFFFFu);
+        const uint32_t nlen = nd.length();
         const size_t src_sz = doc_->source.size();
         const size_t safe_nlen =
             (nd.offset < src_sz) ? std::min<size_t>(nlen, src_sz - nd.offset)
@@ -7400,12 +7396,12 @@ class Parser {
     if (QBUEM_UNLIKELY(e >= end_ || *e != '"'))
       return 0; // malformed
   skn_found:
-    // Reject keys longer than the 16-bit length field.
-    if (QBUEM_UNLIKELY(static_cast<size_t>(e - s) > 0xFFFFu))
+    // Reject keys that do not fit the length field.
+    if (QBUEM_UNLIKELY(static_cast<size_t>(e - s) > TapeNode::kMaxLength))
       return 0;
     if (key_end_out)
       *key_end_out = e;
-    push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+    push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
          static_cast<uint32_t>(s - data_));
     p_ = e + 1; // advance past closing '"'
 
@@ -7439,7 +7435,7 @@ class Parser {
   //   sep = 0  → no separator  (root, first array element, first object
   //   key) sep = 1  → comma         (non-first array element or object key)
   //   sep = 2  → colon         (object value, always)
-  QBUEM_INLINE void push(TapeNodeType t, uint16_t l, uint32_t o) noexcept {
+  QBUEM_INLINE void push(TapeNodeType t, uint32_t l, uint32_t o) noexcept {
     // prefetch tape write slot 16 TapeNodes (192B) ahead — store
     // hint. Hides tape-arena write latency; significant gain on large files
     // (canada).
@@ -7466,15 +7462,14 @@ class Parser {
       cur_state_ = ncs_lut[cs];
     }
     TapeNode *n = tape_head_++;
-    n->meta = (static_cast<uint32_t>(t) << 24) |
-              (static_cast<uint32_t>(sep) << 16) | static_cast<uint32_t>(l);
+    n->meta = TapeNode::pack(t, sep, l);
     n->offset = o;
   }
 
   // push_end(): for ObjectEnd / ArrayEnd — always sep=0, no state update.
   QBUEM_INLINE void push_end(TapeNodeType t, uint32_t o) noexcept {
     TapeNode *n = tape_head_++;
-    n->meta = static_cast<uint32_t>(t) << 24; // sep=0, len=0
+    n->meta = TapeNode::pack(t, 0, 0);
     n->offset = o;
     set_container_span(doc_->tape.base, start_stack_[depth_], tape_size());
   }
@@ -7602,7 +7597,7 @@ public:
           if (QBUEM_LIKELY(_mask512 != 0)) {
             e = s + __builtin_ctzll(_mask512);
             if (QBUEM_LIKELY(*e == '"')) {
-              push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+              push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                    static_cast<uint32_t>(s - data_));
               p_ = e + 1;
               goto str_done;
@@ -7612,9 +7607,9 @@ public:
           // mask==0: bytes [s, s+64) clean → skip_string_from64
           e = skip_string_from64(s);
           if (QBUEM_UNLIKELY(e >= end_ || *e != '"' ||
-                             static_cast<size_t>(e - s) > 0xFFFFu))
+                             static_cast<size_t>(e - s) > TapeNode::kMaxLength))
             goto fail; // bad close, or token > 16-bit length field
-          push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+          push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                static_cast<uint32_t>(s - data_));
           p_ = e + 1;
           goto str_done;
@@ -7636,7 +7631,7 @@ public:
           if (QBUEM_LIKELY(_mask != 0)) {
             e = s + __builtin_ctz(_mask);
             if (QBUEM_LIKELY(*e == '"')) {
-              push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+              push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                    static_cast<uint32_t>(s - data_));
               p_ = e + 1;
               goto str_done;
@@ -7649,9 +7644,9 @@ public:
           // call).
           e = skip_string_from32(s);
           if (QBUEM_UNLIKELY(e >= end_ || *e != '"' ||
-                             static_cast<size_t>(e - s) > 0xFFFFu))
+                             static_cast<size_t>(e - s) > TapeNode::kMaxLength))
             goto fail; // bad close, or token > 16-bit length field
-          push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+          push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                static_cast<uint32_t>(s - data_));
           p_ = e + 1;
           goto str_done;
@@ -7674,7 +7669,7 @@ public:
             while (*e != '"' && *e != '\\')
               ++e;
             if (QBUEM_LIKELY(*e == '"')) {
-              push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+              push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                    static_cast<uint32_t>(s - data_));
               p_ = e + 1;
               goto str_done;
@@ -7688,7 +7683,7 @@ public:
             while (*e != '"' && *e != '\\')
               ++e;
             if (QBUEM_LIKELY(*e == '"')) {
-              push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+              push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                    static_cast<uint32_t>(s - data_));
               p_ = e + 1;
               goto str_done;
@@ -7699,9 +7694,9 @@ public:
           // SWAR-8 at s+32, avoiding rescan of the clean first 32B.
           e = skip_string_from32(s);
           if (QBUEM_UNLIKELY(e >= end_ || *e != '"' ||
-                             static_cast<size_t>(e - s) > 0xFFFFu))
+                             static_cast<size_t>(e - s) > TapeNode::kMaxLength))
             goto fail; // bad close, or token > 16-bit length field
-          push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+          push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                static_cast<uint32_t>(s - data_));
           p_ = e + 1;
           goto str_done;
@@ -7721,7 +7716,7 @@ public:
           if (QBUEM_LIKELY(!hb0)) {
             if (hq0) { // ≤8-char string, no backslash
               e = s + (QBUEM_CTZ(hq0) >> 3);
-              push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+              push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                    static_cast<uint32_t>(s - data_));
               p_ = e + 1;
               goto str_done;
@@ -7746,7 +7741,7 @@ public:
               } else {
                 goto str_slow;
               }
-              push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+              push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                    static_cast<uint32_t>(s - data_));
               p_ = e + 1;
               goto str_done;
@@ -7761,7 +7756,7 @@ public:
           hb = (hb - K) & ~hb & H;
           if (QBUEM_LIKELY(hq && !hb)) {
             e = s + (QBUEM_CTZ(hq) >> 3);
-            push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+            push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
                  static_cast<uint32_t>(s - data_));
             p_ = e + 1;
             goto str_done;
@@ -7771,9 +7766,9 @@ public:
         // Strings >24 bytes or containing backslash — full SWAR-16 scanner
         e = skip_string(s);
         if (QBUEM_UNLIKELY(e >= end_ || *e != '"' ||
-                           static_cast<size_t>(e - s) > 0xFFFFu))
+                           static_cast<size_t>(e - s) > TapeNode::kMaxLength))
           goto fail; // bad close, or token > 16-bit length field
-        push(TapeNodeType::StringRaw, static_cast<uint16_t>(e - s),
+        push(TapeNodeType::StringRaw, static_cast<uint32_t>(e - s),
              static_cast<uint32_t>(s - data_));
         p_ = e + 1;
 
@@ -8075,10 +8070,10 @@ public:
           }
 #undef QBUEM_SKIP_DIGITS
         }
-        if (QBUEM_UNLIKELY(static_cast<size_t>(p_ - s) > 0xFFFFu))
+        if (QBUEM_UNLIKELY(static_cast<size_t>(p_ - s) > TapeNode::kMaxLength))
           goto fail; // number literal longer than 16-bit length field
         push(flt ? TapeNodeType::NumberRaw : TapeNodeType::Integer,
-             static_cast<uint16_t>(p_ - s), static_cast<uint32_t>(s - data_));
+             static_cast<uint32_t>(p_ - s), static_cast<uint32_t>(s - data_));
 
         // ── + B1: Double-pump Number Parsing with fused key
         // scanner ─ Numbers are values. They are ALWAYS followed by ',' or
@@ -8275,10 +8270,10 @@ public:
         if (QBUEM_UNLIKELY(i >= n))
           goto s2_fail;
         const uint32_t close_off = pos[i++]; // consume closing '"'
-        if (QBUEM_UNLIKELY(close_off - off - 1 > 0xFFFFu))
+        if (QBUEM_UNLIKELY(close_off - off - 1 > TapeNode::kMaxLength))
           goto s2_fail; // string longer than 16-bit length field
         push(TapeNodeType::StringRaw,
-             static_cast<uint16_t>(close_off - off - 1),
+             static_cast<uint32_t>(close_off - off - 1),
              off + 1); // offset = first char inside string
         last_off = close_off + 1;
         break;
@@ -8357,10 +8352,10 @@ public:
               ++pn;
           }
         }
-        if (QBUEM_UNLIKELY(static_cast<size_t>(pn - s) > 0xFFFFu))
+        if (QBUEM_UNLIKELY(static_cast<size_t>(pn - s) > TapeNode::kMaxLength))
           goto s2_fail; // number literal longer than 16-bit length field
         push(flt ? TapeNodeType::NumberRaw : TapeNodeType::Integer,
-             static_cast<uint16_t>(pn - s), off);
+             static_cast<uint32_t>(pn - s), off);
         last_off = static_cast<uint32_t>(pn - data_);
         break;
       }
@@ -8758,8 +8753,7 @@ class StrictParser : StrictScan {
 
   QBUEM_INLINE void put(TapeNode *&t, TapeNodeType type, uint32_t sep, size_t len,
                         const char *at) const noexcept {
-    t->meta = (static_cast<uint32_t>(type) << 24) | (sep << 16) |
-              static_cast<uint32_t>(len);
+    t->meta = TapeNode::pack(type, sep, static_cast<uint32_t>(len));
     t->offset = static_cast<uint32_t>(at - data_);
     ++t;
   }
@@ -8767,7 +8761,7 @@ class StrictParser : StrictScan {
   QBUEM_INLINE bool string(const char *&p, TapeNode *&t, uint32_t sep) const noexcept {
     const char *s = p + 1;
     const char *e = string_end(s);
-    if (QBUEM_UNLIKELY(e == nullptr || static_cast<size_t>(e - s) > 0xFFFFu))
+    if (QBUEM_UNLIKELY(e == nullptr || static_cast<size_t>(e - s) > TapeNode::kMaxLength))
       return false;
     put(t, TapeNodeType::StringRaw, sep, static_cast<size_t>(e - s), s);
     p = e + 1;
@@ -8777,7 +8771,7 @@ class StrictParser : StrictScan {
   QBUEM_INLINE bool number(const char *&p, TapeNode *&t, uint32_t sep) const noexcept {
     bool integer = false;
     const char *q = number_end(p, integer);
-    if (QBUEM_UNLIKELY(q == nullptr || static_cast<size_t>(q - p) > 0xFFFFu))
+    if (QBUEM_UNLIKELY(q == nullptr || static_cast<size_t>(q - p) > TapeNode::kMaxLength))
       return false;
     put(t, integer ? TapeNodeType::Integer : TapeNodeType::NumberRaw, sep,
         static_cast<size_t>(q - p), p);
@@ -9400,8 +9394,8 @@ DocumentState::get_synthetic(const ::std::string &json_str) const {
   // parse_relaxed throws on unparseable input.  get_synthetic is reached from
   // noexcept accessors (operator[], dump helpers), so an escape here would
   // call std::terminate.  An inserted value can be unparseable when its
-  // serialized form exceeds the 64KB token limit (e.g. a short string whose
-  // escaped \uXXXX expansion crosses 65535 bytes) — erase the reserved slot
+  // serialized form exceeds the token limit (e.g. a short string whose
+  // escaped \uXXXX expansion crosses it) — erase the reserved slot
   // and return nullptr so callers produce an invalid Value instead of crashing.
   try {
     parse_relaxed(synth_handle, std::string_view{stable_key});
@@ -12939,6 +12933,7 @@ private:
 #if QBUEM_HAS_V16
     // Find the end in 16-byte steps, any script; then check the UTF-8 if there is any.
     V16 all = V16::of(0);
+    bool checked = false;
     while (QBUEM_LIKELY(lim_ - p >= 16)) {
       const V16 v = V16::load(p);
       const int k = to_escape(v).first();
@@ -12955,9 +12950,10 @@ private:
         out.assign(s, n);
         return p + 1;
       }
-      break; // an escape or a control character, dealt with below
+      checked = *p == '\\'; // else a control character
+      break;
     }
-    if (p < lim_ && *p != '\\') p = s; // near the end of the input: byte by byte
+    if (!checked) p = s; // near the end of the input: byte by byte
 #endif
     p = plain(p);
     if (QBUEM_UNLIKELY(p >= lim_)) return nullptr;

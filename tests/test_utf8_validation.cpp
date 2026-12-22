@@ -50,3 +50,22 @@ TEST(Utf8Validation, Mixed) { EXPECT_TRUE(check_parse("{\"key\": \"Hello \xF0\x9
 TEST(Utf8Validation, MissingCloseBrace)   { EXPECT_FALSE(check_parse("{\"key\": \"value\"")); }
 TEST(Utf8Validation, MissingCloseBracket) { EXPECT_FALSE(check_parse("[1, 2, 3")); }
 TEST(Utf8Validation, EmptyInput)          { EXPECT_FALSE(check_parse("")); }
+
+// Malformed text in front of an escape, at every distance from the end of the input:
+// the typed reader, the DOM and the validator have to agree.
+namespace {
+struct Text { std::string s; };
+} // namespace
+TEST(Utf8Typed, MalformedTextBeforeAnEscapeNearTheEnd) {
+  for (const char *bad : {"\xff", "\x80", "\xc3", "\xed\xa0\x80"})
+    for (const char *tail : {"", "\\n", "\\\\\\\\\\\\\\\\", "x\\\"yz", "abcdefghijklmnopqrst\\n"})
+      for (size_t before = 0; before < 36; ++before)
+        for (size_t after = 0; after < 36; ++after) {
+          const std::string text = std::string(before, 'a') + bad + std::string(after, 'b');
+          const std::string json = "{\"s\":\"" + text + tail + "\"}";
+          ASSERT_THROW((void)qbuem::read<Text>(json), qbuem::parse_error) << json;
+          ASSERT_THROW((void)qbuem::fuse<Text>(json), qbuem::parse_error) << json;
+          qbuem::Document doc;
+          ASSERT_THROW((void)qbuem::parse(doc, json), qbuem::parse_error) << json;
+        }
+}
