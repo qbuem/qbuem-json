@@ -94,7 +94,7 @@ Click any node below to see its exact encoding:
 
 ### Type Tag Reference
 
-Each node is `{ uint32_t meta, uint32_t offset }` — `meta` packs `[type:8 | flags:8 | length:16]`, `offset` is a byte offset into the source. The type tag (`meta` bits 31–24) is the `TapeNodeType` enum value:
+Each node is `{ uint32_t meta, uint32_t offset }` — `meta` packs `[type:4 | separator:2 | length:26]`, `offset` is a byte offset into the source. The type tag (`meta` bits 31–28) is the `TapeNodeType` enum value:
 
 | Tag | Name | What `offset`/`length` mean | Access |
 |:---|:---|:---|:---|
@@ -433,11 +433,11 @@ A small number of inputs trigger non-obvious Stage 1 behaviour. These are **not 
 
 #### Document and token size limits
 
-A `TapeNode` is `{ uint32_t meta, uint32_t offset }`. The 32-bit `offset` bounds the whole document to 4 GB — larger inputs are rejected up front. The 16-bit `length` field (in `meta`) records each token's length directly, up to 65535 bytes. These are the exact field widths of the 8-byte node, not heuristics.
+A `TapeNode` is `{ uint32_t meta, uint32_t offset }`. The 32-bit `offset` bounds the whole document to 4 GB — larger inputs are rejected up front. The 26-bit `length` field (in `meta`) records each token's length, up to 64 MiB; a longer string is rejected by the DOM, but not by `read<T>` and `fuse<T>`. These are the exact field widths of the 8-byte node, not heuristics.
 
 #### NEON path on ARM
 
-ARM NEON has no single-instruction byte-compaction. qbuem-json reduces each 16-byte compare result to a bitmask with `neon_movemask`, then drives the same `ctzll` bit-scan and `prefix_xor` shift-ladder as the x86 path. ARM end-to-end throughput is roughly 40–60% of the AVX-512 path — still far faster than a scalar parser.
+ARM NEON has no single-instruction byte-compaction. qbuem-json reduces each 16-byte compare result to a bitmask with `neon_movemask`, then drives the same `ctzll` bit-scan and `prefix_xor` shift-ladder as the x86 path. 
 
 #### Escaped quotes near the 64-byte boundary
 

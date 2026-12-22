@@ -247,7 +247,8 @@ NEON has no single-instruction byte-compaction, so qbuem-json reduces each 16-by
 | ARM NEON | 128-bit Q | ~4 bytes/cycle | ~12 GB/s |
 | Scalar reference | 8-bit GPR | ~1 byte/cycle | ~3 GB/s |
 
-End-to-end parse throughput (up to ~2.9 GB/s on x86_64, ~2.5 on Apple Silicon) is below the Stage-1 ceiling because memory bandwidth and Stage-2 tape generation are the bottleneck for large documents.
+The table shows what the scan alone could do. A whole parse is slower, because building the tape
+is the larger part of the work; see the [measurements](/guide/benchmarks).
 
 ---
 

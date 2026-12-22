@@ -5,8 +5,8 @@
   <a href="https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml"><img src="https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml/badge.svg" alt="Sanitizers (ASan · UBSan · TSan)" /></a>
   <a href="https://github.com/qbuem/qbuem-json/actions/workflows/benchmark.yml"><img src="https://github.com/qbuem/qbuem-json/actions/workflows/benchmark.yml/badge.svg" alt="Benchmark CI" /></a>
   <a href="https://github.com/qbuem/qbuem-json/actions/workflows/codeql.yml"><img src="https://github.com/qbuem/qbuem-json/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" /></a>
-  <img src="https://img.shields.io/badge/tests-675%20passing-brightgreen" alt="675 tests passing" />
-  <img src="https://img.shields.io/badge/fuzz-17%20libFuzzer%20targets-orange" alt="17 libFuzzer targets" />
+  <img src="https://img.shields.io/badge/tests-over%20700-brightgreen" alt="over 700 tests" />
+  <img src="https://img.shields.io/badge/fuzz-19%20libFuzzer%20targets-orange" alt="19 libFuzzer targets" />
   <img src="https://img.shields.io/badge/RFC%208259-compliant-brightgreen" alt="RFC 8259" />
   <img src="https://img.shields.io/badge/RFC%206901-JSON%20Pointer-brightgreen" alt="RFC 6901" />
   <img src="https://img.shields.io/badge/RFC%206902-JSON%20Patch-brightgreen" alt="RFC 6902" />
@@ -16,7 +16,7 @@
 <!-- Summary stats -->
 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 0.75rem; background: linear-gradient(135deg, #f0f4ff, #e8f0ff); border: 1px solid #c0d0ff; border-radius: 12px; padding: 1.25rem 1.5rem; margin: 0 0 2rem; text-align: center;">
   <div>
-    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">675</div>
+    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">700+</div>
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">tests passing</div>
   </div>
   <div>
@@ -32,7 +32,7 @@
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">sanitizers</div>
   </div>
   <div>
-    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">17</div>
+    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">19</div>
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">fuzz targets</div>
   </div>
 </div>
@@ -47,14 +47,14 @@ reproduce locally.
 
 | Signal | Status | Details |
 |:---|:---:|:---|
-| Total tests | **675** | 29 test files, ~7,700 lines |
+| Total tests | **700+** | 34 test files, ~8,900 lines |
 | RFC 8259 compliance tests | **73** | 23 accept · 24 reject · 8 impl-defined · 3 roundtrip · 3 API |
 | RFC 6901 JSON Pointer | ✅ | Pointer navigation + edge cases |
 | RFC 6902 JSON Patch | ✅ | add / remove / replace / move / copy / test ops, transactional rollback |
 | AddressSanitizer (ASan) | ✅ CI | [sanitizers.yml](https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml) |
 | UndefinedBehaviorSanitizer (UBSan) | ✅ CI | [sanitizers.yml](https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml) |
 | ThreadSanitizer (TSan) | ✅ CI | [sanitizers.yml](https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml) |
-| Fuzz testing | ✅ | 17 libFuzzer targets · **64.02% branch coverage** |
+| Fuzz testing | ✅ | 19 libFuzzer targets |
 | JSONTestSuite conformance | ✅ CI | **283/283** mandatory cases (95 accept · 188 reject) under ASan+UBSan |
 | IEEE 754 round-trip | ✅ | All 64-bit doubles; parsing is correctly rounded: Eisel-Lemire, then an exact integer comparison where that is inconclusive |
 | CodeQL static analysis | ✅ CI weekly | security-extended query suite |
@@ -203,7 +203,7 @@ these on every push, under ASan+UBSan:
 | **RFC 6901** | JSON Pointer | unit tests over the RFC's own examples (`test_compliance`) | pass |
 | **RFC 6902** | JSON Patch | all six ops + transactional rollback (`test_compliance`, `test_diff`) | pass |
 | **RFC 7396** | JSON Merge Patch | RFC appendix examples | pass |
-| **IEEE 754** | float round-trip | all 64-bit doubles via the three-stage parser | exact |
+| **IEEE 754** | float round-trip | all 64-bit doubles in both directions | exact |
 
 The external suites are fetched at pinned commits and locked by
 `tests/test_rfc_conformance.cpp` (skips locally unless `QBUEM_JSONPATH_CTS` /
@@ -407,12 +407,12 @@ TEST(Roundtrip, AllSpecialDoubles) {
 | `test_serializer.cpp` | ~20 | Schubfach floats, yy-itoa integers, edge cases (NaN, Inf, DBL_MAX) |
 | `test_errors.cpp` | ~15 | Parse error propagation, type error messages, lifetime errors |
 | `repro_bugs.cpp` | ~40 | Regression tests for every previously-reported bug |
-| `test_control_char.cpp` | ~10 | Bare control characters in strings (strict reject, lenient accept) |
+| `test_control_char.cpp` | ~10 | Bare control characters in strings (rejected; accepted by `parse_relaxed`) |
 | `test_utf8_validation.cpp` | ~10 | Malformed UTF-8 sequences |
-| `test_trailing_commas.cpp` | ~8 | Trailing comma behaviour in strict vs lenient mode |
-| `test_duplicate_keys.cpp` | ~8 | Duplicate key last-write-wins semantics |
-| `test_comments.cpp` | ~8 | `//` and `/* */` comment handling in lenient mode |
-| `test_relaxed.cpp` | ~8 | Lenient mode acceptance of non-standard extensions |
+| `test_trailing_commas.cpp` | ~8 | Trailing commas: rejected, except by `parse_relaxed` |
+| `test_duplicate_keys.cpp` | ~8 | Duplicate keys: the DOM and `read` give the first, `fuse` the last |
+| `test_comments.cpp` | ~8 | `//` and `/* */` comments, `parse_relaxed` only |
+| `test_relaxed.cpp` | ~8 | What `parse_relaxed` accepts beyond the RFC |
 | `test_bitmap.cpp` | ~6 | SIMD bitmask correctness for structural characters |
 | `test_bitmap_offsets.cpp` | ~6 | Bitmask byte-offset alignment edge cases |
 | `test_dom_types.cpp` | ~10 | DOM type tag correctness |
@@ -431,11 +431,10 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 
 # Expected output:
-# 675/675 Test #675: StringEdge.SpecialKeyNames .......... Passed  0.00 sec
-# 100% tests passed, 0 tests failed out of 675
+# 100% tests passed, 0 tests failed out of 7xx
 ```
 
-The test suite takes under 1 second on any modern machine.
+The suite takes about ten seconds; the exhaustive UTF-8 tests are most of it.
 
 ---
 

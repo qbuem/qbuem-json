@@ -158,19 +158,19 @@ Every node is the same `TapeNode`: two 32-bit words, `meta` and `offset`. No nod
   <div class="bd-col">
     <div class="bd-bits">
       <div class="bd-bit-seg" style="width:84px;flex-shrink:0;background:color-mix(in srgb,var(--vp-c-brand-1) 22%,transparent);border-radius:4px 0 0 4px;">
-        <span class="bd-bit-seg__range">meta 31–24</span>
+        <span class="bd-bit-seg__range">meta 31–28</span>
         <span class="bd-bit-seg__val">Type</span>
-        <span class="bd-bit-seg__name">8 bits — 11 types</span>
+        <span class="bd-bit-seg__name">4 bits — 11 types</span>
       </div>
       <div class="bd-bit-seg" style="width:84px;flex-shrink:0;background:color-mix(in srgb,var(--vp-c-brand-1) 14%,transparent);">
-        <span class="bd-bit-seg__range">meta 23–16</span>
-        <span class="bd-bit-seg__val">Flags</span>
-        <span class="bd-bit-seg__name">8 bits — separator</span>
+        <span class="bd-bit-seg__range">meta 27–26</span>
+        <span class="bd-bit-seg__val">Separator</span>
+        <span class="bd-bit-seg__name">2 bits — none, comma, colon</span>
       </div>
       <div class="bd-bit-seg" style="flex:1;background:color-mix(in srgb,var(--vp-c-brand-1) 9%,transparent);border:1px solid var(--vp-c-divider);border-radius:0 4px 4px 0;">
-        <span class="bd-bit-seg__range">meta 15–0</span>
+        <span class="bd-bit-seg__range">meta 25–0</span>
         <span class="bd-bit-seg__val">Length</span>
-        <span class="bd-bit-seg__name">16 bits — token length ≤ 65535</span>
+        <span class="bd-bit-seg__name">26 bits — token length ≤ 64 MiB, or node count of a container</span>
       </div>
     </div>
     <div class="bd-bits" style="margin-top:0.35rem;">

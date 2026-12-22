@@ -26,12 +26,11 @@ Compile with C++20:
 g++ -std=c++20 -O3 -march=native main.cpp -o main
 ```
 
-::: warning -march=native is what unlocks the SIMD path
-The AVX-512 / AVX2 / NEON structural scanner is selected **at compile time** from
-the target's feature macros (`__AVX512F__`, `__AVX2__`, `__ARM_NEON`). Without
-`-march=native` (or an explicit `-mavx2` / `-mavx512f` / `-march=armv8-a+...`),
-the build falls back to the portable SWAR scalar path and you will **not** see the
-headline throughput. Pick the widest ISA your deployment target supports.
+::: tip -march=native is optional
+Strings, UTF-8 checks and number formatting use SSE2 or NEON, which every x86-64 and
+AArch64 CPU has, and SSSE3 if the CPU has it at run time. `-march=native` changed parsing by
+less than 10 % on the same CPU in our CI. Leave it out if the binary has to run on other machines: with
+it, the program crashes on a CPU that lacks one of the instructions.
 :::
 
 ### Option B: CMake FetchContent

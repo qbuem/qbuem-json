@@ -1,6 +1,6 @@
 # qbuem-json — Complete Reference for AI Agents
 
-> qbuem-json is a high-performance, header-only C++20 JSON library with dual-engine architecture.
+> Header-only C++20 JSON and CBOR library that maps JSON straight into structs, strictly by RFC 8259.
 > GitHub: https://github.com/qbuem/qbuem-json
 > Docs: https://qbuem.com/qbuem-json/
 > Version: 1.15.0 · License: Apache 2.0
@@ -11,8 +11,8 @@
 
 qbuem-json provides two complementary JSON engines in a single header file (`qbuem_json.hpp`):
 
-- **DOM engine** — flat-tape architecture, SIMD-accelerated (AVX-512 on x86, NEON on ARM), single arena allocation. Best for exploratory access, dynamic keys, partial reads, large files. Up to 2.9 GB/s parsing, 7.2 GB/s serialization.
-- **Nexus Fusion engine** — zero-tape, compile-time FNV-1a dispatch that maps JSON directly into C++ structs. Best for latency-critical micro-DTOs, HFT tick data, embedded. 50–230 ns struct mapping.
+- **DOM engine** — flat-tape architecture, SIMD-accelerated (AVX-512 on x86, NEON on ARM), single arena allocation. Best for exploratory access, dynamic keys, partial reads, large files.
+- **Nexus Fusion engine** — zero-tape, compile-time FNV-1a dispatch that maps JSON directly into C++ structs. Best whenever the shape is known at compile time.
 
 **Requirements:** C++20, GCC 13+ or Clang 18+ or Apple Clang.
 **Supported platforms:** Linux x86_64, Linux aarch64, macOS Apple Silicon. Windows is NOT supported.
@@ -534,15 +534,9 @@ root.apply_patch(patch);
 
 ## Performance Reference
 
-| Benchmark (twitter.json, 617 KB) | DOM Parsing | Serialization |
-|---|---|---|
-| Linux x86_64 GCC 13 (AVX-512) | 2.9 GB/s | 5.3 GB/s |
-| Linux aarch64 GCC 14 (NEON) | 2.4 GB/s | 6.1 GB/s |
-| macOS Apple Silicon (NEON) | 2.5 GB/s | 7.2 GB/s |
-
-Nexus Fusion: 50–230 ns for direct struct mapping (zero tape).
-
-Competitors (same benchmark): simdjson ~2.5 GB/s parse, yyjson ~2.3 GB/s, RapidJSON ~0.8 GB/s, nlohmann ~0.3 GB/s.
+JSON into structs and back: faster than Glaze, RapidJSON and nlohmann/json in most cases (Glaze writes long non-ASCII strings, integers on x86-64 and 17-digit doubles faster).
+JSON of unknown shape: several times faster than RapidJSON and nlohmann/json; about as fast as yyjson for parsing, slower than yyjson when every value is visited, slower than simdjson on x86-64.
+Tables: https://qbuem.com/qbuem-json/guide/benchmarks
 
 CBOR codec (Apple Silicon, 16-entity × 7-int message, reused buffer): encode ~515 ns, decode ~570 ns, wire 590 B — vs the same data as JSON (encode ~550 ns, decode ~4300 ns, 1018 B). Against nlohmann's DOM-based CBOR (`to_cbor`/`from_cbor`), qbuem-json is ~20× faster to encode and ~28× faster to decode.
 
@@ -552,10 +546,10 @@ CBOR codec (Apple Silicon, 16-entity × 7-int message, reused buffer): encode ~5
 
 - RFC 8259 (JSON), RFC 6901 (JSON Pointer), RFC 6902 (JSON Patch), RFC 8949 (CBOR) compliant
 - IEEE 754 round-trip: `parse(serialize(x)) == x` for all finite doubles
-- Three-stage float parsing: Eisel-Lemire (~98.8%) → Russ Cox Unrounded Scaling (~1.2%) → strtod (subnormals <0.01%)
+- Correctly rounded float parsing: Eisel-Lemire, then an exact integer comparison where that is inconclusive
 - Float serialization: Schubfach (Giulietti 2020) — shortest decimal, no trailing zeros
-- 675 passing tests; CBOR decoder is bounds-checked and safe on untrusted input
-- 17 libFuzzer targets (including dedicated CBOR and reflection fuzzers)
+- Over 700 tests; CBOR decoder is bounds-checked and safe on untrusted input
+- 19 libFuzzer targets (including dedicated CBOR and reflection fuzzers)
 - ASan, UBSan, TSan on every commit
 
 ---
@@ -576,7 +570,7 @@ Build flags for maximum performance:
 
 ## Common Pitfalls
 
-1. **Document must outlive Values** — `Value` is a 16-byte handle into the tape. Store `Document` and `Value` together (e.g., in a struct).
+1. **The input text must outlive the document** — it is not copied. A `Value` keeps the document alive, but not the text.
 2. **QBUEM_JSON_FIELDS must be at namespace scope** — placing it inside the struct body breaks ADL.
 3. **Use `parse_reuse()` for hot loops** — reuses allocated tape memory without reallocation.
 4. **`SafeValue::size()` vs `SafeValue->size()`** — always call `.size()` directly on `SafeValue` (without `->`), which safely returns 0 if the value is absent.

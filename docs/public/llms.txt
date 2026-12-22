@@ -1,10 +1,10 @@
 # qbuem-json
 
-> qbuem-json is a high-performance, header-only C++20 JSON library with dual-engine architecture. It provides AVX-512/NEON SIMD-accelerated parsing (up to 2.9 GB/s), zero-allocation design via a flat-tape DOM, and direct JSON-to-struct mapping through the Nexus Fusion engine (50–230 ns). Single header file, zero external dependencies, Apache 2.0 license.
+> Header-only C++20 JSON and CBOR library that maps JSON straight into structs, strictly by RFC 8259. Two engines in one header: direct JSON/struct mapping, and a tape DOM for JSON of unknown shape. Zero dependencies, Apache 2.0.
 
 qbuem-json ships two complementary engines in one header (`qbuem_json.hpp`):
-- **DOM engine** — flat tape architecture for flexible parsing; single arena allocation; up to 2.9 GB/s parsing, 7.2 GB/s serialization
-- **Nexus Fusion engine** — zero-tape, compile-time FNV-1a dispatch for direct JSON-to-struct mapping with micro-latency
+- **DOM engine** — a flat tape, 8 bytes per value, for JSON whose shape is not known at compile time
+- **Direct mapping** — `read<T>` / `fuse<T>` / `write` between JSON and structs without a DOM; the fastest way to use the library
 
 It also includes a **CBOR (RFC 8949) binary codec** driven by the same `QBUEM_JSON_FIELDS` registration: `qbuem::cbor::encode<T>()` / `decode<T>()`. CBOR is self-describing, so the bytes decode in any language (e.g. JavaScript `cbor-x`) with no shared schema — ~40% smaller than JSON and several times faster to decode, with a fully bounds-checked, fuzzed reader for untrusted input.
 
@@ -14,6 +14,7 @@ Minimum requirements: C++20, GCC 13+ or Clang 18+ or Apple Clang. Supported plat
 
 - [Introduction](https://qbuem.com/qbuem-json/guide/introduction): What qbuem-json is, engine overview, and when to use each engine
 - [Getting Started](https://qbuem.com/qbuem-json/guide/getting-started): Installation (single header, CMake FetchContent, clone & build) and first usage examples
+- [Coming from RapidJSON](https://qbuem.com/qbuem-json/guide/from-rapidjson): side-by-side code, and what differs in safety and memory
 - [Parsing & Access](https://qbuem.com/qbuem-json/guide/parsing): DOM parsing, value access, JSON Pointer, iteration, error handling
 - [Serialization](https://qbuem.com/qbuem-json/guide/serialization): Struct-to-JSON, STL container support, custom serialization hooks
 - [CBOR (Binary Serialization)](https://qbuem.com/qbuem-json/guide/cbor): RFC 8949 binary codec — qbuem::cbor::encode/decode from the same QBUEM_JSON_FIELDS list; cross-language (JS cbor-x), ~40% smaller than JSON, bounds-checked for untrusted input
@@ -22,8 +23,8 @@ Minimum requirements: C++20, GCC 13+ or Clang 18+ or Apple Clang. Supported plat
 - [Custom Allocators](https://qbuem.com/qbuem-json/guide/allocators): Arena allocators, stack allocators, custom memory strategies
 - [Language Bindings](https://qbuem.com/qbuem-json/guide/bindings): C FFI, Python, Rust, Go, and WebAssembly (browser/Node) bindings
 - [Low-Latency Patterns](https://qbuem.com/qbuem-json/guide/low-latency-patterns): HFT tick data patterns, pre-allocated documents, reuse strategies
-- [Correctness & Safety](https://qbuem.com/qbuem-json/guide/correctness): RFC 8259/6901/6902/8949 compliance, IEEE 754 round-trip, rich parse errors (line/column/caret), enum support, macro-free aggregate reflection (no QBUEM_JSON_FIELDS needed for plain structs, GCC/Clang), strict deserialization (read_strict — missing required fields throw), field rename/skip, NDJSON streaming, canonical JSON, JSONPath query (RFC 9535, incl. filter selectors [?...]), SAX event visitor, JSON diff + RFC 6902 apply_patch, 100% JSONTestSuite conformance (283/283 mandatory cases under ASan+UBSan), 675 tests, sanitizers, fuzzing
-- [Benchmarks](https://qbuem.com/qbuem-json/guide/benchmarks): Live CI benchmark results vs. simdjson, yyjson, RapidJSON, nlohmann
+- [Correctness & Safety](https://qbuem.com/qbuem-json/guide/correctness): RFC 8259/6901/6902/8949 compliance, IEEE 754 round-trip, rich parse errors (line/column/caret), enum support, macro-free aggregate reflection (no QBUEM_JSON_FIELDS needed for plain structs, GCC/Clang), strict deserialization (read_strict — missing required fields throw), field rename/skip, NDJSON streaming, canonical JSON, JSONPath query (RFC 9535, incl. filter selectors [?...]), SAX event visitor, JSON diff + RFC 6902 apply_patch, 100% JSONTestSuite conformance (283/283 mandatory cases under ASan+UBSan), over 700 tests, sanitizers, fuzzing
+- [Benchmarks](https://qbuem.com/qbuem-json/guide/benchmarks): Comparison with yyjson, simdjson, Glaze, RapidJSON and nlohmann/json, wins and losses
 - [Vision & Roadmap](https://qbuem.com/qbuem-json/guide/vision): Project goals and planned features
 
 ## Architecture
@@ -33,7 +34,7 @@ Minimum requirements: C++20, GCC 13+ or Clang 18+ or Apple Clang. Supported plat
 - [Nexus Fusion (Zero-Tape)](https://qbuem.com/qbuem-json/theory/nexus-fusion): Compile-time key dispatch, zero intermediate allocations
 - [CBOR Binary Codec](https://qbuem.com/qbuem-json/theory/cbor): RFC 8949 data model, definite-length keyed maps, compile-time key blobs, the positional decode fast path
 - [Numeric Serialization](https://qbuem.com/qbuem-json/theory/numeric-serialization): Schubfach algorithm (Giulietti 2020) + yy-itoa for integers
-- [The Russ Cox Algorithm](https://qbuem.com/qbuem-json/theory/russ-cox): Unrounded decimal-to-float scaling used in stage 2 of float parsing
+- [Unrounded Scaling](https://qbuem.com/qbuem-json/theory/russ-cox): a former stage of float parsing (historical)
 - [Zero-Allocation Principle](https://qbuem.com/qbuem-json/theory/zero-allocation): Memory layout, arena reuse, string_view zero-copy access
 
 ## API Reference

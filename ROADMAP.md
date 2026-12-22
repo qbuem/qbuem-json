@@ -59,7 +59,7 @@ Schubfach serialize · **CBOR codec** (RFC 8949, positional decode fast-path, ge
 relaxed/comments parse mode · `rfc8259::validate` (well-formedness) · `std::pmr` · single-header ·
 bindings (Python/nanobind, Rust/cxx, Go/cgo) · multi-arch ASan/UBSan/TSan + libFuzzer CI.
 
-**Our identity to defend:** fastest + safest *single-header* C++20 JSON, dual-engine, with a
+**Our identity to defend:** strict and fast *single-header* C++20 JSON, dual-engine, with a
 *cross-language binary* (CBOR) story. The roadmap closes "feature-completeness" gaps that make us
 look partial next to jsoncons/Glaze, **and** doubles down on the binary + cross-language
 differentiators where few competitors play.

@@ -238,26 +238,19 @@ After the first call warms the buffer, **every subsequent serialization is alloc
 
 ---
 
-## Allocation Profile: Measured on twitter.json (631 KB)
+## What "zero" means here
 
-| Operation | nlohmann/json | simdjson | qbuem-json |
-|:---|---:|---:|---:|
-| **Allocations per parse** | ~11,000 | 2 (workspace) | **0** (after warmup) |
-| **Allocations per serialize** | ~5,000 | N/A (read-only) | **0** (with `write_to`) |
-| **Peak RSS** | 27.4 MB | 11.0 MB | **3.4 MB** |
-| **Heap fragmentation (1M calls)** | severe | moderate | **none** |
-| **Allocator lock contention** | high | low | **zero** |
+| | When memory is allocated |
+|:---|:---|
+| `parse` into a new `Document` | once for the tape, and for the overlay tables of the document |
+| `parse` into a used `Document` | not at all, unless the input is larger than any before |
+| `read<T>` / `fuse<T>` | only what your struct needs: long strings, vectors, maps |
+| `write` | one string, which may grow |
+| `write_to` into a used buffer | not at all, unless the output is larger than before |
 
----
+The tape is reserved for the worst case, eight bytes per input byte, and only the part that
+is written becomes real memory. For `canada.json` (2.3 MB) that is 1.8 MB of an 18 MB
+reservation. The document refers to the input text, which you have to keep.
 
-## Latency Percentile Impact
-
-For real-time systems, **tail latency** matters more than average. Heap allocations cause unpredictable spikes:
-
-| Percentile | nlohmann/json | qbuem-json |
-|:---|---:|---:|
-| **p50** | 6 μs | **0.3 μs** |
-| **p99** | 47 μs ← malloc pressure | **0.4 μs** |
-| **p99.9** | 312 μs ← OS page fault | **0.5 μs** |
-
-For systems with a 1 μs parse budget (co-located HFT, kernel-bypass networking, FPGA gateway), the difference between `nlohmann` and qbuem-json is not "faster" — it is the difference between **viable** and **not viable**.
+Fewer allocations also mean fewer latency spikes under load. We do not publish percentiles:
+they depend on the allocator, the machine and the traffic, so measure them in your service.

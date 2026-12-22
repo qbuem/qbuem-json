@@ -6,7 +6,7 @@ qbuem-json is a C++20 JSON library built around two parsing engines: a tape-base
 
 ## Two engines, one header
 
-**DOM engine (`qbuem::parse`)** builds a flat tape of nodes in a single pass. No pointer chasing, no tree allocation — the output is a contiguous array you can traverse or mutate. SIMD structural scanning (AVX-512 on x86, NEON on ARM) classifies 64 bytes at a time before the parser starts.
+**DOM engine (`qbuem::parse`)** builds a flat tape of nodes in a single pass. No pointer chasing, no tree allocation — the output is a contiguous array you can traverse or mutate.
 
 **Nexus engine (`qbuem::fuse<T>`)** skips the tape entirely. It maps JSON keys directly to struct fields using compile-time key hashes — raw little-endian bytes for short keys, FNV-1a for long ones — writing each value into the struct as it's encountered. No intermediate representation, no second pass.
 
@@ -23,13 +23,16 @@ The two engines handle different shapes of work. DOM is the right choice when th
 
 ## What's in the library
 
-- AVX-512 and ARM NEON structural indexing
+- RFC 8259 checked by default, UTF-8 included, in the same pass that builds the result
 - Schubfach dtoa for shortest round-trip float serialization
 - yy-itoa for integer serialization without division
-- Russ Cox algorithm for decimal-to-double parsing
+- Correctly rounded decimal-to-double parsing (Eisel-Lemire, then an exact comparison)
 - JSON Pointer (RFC 6901), JSON Patch / diff (RFC 6902), JSONPath (RFC 9535, incl. filter selectors)
 - CBOR (RFC 8949) binary codec from the same struct registration — cross-language
 - Macro-free struct mapping for plain aggregates; `read_strict` for required-field enforcement
 - Language bindings for Python, Go, Rust, C, and WebAssembly
+
+[Benchmarks](/guide/benchmarks) shows where it wins and where another library is the better choice.
+If you use RapidJSON today, see [Coming from RapidJSON](/guide/from-rapidjson).
 
 [Getting Started](/guide/getting-started) has the install step and first example.

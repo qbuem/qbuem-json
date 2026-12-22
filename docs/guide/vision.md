@@ -1,8 +1,8 @@
 # Vision & Roadmap
 
-qbuem-json aims to be the **fastest and safest single-header C++20 JSON library** — dual-engine
-(flexible DOM + zero-tape struct mapping), with a **cross-language binary** story (CBOR) that few
-competitors match. The roadmap below is curated against three rules: every feature must be
+qbuem-json wants to be the library you pick when a C++ backend reads and writes **typed JSON from
+people it does not trust**: strict by default, direct to structs, and fast without giving up either.
+It is not the fastest at everything; the [benchmarks](./benchmarks) say where it is not. The roadmap below is curated against three rules: every feature must be
 **general-purpose**, **differentiated**, and **free of over-engineering** (ship the smallest correct
 version; single-header and the performance/safety bar are non-negotiable).
 
@@ -11,8 +11,8 @@ The full, sourced roadmap lives in [`ROADMAP.md`](https://github.com/qbuem/qbuem
 ## Shipped ✅
 
 - **Dual engine** — flat-tape SIMD DOM + **Nexus Fusion** (zero-tape direct JSON↔struct mapping).
-- **SIMD** — AVX-512 · ARM NEON · **SVE** · SWAR structural indexing, with the Russ Cox (2026)
-  unrounded-scaling float parser and Schubfach serialization.
+- **SIMD** — AVX-512 · ARM NEON · **SVE** · SWAR structural indexing, with an
+  Eisel-Lemire float parser and Schubfach serialization.
 - **CBOR (RFC 8949)** — binary codec from the same `QBUEM_JSON_FIELDS` registration, positional
   decode fast-path, generic/template types via `QBUEM_JSON_FIELDS_TPL`. Cross-language (e.g. JS `cbor-x`).
 - **Standards** — JSON Pointer (RFC 6901), JSON Patch (RFC 6902), Merge Patch (RFC 7396),
