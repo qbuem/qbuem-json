@@ -2403,7 +2403,7 @@ QBUEM_COLD inline uint64_t round_exact(const char *digits, const char *end,
     return below + (c > 0 || (c == 0 && (below & 1)));
 }
 
-// The usual real number: 1..7 integer digits, '.', 1..16 fraction digits, 19 digits in
+// The usual real number: 1..7 integer digits, '.', 1..18 fraction digits, 19 digits in
 // all. The caller has found its end; 16 bytes before |stop| and 8 from |p| must be
 // readable. Loading the fraction right-aligned leaves no step that depends on how many
 // digits there are. False: another shape, use parse_f64.
@@ -2422,11 +2422,11 @@ QBUEM_INLINE bool parse_f64_known(const char *p, const char *stop, double &out) 
     // For f fraction digits: which bytes of the last sixteen belong to them, and 10^f.
     struct Fraction { uint64_t hi, lo, pow; };
     static constexpr auto kFraction = [] {
-        std::array<Fraction, 17> t{};
+        std::array<Fraction, 19> t{};
         uint64_t pow = 1;
-        for (int f = 0; f <= 16; ++f, pow *= 10) {
+        for (int f = 0; f <= 18; ++f, pow *= 10) {
             auto last = [](int k) { return k == 0 ? 0 : ~0ULL << (8 * (8 - k)); };
-            t[(size_t)f] = {last(f > 8 ? f - 8 : 0), last(f > 8 ? 8 : f), pow};
+            t[(size_t)f] = {last(f > 16 ? 8 : f > 8 ? f - 8 : 0), last(f > 8 ? 8 : f), pow};
         }
         return t;
     }();
@@ -2437,7 +2437,7 @@ QBUEM_INLINE bool parse_f64_known(const char *p, const char *stop, double &out) 
     if (QBUEM_UNLIKELY(dots == 0)) return false;
     const int in = (int)(QBUEM_CTZ(dots) >> 3);
     const int64_t fr = stop - p - in - 1;
-    if (QBUEM_UNLIKELY(in == 0 || fr < 1 || fr > 16 || in + fr > 19)) return false;
+    if (QBUEM_UNLIKELY(in == 0 || fr < 1 || fr > 18 || in + fr > 19)) return false;
     const Fraction &k = kFraction[(size_t)fr];
     const uint64_t i = (head ^ 0x3030303030303030ULL) << (8 * (8 - in));
     const uint64_t a = (load(stop - 16) ^ 0x3030303030303030ULL) & k.hi;
@@ -2447,7 +2447,12 @@ QBUEM_INLINE bool parse_f64_known(const char *p, const char *stop, double &out) 
     if (QBUEM_UNLIKELY(((i | (i + k6) | a | (a + k6) | b | (b + k6)) &
                         0xF0F0F0F0F0F0F0F0ULL) != 0))
         return false;
-    const uint64_t m = eight(i) * k.pow + eight(a) * 100000000 + eight(b);
+    uint64_t m = eight(i) * k.pow + eight(a) * 100000000 + eight(b);
+    if (fr > 16) { // one or two digits in front of the last sixteen
+        const unsigned d0 = (unsigned char)(p[in + 1] - '0'), d1 = (unsigned char)(p[in + 2] - '0');
+        if (QBUEM_UNLIKELY(d0 > 9 || d1 > 9)) return false;
+        m += (fr == 17 ? d0 : d0 * 10 + d1) * 10000000000000000ULL;
+    }
     uint64_t bits = 0;
     if (QBUEM_UNLIKELY(m != 0 && !eisel_lemire_bits(m, -(int32_t)fr, bits))) return false;
     bits |= neg << 63;
@@ -2455,13 +2460,13 @@ QBUEM_INLINE bool parse_f64_known(const char *p, const char *stop, double &out) 
     return true;
 }
 
-// Common shape: 1..3 integer digits without a leading zero, '.', up to 16 fraction
-// digits, nothing else, with 25 readable bytes. Returns its end, or nullptr for any other
+// Common shape: 1..7 integer digits without a leading zero, maybe '.' and up to 18
+// fraction digits, 19 digits in all, no exponent, with 32 readable bytes. Returns its end, or nullptr for any other
 // shape. Digit counts come from bit masks, because loops would mispredict on lengths that
 // vary from number to number.
 QBUEM_INLINE const char *parse_f64_plain(const char *orig, const char *end,
                                          double &out) noexcept {
-    if (QBUEM_UNLIKELY(end - orig < 25)) return nullptr;
+    if (QBUEM_UNLIKELY(end - orig < 32)) return nullptr;
     auto load = [](const char *q) {
         uint64_t v;
         std::memcpy(&v, q, 8);
@@ -2475,33 +2480,57 @@ QBUEM_INLINE const char *parse_f64_plain(const char *orig, const char *end,
     const char *const p = orig + neg;
     const uint64_t iw = load(p);
     const int      in = count(iw);
-    if (in < 1 || in > 3 || p[in] != '.' || (*p == '0' && in > 1)) return nullptr;
-    const char *f  = p + in + 1;
-    const uint64_t w1 = load(f);
-    const int n1 = count(w1);
-    const int n2 = n1 == 8 ? count(load(f + 8)) : 0;
-    const char *const stop = f + n1 + n2;
-    const unsigned char c = (unsigned char)*stop;
-    if (n1 == 0 || (unsigned char)(c - '0') <= 9 || (c | 0x20) == 'e') return nullptr;
-    if (stop - orig >= 16) // the loads of parse_f64_known stay inside the number
-        return parse_f64_known(orig, stop, out) ? stop : nullptr;
-
-    auto value = [](uint64_t v, int k) -> uint64_t { // first k digits, k >= 1
-        v <<= 8 * (8 - k);
+    if (in < 1 || in > 7 || (*p == '0' && in > 1)) return nullptr;
+    auto value = [](uint64_t v, int k) -> uint64_t { // first k digits, k <= 8
+        v = v << (4 * (8 - k)) << (4 * (8 - k));
         v = v * 10 + (v >> 8);
         return (uint32_t)((((v & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
                            (((v >> 16) & 0x000000FF000000FFULL) *
                             0x0000271000000001ULL)) >> 32);
     };
+    auto finish = [&](double d) {
+        uint64_t bits;
+        std::memcpy(&bits, &d, sizeof d);
+        bits |= neg << 63;
+        std::memcpy(&out, &bits, sizeof d);
+    };
+    if (p[in] != '.') { // an integer
+        if ((p[in] | 0x20) == 'e') return nullptr;
+        finish((double)(int64_t)value(iw, in));
+        return p + in;
+    }
+    static constexpr double kScale[15] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+                                          1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14};
+    // With its end inside the first word: close the gap of the dot, convert once.
+    const uint64_t non = ((iw + 0x0606060606060606ULL) | iw) & 0xF0F0F0F0F0F0F0F0ULL;
+    const uint64_t below = (1ULL << (8 * in)) - 1; // the integer digits
+    if (const uint64_t after = non & ~(below << 8 | 0xFF); after != 0) {
+        const int len = (int)(QBUEM_CTZ(after) >> 3); // characters, dot included
+        if (len == in + 1 || (p[len] | 0x20) == 'e') return nullptr;
+        const uint64_t w = (iw & below) | ((iw >> 8) & ~below);
+        finish((double)(int64_t)value(w, len - 1) / kScale[len - 1 - in]);
+        return p + len;
+    }
+    const char *f  = p + in + 1;
+    const uint64_t w1 = load(f);
+    const int n1 = count(w1);
+    const int n2 = n1 == 8 ? count(load(f + 8)) : 0;
+    const char *stop = f + n1 + n2;
+    if (n2 == 8) { // 17 or 18 fraction digits
+        stop += (unsigned char)(*stop - '0') <= 9;
+        stop += (unsigned char)(*stop - '0') <= 9;
+    }
+    const unsigned char c = (unsigned char)*stop;
+    if (n1 == 0 || (unsigned char)(c - '0') <= 9 || (c | 0x20) == 'e') return nullptr;
+    if (stop - orig >= 16) // the loads of parse_f64_known stay inside the number
+        return parse_f64_known(orig, stop, out) ? stop : nullptr;
+
+    // At most 14 digits: both operands are exact, so the quotient is correctly rounded.
     static constexpr uint64_t kPow10[9] = {1, 10, 100, 1000, 10000, 100000,
                                            1000000, 10000000, 100000000};
-    // At most 3 + 16 digits: fits 64 bits, never drops one.
     uint64_t m = value(iw, in) * kPow10[n1] + value(w1, n1);
     if (n2) m = m * kPow10[n2] + value(load(f + 8), n2);
-    uint64_t bits = 0;
-    if (QBUEM_UNLIKELY(m != 0 && !eisel_lemire_bits(m, -(n1 + n2), bits))) return nullptr;
-    bits |= neg << 63;
-    std::memcpy(&out, &bits, sizeof out);
+    finish((double)(int64_t)m / kScale[n1 + n2]);
     return stop;
 }
 
@@ -12479,6 +12508,25 @@ private:
     p += neg;
     const char *const s = p;
     uint64_t v = 0;
+    // Byte by byte lets the CPU go on to the next value before this one is finished, so
+    // short numbers keep that; from three digits on, try eight at once.
+    if (is_digit(p[0])) {
+      v = static_cast<unsigned char>(*p++ - '0');
+      if (is_digit(p[0])) {
+        v = v * 10 + static_cast<unsigned char>(*p++ - '0');
+        if (uint64_t w; is_digit(p[0]) && lim_ - s >= 9) {
+          std::memcpy(&w, s, 8);
+          w ^= 0x3030303030303030ULL;
+          if ((((w + 0x0606060606060606ULL) | w) & 0xF0F0F0F0F0F0F0F0ULL) == 0) {
+            w = w * 10 + (w >> 8);
+            v = static_cast<uint32_t>(
+                (((w & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
+                 (((w >> 16) & 0x000000FF000000FFULL) * 0x0000271000000001ULL)) >> 32);
+            p = s + 8;
+          }
+        }
+      }
+    }
     while (is_digit(*p)) v = v * 10 + static_cast<unsigned char>(*p++ - '0');
     const ptrdiff_t n = p - s;
     if (QBUEM_UNLIKELY(n == 0 || (n > 1 && *s == '0') || *p == '.' ||
