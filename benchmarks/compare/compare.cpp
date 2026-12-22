@@ -14,6 +14,7 @@
 
 #include "simdjson.h"
 #include "yyjson.h"
+#include <glaze/cbor.hpp>
 #include <glaze/glaze.hpp>
 #include <nlohmann/json.hpp>
 #include <rapidjson/document.h>
@@ -489,6 +490,43 @@ template <class T> static void structs(const string &title, const T &value) {
   measure("write: " + title + ", " + std::to_string(s.size()) + " bytes", write);
 }
 
+// The same value as CBOR (RFC 8949), and as JSON for comparison.
+template <class T> static void binary(const string &title, const T &value) {
+  const string json = qbuem::write(value), cbor = qbuem::cbor::encode(value);
+  string a, b, c;
+  if (glz::write_cbor(value, b)) std::exit(6);
+  const string glaze = b;
+  const string sizes = title + ", " + std::to_string(cbor.size()) + " bytes, as JSON " +
+                       std::to_string(json.size());
+  measure("CBOR read: " + sizes,
+          {{"qbuem-json", [&] { return sum(qbuem::cbor::decode<T>(cbor)); }},
+           {"Glaze", [&] {
+              T out{};
+              if (glz::read_cbor(out, glaze)) std::exit(7);
+              return sum(out);
+            }},
+           {"nlohmann/json", [&] { return sum(nlohmann::json::from_cbor(cbor).get<T>()); }},
+           {"qbuem-json, JSON", [&] { return sum(qbuem::read<T>(json)); }}});
+  measure("CBOR write: " + sizes,
+          {{"qbuem-json", [&] {
+              a.clear();
+              qbuem::cbor::encode_to(a, value);
+              return uint64_t(a.size() > 0);
+            }},
+           {"Glaze", [&] {
+              if (glz::write_cbor(value, b)) std::exit(8);
+              return uint64_t(b.size() > 0);
+            }},
+           {"nlohmann/json", [&] {
+              return uint64_t(nlohmann::json::to_cbor(nlohmann::json(value)).size() > 0);
+            }},
+           {"qbuem-json, JSON", [&] {
+              c.clear();
+              qbuem::write_to(c, value);
+              return uint64_t(c.size() > 0);
+            }}});
+}
+
 static void typed() {
   std::printf("\n### JSON to and from structs\n");
   uint64_t seed = 88172645463325252ULL;
@@ -525,6 +563,8 @@ static void typed() {
   structs("1000 integers of 1 to 19 digits", ints);
   structs("1000 doubles with 2 decimals", prices);
   structs("1000 doubles with 16 to 17 digits", full);
+  std::printf("\n### CBOR to and from structs\n");
+  binary("order with 16 items", order);
 }
 
 int main() {
