@@ -4,14 +4,22 @@
 
 using namespace qbuem;
 
-// NOTE: Neither rtsm::Parser nor DOM parser validates control characters
-// in strings. scan_string_swar / scan_string_end only stop at '"' and '\'.
-// Strings with literal control chars (< 0x20) are accepted by both parsers.
+// RFC 8259 section 7: control characters in strings must be escaped. parse()
+// rejects them, parse_relaxed() passes them through.
 
 static bool dom_ok(std::string_view json) {
   try {
     Document doc;
     parse(doc, json);
+    return true;
+  } catch (const std::runtime_error &) {
+    return false;
+  }
+}
+static bool relaxed_ok(std::string_view json) {
+  try {
+    Document doc;
+    parse_relaxed(doc, json);
     return true;
   } catch (const std::runtime_error &) {
     return false;
@@ -24,17 +32,16 @@ TEST(ControlChar, ValidStringsAccepted) {
   EXPECT_TRUE(dom_ok(R"({"a":"hello world"})"));
 }
 
-// Control chars in strings: parsers do not validate RFC 8259 requirement
-// that unescaped control chars (< 0x20) must be rejected in strings.
-// Both parsers accept them silently (scan for '"' and '\' only).
-TEST(ControlChar, LiteralNewlineAccepted) {
+TEST(ControlChar, LiteralNewlineOnlyRelaxed) {
   std::string json = "{\"key\":\"line1\nline2\"}";
-  EXPECT_TRUE(dom_ok(json));
+  EXPECT_FALSE(dom_ok(json));
+  EXPECT_TRUE(relaxed_ok(json));
 }
 
-TEST(ControlChar, LiteralTabAccepted) {
+TEST(ControlChar, LiteralTabOnlyRelaxed) {
   std::string json = "{\"key\":\"tab\tchar\"}";
-  EXPECT_TRUE(dom_ok(json));
+  EXPECT_FALSE(dom_ok(json));
+  EXPECT_TRUE(relaxed_ok(json));
 }
 
 // Round-trip with JSON escape sequence (not literal control char) is exact.

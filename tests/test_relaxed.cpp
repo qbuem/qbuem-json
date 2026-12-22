@@ -14,6 +14,15 @@ static bool dom_ok(std::string_view json) {
     return false;
   }
 }
+static bool relaxed_ok(std::string_view json) {
+  try {
+    Document doc;
+    parse_relaxed(doc, json);
+    return true;
+  } catch (const std::runtime_error &) {
+    return false;
+  }
+}
 
 // Single quotes: not valid JSON, DOM parser rejects them
 TEST(RelaxedParsing, SingleQuotesNotSupported) {
@@ -25,10 +34,12 @@ TEST(RelaxedParsing, UnquotedKeysNotSupported) {
   EXPECT_FALSE(dom_ok("{a: 1}"));
 }
 
-// Trailing commas: DOM parser accepts them
-TEST(RelaxedParsing, TrailingCommasAccepted) {
-  EXPECT_TRUE(dom_ok("[1, 2, ]"));
-  EXPECT_TRUE(dom_ok("{\"a\": 1, }"));
+// Trailing commas: only parse_relaxed() accepts them
+TEST(RelaxedParsing, TrailingCommasOnlyRelaxed) {
+  EXPECT_FALSE(dom_ok("[1, 2, ]"));
+  EXPECT_FALSE(dom_ok("{\"a\": 1, }"));
+  EXPECT_TRUE(relaxed_ok("[1, 2, ]"));
+  EXPECT_TRUE(relaxed_ok("{\"a\": 1, }"));
 }
 
 // Duplicate keys: DOM parser accepts them (tape preserves all entries)

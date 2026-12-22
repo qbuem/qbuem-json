@@ -31,12 +31,13 @@ TEST(StrictNumber, ValidNumbersAccepted) {
   EXPECT_TRUE(dom_ok("-1.5e-3"));
 }
 
-// Lenient scanner: accepts non-RFC number formats
-TEST(StrictNumber, LenientScannerBehavior) {
-  EXPECT_TRUE(dom_ok("01"));   // leading zero: accepted
-  EXPECT_TRUE(dom_ok("007"));  // leading zeros: accepted
-  EXPECT_TRUE(dom_ok("1."));   // trailing dot: accepted
-  EXPECT_TRUE(dom_ok("1e"));   // incomplete exponent: accepted
+// Non-RFC number formats: only parse_relaxed() accepts them
+TEST(StrictNumber, MalformedNumbersOnlyRelaxed) {
+  for (const char *j : {"01", "007", "1.", "1e"}) {
+    EXPECT_FALSE(dom_ok(j)) << j;
+    Document doc;
+    EXPECT_NO_THROW(parse_relaxed(doc, j)) << j;
+  }
 }
 
 // Invalid value-start chars: not in action LUT -> parse error
@@ -97,7 +98,7 @@ TEST(StrictParser, SkipsContainersLargerThanTheStoredSpan) {
   for (const char *tail : {",\"after\":[7,8]}", ",\"after\":[7,8,]}"}) { // strict, relaxed
     const std::string json = "{\"big\":" + big + tail;
     qbuem::Document doc;
-    const qbuem::Value root = qbuem::parse(doc, json);
+    const qbuem::Value root = qbuem::parse_relaxed(doc, json);
     EXPECT_EQ(root["after"][1].as<int>(), 8);
     EXPECT_EQ(root["big"].size(), 70000u);
   }

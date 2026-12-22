@@ -19,6 +19,9 @@ Windows/MSVC is intentionally unsupported by design.
   structs (~1.5× on a realistic DTO, growing with field count). GCC/Clang, plain
   aggregate, ≤32 fields. A `QBUEM_JSON_FIELDS` registration always wins when present.
 
+- **`QBUEM_JSON_RAW_STRINGS`.** Defined for the whole program, it keeps the raw string
+  bytes that `read<T>` / `fuse<T>` stored up to 1.16, for code that unescapes them itself.
+
 ### Performance
 - **New single-pass strict parser.** `parse_strict` no longer validates byte by byte
   and then parses again; grammar, escapes and UTF-8 are checked in one pass that
@@ -40,6 +43,9 @@ Windows/MSVC is intentionally unsupported by design.
   yielded value itself must not outlive the document, a copy of it may.
 
 ### Fixed
+- The relaxed parser stored a key without a value (`{"a"}`, `{"a":}`) as a bare key:
+  `dump()` wrote invalid JSON and iteration could run past the object. Such input is
+  still accepted and the value now reads as `null`.
 - `fuse_strict<T>` accepted truncated or otherwise malformed JSON and fractions in
   integer fields. Both are errors now.
 - `fuse<T>` silently ignored `std::set` / `std::unordered_set` / `std::array` members.
@@ -52,7 +58,7 @@ Windows/MSVC is intentionally unsupported by design.
   keys and string enums used to receive the raw wire bytes (`\n`, `\"`, `\uXXXX`
   undecoded), so `write(read<T>(json))` escaped them a second time and corrupted
   the data a little more on every cycle. **Behaviour change:** code that called its
-  own unescape on such a member must drop it. The DOM accessors
+  own unescape on such a member must drop it, or define `QBUEM_JSON_RAW_STRINGS`. The DOM accessors
   `as<std::string>()` / `as<std::string_view>()` are unchanged (raw by contract;
   use `decoded()`). Strings without a backslash keep the plain-copy fast path.
 - **Rust binding benchmark produced no numbers in CI.** `bindings/rust/build.rs`

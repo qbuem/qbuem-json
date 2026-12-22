@@ -70,3 +70,9 @@ add_fuzz_target(fuzz_direct_reader) # DirectReader vs the DOM mapping and the re
 add_fuzz_target(fuzz_strict)     # StrictParser vs the scalar validator + relaxed parser (same tape)
 add_fuzz_target(fuzz_typed_strings) # read/fuse/write string fidelity (escapes, map keys)
 add_fuzz_target(fuzz_reflect)    # Macro-free aggregate reflection: JSON read + CBOR decode safety
+
+# The strict default stops malformed input at the door. These targets are after the
+# relaxed parser and scanner behind it (parse_relaxed and QBUEM_JSON_RELAXED builds).
+foreach(name fuzz_parse fuzz_dom fuzz_nexus fuzz_roundtrip fuzz_api_stress fuzz_patch)
+    target_compile_definitions(${name} PRIVATE QBUEM_JSON_RELAXED)
+endforeach()

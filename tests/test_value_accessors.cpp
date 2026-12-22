@@ -2268,3 +2268,33 @@ TEST(IterationLifetime, CopyOfBorrowedElementOutlivesDocument) {
   EXPECT_EQ(kept[1].as<std::string>(), kLifetimeText);
   EXPECT_EQ(kept[2].as<int>(), 2);
 }
+
+// ── Relaxed parser: a key without a value reads as null ───────────────────────
+
+TEST(RelaxedMissingValue, ReadsAsNullAndDumpsValidJson) {
+  const std::pair<const char *, const char *> cases[] = {
+      {R"({"a"})", R"({"a":null})"},
+      {R"({"a":})", R"({"a":null})"},
+      {R"({"a",})", R"({"a":null})"},
+      {R"({"n":1,"a"})", R"({"n":1,"a":null})"},
+      {R"([{"a"}])", R"([{"a":null}])"},
+      {R"({"a":{"b"},"c":1})", R"({"a":{"b":null},"c":1})"},
+      {R"({"a":{"b":[1,"x"],"c"},"d":true})", R"({"a":{"b":[1,"x"],"c":null},"d":true})"},
+  };
+  for (const auto &[in, want] : cases) {
+    qbuem::Document doc, again;
+    auto root = qbuem::parse_relaxed(doc, in);
+    EXPECT_EQ(root.dump(), want) << in;
+    const std::string out = root.dump();
+    EXPECT_NO_THROW((void)qbuem::parse_strict(again, out)) << in;
+  }
+  qbuem::Document doc;
+  auto root = qbuem::parse_relaxed(doc, R"({"a":{"b"},"c":1})");
+  size_t n = 0;
+  for (auto [k, v] : root["a"].items()) {
+    EXPECT_EQ(k, "b");
+    EXPECT_TRUE(v.is_null());
+    ++n;
+  }
+  EXPECT_EQ(n, 1u);
+}

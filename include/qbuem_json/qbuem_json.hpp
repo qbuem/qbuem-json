@@ -233,7 +233,8 @@
  * the source). Use `decoded()` for the logical value.
  *    - The typed mapping (`read<T>()`, `fuse<T>()` and variants) DOES decode:
  * std::string members, map keys and string enums hold the logical value, so
- * `write(read<T>(json))` round-trips.
+ * `write(read<T>(json))` round-trips. Define QBUEM_JSON_RAW_STRINGS for the whole
+ * program to get the raw slice there too, as in 1.16 and earlier.
  * ============================================================================
  */
 
@@ -495,6 +496,20 @@ class Value;
 
 inline Value parse_reuse(DocumentView &doc, ::std::string_view json);
 class SafeValue;
+
+// Input is held to RFC 8259 (and JSONPath queries to RFC 9535) everywhere by default.
+// QBUEM_JSON_RELAXED, defined for the whole program, restores the leniency of 1.16:
+// parse / read / fuse then accept trailing or missing commas, missing values and
+// malformed UTF-8. parse_relaxed() does the same for a single call.
+#ifdef QBUEM_JSON_RELAXED
+inline constexpr bool kRelaxed = true;
+#else
+inline constexpr bool kRelaxed = false;
+#endif
+namespace rfc8259 {
+inline Value parse_strict(DocumentView &doc, ::std::string_view json);
+inline const char *value_end_(::std::string_view json) noexcept;
+} // namespace rfc8259
 
 // Thrown by parse / parse_reuse / parse_strict (and read<T> / fuse<T>) when the
 // input is not valid JSON.  Derives from std::runtime_error, so existing
@@ -787,7 +802,10 @@ struct DocumentState {
 
   void ref() { ref_count.fetch_add(1, ::std::memory_order_relaxed); }
   void deref() {
-    if (ref_count.fetch_sub(1, ::std::memory_order_acq_rel) == 1) {
+    // Only the last owner has to see the others' writes; a release-only decrement
+    // is visibly cheaper when a loop drops one Value per element.
+    if (ref_count.fetch_sub(1, ::std::memory_order_release) == 1) {
+      (void)ref_count.load(::std::memory_order_acquire);
       delete this;
     }
   }
@@ -2570,6 +2588,59 @@ inline T to_integral_checked(const char *beg, const char *end) {
 // UTF-8).  Malformed/incomplete escapes are passed through literally (the input
 // may come from the relaxed parser).  Used by Value::decoded() and by the typed
 // mapping (read / fuse), where an owning std::string holds the logical value.
+// UTF-8 for the writers (RFC 8259 section 8.1). Length of the well-formed sequence at p
+// (Unicode Table 3-7), or 0.
+inline size_t utf8_len(const char *p, const char *e) noexcept {
+  const auto at = [&](size_t i) {
+    return p + i < e ? static_cast<unsigned char>(p[i]) : 0u;
+  };
+  const auto cont = [&](size_t i) { return (at(i) & 0xC0u) == 0x80u; };
+  const unsigned c = at(0), d = at(1);
+  if (c < 0x80) return 1;
+  if (c < 0xC2 || c > 0xF4 || !cont(1)) return 0;
+  if (c < 0xE0) return 2;
+  if (c < 0xF0)
+    return (c == 0xE0 && d < 0xA0) || (c == 0xED && d > 0x9F) || !cont(2) ? 0 : 3;
+  return (c == 0xF0 && d < 0x90) || (c == 0xF4 && d > 0x8F) || !cont(2) || !cont(3)
+             ? 0 : 4;
+}
+QBUEM_NOINLINE inline bool utf8_ok(std::string_view s) noexcept {
+  const char *p = s.data(), *e = p + s.size();
+  for (;;) {
+    for (uint64_t w; e - p >= 8; p += 8) {
+      std::memcpy(&w, p, 8);
+      if (w & 0x8080808080808080ULL) break;
+    }
+    while (p < e && static_cast<unsigned char>(*p) < 0x80) ++p;
+    if (p == e) return true;
+    // Runs of 3-byte characters: most non-Latin text.
+    for (uint32_t w; e - p >= 4; p += 3) {
+      std::memcpy(&w, p, 4);
+      const uint32_t x = w & 0x0000200Fu; // 0: overlong, 0x200D: surrogate
+      if ((w & 0x00C0C0F0u) != 0x008080E0u || x == 0 || x == 0x0000200Du) break;
+    }
+    if (p == e) return true;
+    const size_t n = utf8_len(p, e);
+    if (n == 0) return false;
+    p += n;
+  }
+}
+// Every byte that is not part of a well-formed sequence becomes U+FFFD, as in decoded().
+inline std::string utf8_repaired(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 16);
+  for (const char *p = s.data(), *e = p + s.size(); p < e;) {
+    if (const size_t n = utf8_len(p, e)) {
+      out.append(p, n);
+      p += n;
+    } else {
+      out += "\xEF\xBF\xBD";
+      ++p;
+    }
+  }
+  return out;
+}
+
 inline void json_unescape_to(std::string &out, std::string_view s) {
   out.clear();
   out.reserve(s.size());
@@ -2665,8 +2736,17 @@ inline std::string json_unescape(std::string_view s) {
 
 // Decode a raw JSON string body into |out|. Strings without a backslash (the
 // common case) are a plain copy into the existing buffer.
+//
+// QBUEM_JSON_RAW_STRINGS (define it for the whole program) restores the behaviour of
+// 1.16 and earlier: read<T> / fuse<T> leave the bytes between the quotes untouched,
+// for code that unescapes them itself.
+#ifdef QBUEM_JSON_RAW_STRINGS
+inline constexpr bool kRawStrings = true;
+#else
+inline constexpr bool kRawStrings = false;
+#endif
 inline void assign_decoded(std::string &out, std::string_view raw) {
-  if (raw.find('\\') == std::string_view::npos) out.assign(raw);
+  if (kRawStrings || raw.find('\\') == std::string_view::npos) out.assign(raw);
   else json_unescape_to(out, raw);
 }
 
@@ -4827,6 +4907,8 @@ private:
   // callers must account for when sizing buffers.
   static char *write_escaped_(char *w, std::string_view s) {
     static constexpr char kHex[] = "0123456789abcdef";
+    std::string repaired;
+    if (!kRelaxed && !detail::utf8_ok(s)) s = repaired = detail::utf8_repaired(s);
     for (unsigned char c : s) {
       switch (c) {
       case '"':  *w++ = '\\'; *w++ = '"';  break;
@@ -6718,6 +6800,14 @@ class Parser {
     set_container_span(doc_->tape.base, start_stack_[depth_], tape_size());
   }
 
+  // The relaxed grammar accepts a key without a value before a closing bracket
+  // ({"a"}, {"a":}). It reads as null: a bare key on the tape would make iteration
+  // run past the object and dump() emit invalid JSON.
+  QBUEM_INLINE void fill_missing_value_(uint32_t o) noexcept {
+    if (QBUEM_UNLIKELY(cur_state_ == 0b110u))
+      push(TapeNodeType::Null, 0, o);
+  }
+
   QBUEM_INLINE uint32_t tape_size() const noexcept {
     return static_cast<uint32_t>(tape_head_ - doc_->tape.base);
   }
@@ -6802,6 +6892,7 @@ public:
       case kActClose: {
         if (QBUEM_UNLIKELY(depth_ == 0))
           goto fail;
+        fill_missing_value_(static_cast<uint32_t>(p_ - data_));
         --depth_;
         // restore parent depth's state (no mask arithmetic).
         cur_state_ = cstate_stack_[depth_];
@@ -7071,6 +7162,7 @@ public:
           if (QBUEM_UNLIKELY(nc == ']' || nc == '}')) {
             if (QBUEM_UNLIKELY(depth_ == 0))
               goto fail;
+            fill_missing_value_(static_cast<uint32_t>(p_ - data_));
             --depth_;
             // restore parent state (no mask arithmetic needed)
             cur_state_ = cstate_stack_[depth_];
@@ -7160,6 +7252,7 @@ public:
           if (QBUEM_LIKELY(nc == ']' || nc == '}')) {
             if (QBUEM_UNLIKELY(depth_ == 0))
               goto fail;
+            fill_missing_value_(static_cast<uint32_t>(p_ - data_));
             --depth_;
             // restore parent state
             cur_state_ = cstate_stack_[depth_];
@@ -7356,6 +7449,7 @@ public:
           if (QBUEM_LIKELY(nc == ']' || nc == '}')) {
             if (QBUEM_UNLIKELY(depth_ == 0))
               goto fail;
+            fill_missing_value_(static_cast<uint32_t>(p_ - data_));
             --depth_;
             // restore parent state
             cur_state_ = cstate_stack_[depth_];
@@ -7487,6 +7581,7 @@ public:
       case kActClose: {
         if (QBUEM_UNLIKELY(depth_ == 0))
           goto s2_fail;
+        fill_missing_value_(off);
         --depth_;
         // restore parent state (no mask arithmetic needed).
         cur_state_ = cstate_stack_[depth_];
@@ -7659,6 +7754,8 @@ inline Value parse_partial(DocumentView &handle, std::string_view json, size_t* 
   DocumentState *doc = handle.state();
   if (!doc) return {};
   if (QBUEM_UNLIKELY(json.size() > kMaxInputSize)) return {};
+  if constexpr (!kRelaxed)
+    if (!rfc8259::value_end_(json)) return {};
   doc->source = json;
   doc->edited_ = false;
   doc->mutations_.clear(); doc->deleted_.clear(); doc->additions_.clear(); doc->array_insertions_.clear();
@@ -8154,7 +8251,8 @@ inline void reset_document(DocumentState *doc, std::string_view json) {
   }
 }
 
-inline Value parse_reuse(DocumentView &handle, std::string_view json) {
+// Accepts more than RFC 8259 and passes malformed UTF-8 through: see kRelaxed.
+inline Value parse_relaxed(DocumentView &handle, std::string_view json) {
   DocumentState *doc = handle.state();
   if (!doc)
     return {};
@@ -8190,6 +8288,15 @@ inline Value parse_reuse(DocumentView &handle, std::string_view json) {
     throw_parse_error("Invalid JSON", parser.get_p(), json);
 #endif
   return Value(doc, 0);
+}
+inline Value parse_relaxed(DocumentView &handle, const char *json) {
+  return parse_relaxed(handle, std::string_view(json));
+}
+Value parse_relaxed(DocumentView &, const ::std::string &&) = delete;
+
+inline Value parse_reuse(DocumentView &handle, std::string_view json) {
+  if constexpr (kRelaxed) return parse_relaxed(handle, json);
+  else return rfc8259::parse_strict(handle, json);
 }
 // Zero-copy: the returned Value views into `json`.  Reject rvalue std::string at
 // compile time so a temporary buffer cannot become a use-after-free (mirrors the
@@ -8328,7 +8435,7 @@ inline bool Value::patch(const Value &patch_array) {
         return rollback();
       // Add to path (recursion-simulated)
       DocumentView temp_doc;
-      Value v_new = parse_reuse(temp_doc, json);
+      Value v_new = parse_relaxed(temp_doc, json);
       // Re-use 'add' logic manually or create helper
       const size_t t_slash = path.find_last_of('/');
       Value t_parent = at(path.substr(0, t_slash));
@@ -8352,7 +8459,7 @@ inline bool Value::patch(const Value &patch_array) {
         return rollback();
       std::string json = val.dump();
       DocumentView temp_doc;
-      Value v_new = parse_reuse(temp_doc, json);
+      Value v_new = parse_relaxed(temp_doc, json);
       const size_t t_slash = path.find_last_of('/');
       Value t_parent = at(path.substr(0, t_slash));
       std::string t_key(path.substr(t_slash + 1));
@@ -8585,14 +8692,14 @@ DocumentState::get_synthetic(const ::std::string &json_str) const {
   const std::string &stable_key = slot->first;
 
   DocumentView synth_handle(std::string_view{stable_key});
-  // parse_reuse throws on unparseable input.  get_synthetic is reached from
+  // parse_relaxed throws on unparseable input.  get_synthetic is reached from
   // noexcept accessors (operator[], dump helpers), so an escape here would
   // call std::terminate.  An inserted value can be unparseable when its
   // serialized form exceeds the 64KB token limit (e.g. a short string whose
   // escaped \uXXXX expansion crosses 65535 bytes) — erase the reserved slot
   // and return nullptr so callers produce an invalid Value instead of crashing.
   try {
-    parse_reuse(synth_handle, std::string_view{stable_key});
+    parse_relaxed(synth_handle, std::string_view{stable_key});
   } catch (...) {
     synthetic_docs_.erase(slot);
     return nullptr;
@@ -8907,11 +9014,15 @@ struct Validator {
       fail("unexpected character", p, begin);
   }
 
-  void run(std::string_view json) {
+  const char *prefix(std::string_view json) {
     p = json.data();
     end = json.data() + json.size();
     begin = p;
     parse_value();
+    return p;
+  }
+  void run(std::string_view json) {
+    prefix(json);
     ws();
     if (p != end)
       fail("trailing content after JSON value", p, begin);
@@ -8923,6 +9034,15 @@ struct Validator {
 /// Validate \p json against RFC 8259.
 /// Throws std::runtime_error with offset information on the first violation.
 inline void validate(std::string_view json) { detail_::Validator{}.run(json); }
+
+// End of the first value in |json|, or nullptr if it violates RFC 8259.
+inline const char *value_end_(std::string_view json) noexcept {
+  try {
+    return detail_::Validator{}.prefix(json);
+  } catch (const std::exception &) {
+    return nullptr;
+  }
+}
 
 /// Parse \p json into \p doc with strict RFC 8259 compliance.
 /// Rejects: trailing commas, leading zeros, invalid escapes,
@@ -8936,7 +9056,7 @@ inline Value parse_strict(DocumentView &doc, ::std::string_view json) {
   }
   // Violations are diagnosed, and scalar roots handled, by the scalar path.
   rfc8259::validate(json);
-  return qbuem::json::parse_reuse(doc, json);
+  return qbuem::json::parse_relaxed(doc, json);
 }
 // Zero-copy: the returned Value views into `json`.  Reject rvalue std::string at
 // compile time so a temporary buffer cannot become a use-after-free (mirrors the
@@ -9551,6 +9671,7 @@ template <typename T> std::string to_json_str(const T &in) {
     return std::string(buf, ep);
   } else if constexpr (std::is_same_v<T, std::string> ||
                        std::is_same_v<T, std::string_view>) {
+    if (!kRelaxed && !utf8_ok(in)) return to_json_str(utf8_repaired(in));
     std::string r;
     r.reserve(in.size() + 2);
     r += '"';
@@ -9632,7 +9753,7 @@ template <typename T> std::string to_json_str(const T &in) {
     // User-defined: create temp document, call to_qbuem_json, dump
     ::std::string src = "{}";
     DocumentView doc;
-    Value root = ::qbuem::json::parse_reuse(doc, src);
+    Value root = ::qbuem::json::parse_relaxed(doc, src);
     to_qbuem_json(root, in); // ADL: user-defined or QBUEM_JSON_FIELDS-generated
     return root.dump();
   } else if constexpr (ReflectableAggregate<T>) {
@@ -9697,38 +9818,43 @@ struct FastWriter {
     return e != nullptr;
   }
   // Writes the quoted string at d and returns its end, or nullptr if it needs
-  // escaping. n <= 64.
+  // escaping or is not UTF-8. n <= 64.
   static QBUEM_INLINE char *copy_plain(char *d, const char *in, size_t n) noexcept {
     auto bad = [](uint64_t w) {
       return swar_has_less(w, 0x20) | swar_has_byte(w, '"') | swar_has_byte(w, '\\');
     };
     char *o = d + 1;
-    uint64_t hit = 0;
+    uint64_t hit = 0, high = 0;
     if (n >= 8) {
       uint64_t w;
       for (size_t i = 0; i + 8 < n; i += 8) {
         std::memcpy(&w, in + i, 8);
         std::memcpy(o + i, &w, 8);
         hit |= bad(w);
+        high |= w;
       }
       std::memcpy(&w, in + n - 8, 8);
       std::memcpy(o + n - 8, &w, 8);
       hit |= bad(w);
+      high |= w;
     } else if (n >= 4) {
       uint32_t a, b;
       std::memcpy(&a, in, 4);
       std::memcpy(&b, in + n - 4, 4);
       std::memcpy(o, &a, 4);
       std::memcpy(o + n - 4, &b, 4);
-      hit = bad(a | static_cast<uint64_t>(b) << 32);
+      high = a | static_cast<uint64_t>(b) << 32;
+      hit = bad(high);
     } else {
       for (size_t i = 0; i < n; ++i) {
         const unsigned char c = static_cast<unsigned char>(in[i]);
         o[i] = in[i];
         hit |= c < 0x20 || c == '"' || c == '\\';
+        high |= c;
       }
     }
     if (hit) return nullptr;
+    if (!kRelaxed && (high & 0x8080808080808080ULL) && !utf8_ok({in, n})) return nullptr;
     d[0] = '"';
     o[n] = '"';
     return o + n + 1;
@@ -9841,6 +9967,7 @@ template <typename W, typename T> void append_json(W &out, const T &in) {
                        std::is_same_v<T, std::string_view>) {
     if constexpr (std::is_same_v<W, FastWriter>)
       if (out.plain_string(in.data(), in.size())) return;
+    if (!kRelaxed && !utf8_ok(in)) return append_json(out, utf8_repaired(in));
     json_put(out, '"');
     const char *s = in.data(), *e = s + in.size();
     while (s < e) {
@@ -9951,7 +10078,7 @@ template <typename W, typename T> void append_json(W &out, const T &in) {
   } else if constexpr (HasToQbuemJson<T>) {
     ::std::string src = "{}";
     DocumentView doc;
-    Value root = ::qbuem::json::parse_reuse(doc, src);
+    Value root = ::qbuem::json::parse_relaxed(doc, src);
     to_qbuem_json(root, in);
     const std::string ds = root.dump();
     json_write(out, ds.data(), ds.size());
@@ -11139,6 +11266,10 @@ inline Value parse_reuse(Document &doc, const char *json) {
 }
 Value parse_reuse(Document &, const ::std::string &&) = delete;
 
+// parse_relaxed — best effort for input that is not quite JSON: trailing or missing
+// commas, a key without a value (reads as null), malformed UTF-8 passed through.
+using json::parse_relaxed;
+
 inline Value parse_strict(Document &doc, ::std::string_view json) {
   return json::rfc8259::parse_strict(doc, json);
 }
@@ -11613,7 +11744,7 @@ template <typename T> void from_json_direct_value_(const char *&p, const char *e
             ++p;
           }
         }
-        json_unescape_to(out, std::string_view(start, static_cast<size_t>(p - start)));
+        assign_decoded(out, std::string_view(start, static_cast<size_t>(p - start)));
         if (p < end) ++p;
       }
     } else {
@@ -11956,6 +12087,17 @@ public:
       return number_end(p, integer);
     }
     if (*p != '{' && *p != '[') return literal(p);
+    p = skip_container(p);
+    return p < lim_ ? p : nullptr; // as nullptr < lim_, a failure passes through
+  }
+  // True if |json| is one RFC 8259 object or array, checked at parsing speed.
+  bool valid(std::string_view json) noexcept {
+    const char *p = open(json);
+    return p != nullptr && skip_container(p) == lim_;
+  }
+
+private:
+  const char *skip_container(const char *p) noexcept {
     const bool object = *p == '{';
     const char close = object ? '}' : ']';
     if (++depth_ > kMaxDepth) return nullptr;
@@ -11975,14 +12117,24 @@ public:
       }
       if (*p != close) return nullptr;
     }
-    p = closed(p + 1);
-    return p < lim_ ? p : nullptr;
+    return closed(p + 1);
   }
 
-private:
   QBUEM_INLINE const char *literal(const char *p) const noexcept {
     const uint32_t n = literal_len(p);
     return n ? p + n : nullptr;
+  }
+
+  // A string value, map key or enum name; see QBUEM_JSON_RAW_STRINGS.
+  QBUEM_INLINE const char *text(const char *p, std::string &out) {
+    if constexpr (kRawStrings) {
+      const char *e = string_end(p);
+      if (QBUEM_UNLIKELY(e == nullptr)) return nullptr;
+      out.assign(p, static_cast<size_t>(e - p));
+      return e + 1;
+    } else {
+      return string(p, out);
+    }
   }
 
   // p is just past the opening quote; returns the byte after the closing one.
@@ -12139,7 +12291,7 @@ private:
       return p + n;
     } else if constexpr (JsonDetailStringEnum<T>) {
       std::string name;
-      if (*p != '"' || !(p = string(p + 1, name))) return nullptr;
+      if (*p != '"' || !(p = text(p + 1, name))) return nullptr;
       T e{};
       if (qbuem_enum_from_string(name, e)) out = e;
       else if constexpr (M == DirectMode::Strict) return nullptr;
@@ -12154,7 +12306,7 @@ private:
     } else if constexpr (std::is_integral_v<T>) {
       return integer(p, out);
     } else if constexpr (std::is_same_v<T, std::string>) {
-      return QBUEM_LIKELY(*p == '"') ? string(p + 1, out) : nullptr;
+      return QBUEM_LIKELY(*p == '"') ? text(p + 1, out) : nullptr;
     } else if constexpr (JsonDetailOptional<T>) {
       if (*p == 'n') {
         out.reset();
@@ -12190,7 +12342,7 @@ private:
       if constexpr (JsonDetailMap<T>) {
         for (;;) {
           std::string k;
-          if (*p != '"' || !(p = string(p + 1, k))) return nullptr;
+          if (*p != '"' || !(p = text(p + 1, k))) return nullptr;
           ws(p);
           if (*p != ':') return nullptr;
           ws(++p);
@@ -12358,6 +12510,14 @@ public:
 };
 } // namespace json::detail
 
+namespace json::detail {
+// Throws parse_error unless |json| conforms to RFC 8259.
+inline void require_valid_(::std::string_view json) {
+  if (!DirectReader<DirectMode::Read>().valid(json))
+    rfc8259::validate(json); // scalar roots, and the diagnostics
+}
+} // namespace json::detail
+
 template <typename T> [[nodiscard]] T read(::std::string_view json) {
   if constexpr (json::detail::direct_ok_<T>()) {
     T obj{};
@@ -12404,6 +12564,7 @@ template <typename T> [[nodiscard]] T fuse(::std::string_view json) {
     if (json::detail::DirectReader<json::detail::DirectMode::Fuse>().run(json, obj))
       [[likely]] return obj;
   }
+  if constexpr (!json::kRelaxed) json::detail::require_valid_(json);
   T obj{};
   json::detail::NexusScanner scanner{json.data(), json.data() + json.size(), json.data()};
   scanner.fill(obj);
@@ -12468,7 +12629,7 @@ template <typename T> [[nodiscard]] ::std::string write(const T &obj) {
 template <typename T> [[nodiscard]] ::std::string write(const T &obj, int indent) {
   ::std::string compact = write(obj);
   Document tmp;
-  Value root = parse(tmp, compact);
+  Value root = json::parse_relaxed(tmp, compact); // own output
   return root.dump(indent);
 }
 
@@ -12485,7 +12646,7 @@ template <typename T> void write_to(::std::string &buf, const T &obj, int indent
   compact.reserve(512);
   ::qbuem::json::detail::append_json(compact, obj);
   Document tmp;
-  Value root = parse(tmp, compact);
+  Value root = json::parse_relaxed(tmp, compact); // own output
   buf += root.dump(indent);
 }
 
@@ -13151,6 +13312,7 @@ struct JpSelector {
 };
 struct JpSegment {
   bool descendant = false;             // leading `..`
+  bool spaced = false;                 // whitespace inside the brackets
   ::std::vector<JpSelector> selectors; // union of ≥1
 };
 
@@ -13417,8 +13579,13 @@ struct JpParser {
   // Parse a comma-separated selector list, consuming the closing `]`.
   void parse_bracket_list(JpSegment &seg) {
     while (true) {
-      seg.selectors.push_back(parse_bracket_selector());
+      const char *s = p;
       ws();
+      seg.spaced |= p != s;
+      seg.selectors.push_back(parse_bracket_selector());
+      s = p;
+      ws();
+      seg.spaced |= p != s;
       if (p < end && *p == ',') { ++p; continue; }
       if (p < end && *p == ']') { ++p; return; }
       fail("JSONPath: expected ',' or ']' in selector list");
@@ -13430,8 +13597,9 @@ struct JpParser {
   ::std::string parse_member_name() {
     const char *s = p;
     // RFC 9535 member-name-shorthand name-first = ALPHA / "_" / non-ASCII (no
-    // digit, no `*`, no operator). The remaining name-chars are read with a
-    // lenient terminator set (so e.g. `content-type` works as an extension).
+    // digit, no `*`, no operator); name-char adds DIGIT. With QBUEM_JSON_RELAXED
+    // the rest is read with a lenient terminator set (so `$.content-type` works;
+    // the standard spelling is `$['content-type']`).
     if (p >= end) return {};
     unsigned char f0 = static_cast<unsigned char>(*p);
     if (!((f0 >= 'A' && f0 <= 'Z') || (f0 >= 'a' && f0 <= 'z') || f0 == '_' || f0 >= 0x80))
@@ -13439,6 +13607,10 @@ struct JpParser {
     ++p;
     while (p < end) {
       char c = *p;
+      if constexpr (!kRelaxed)
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' ||
+              (c >= '0' && c <= '9') || static_cast<unsigned char>(c) >= 0x80))
+          break;
       if (c == '.' || c == '[' || c == ']' || c == ' ' || c == '\t' ||
           c == '\n' || c == '\r' || c == ',' || c == '=' || c == '!' ||
           c == '<' || c == '>' || c == '&' || c == '|' || c == '(' ||
@@ -13502,6 +13674,9 @@ struct JpParser {
     ws();
     if (p < end && *p == '!' && !(p + 1 < end && p[1] == '=')) {
       ++p;
+      ws();
+      if (!kRelaxed && p < end && *p == '!')
+        fail("JSONPath: '!' cannot be repeated; use parentheses");
       FilterExpr node;
       node.t = FilterExpr::T::Not;
       node.kids.push_back(parse_unary());
@@ -13621,6 +13796,13 @@ struct JpParser {
     fail("JSONPath: unexpected token in filter expression");
   }
 
+  // RFC 9535: no whitespace inside the brackets of a singular query.
+  void no_space_() {
+    const char *s = p;
+    ws();
+    if (!kRelaxed && p != s)
+      fail("JSONPath: whitespace inside the brackets of a singular query");
+  }
   // A singular query: `@`/`$` then only single name/index steps (no wildcard,
   // descent, slice, union, or filter).  Selects at most one node.
   SingularQuery parse_singular_query() {
@@ -13638,7 +13820,8 @@ struct JpParser {
         if (st.name.empty()) fail("JSONPath: expected member name in singular query");
         q.steps.push_back(::std::move(st));
       } else if (p < end && *p == '[') {
-        ++p; ws();
+        ++p;
+        no_space_();
         SingularQuery::Step st;
         if (p < end && (*p == '\'' || *p == '"')) {
           st.is_index = false; st.index = 0; st.name = parse_quoted(*p);
@@ -13648,6 +13831,7 @@ struct JpParser {
             fail("JSONPath: singular query brackets accept only a name or index");
           st.is_index = true; st.index = idx;
         }
+        no_space_();
         expect_char(']', "JSONPath: expected ']' in singular query");
         q.steps.push_back(::std::move(st));
       } else {
@@ -13720,6 +13904,7 @@ struct JpParser {
     sq->from_root = fq.from_root;
     for (const JpSegment &seg : fq.segs) {
       if (seg.descendant || seg.selectors.size() != 1) return false;
+      if (!kRelaxed && seg.spaced) return false; // see no_space_()
       const JpSelector &s = seg.selectors[0];
       if (s.kind == JpSelector::Kind::Name) {
         sq->steps.push_back({false, s.name, 0});

@@ -119,7 +119,7 @@ bool strict_accepts(const std::string &j) {
 }
 bool relaxed_accepts(const std::string &j) {
   qbuem::Document d;
-  try { auto v = qbuem::parse(d, j); return v.is_string() || v.is_array(); }
+  try { auto v = qbuem::parse_relaxed(d, j); return v.is_string() || v.is_array(); }
   catch (...) { return false; }
 }
 } // namespace
@@ -674,7 +674,7 @@ TEST(DataIntegrity, RelaxedSeparatorlessDumpNoOverflow) {
   std::string inner(200, '-'); // 200 single-'-' number tokens, no separators
   std::string json = "[[" + inner + "]]";
   Document doc;
-  Value r = parse(doc, json);
+  Value r = parse_relaxed(doc, json);
   // Root dump (no-arg): output must be valid and longer than the source.
   std::string d0 = r.dump();
   EXPECT_GT(d0.size(), json.size());
@@ -686,7 +686,7 @@ TEST(DataIntegrity, RelaxedSeparatorlessDumpNoOverflow) {
   std::string sub = r[0].dump();
   EXPECT_GT(sub.size(), inner.size());
   Document d2;
-  EXPECT_NO_THROW(parse(d2, sub)); // dumped subtree is well-formed
+  EXPECT_NO_THROW(parse_relaxed(d2, sub)); // dumped subtree is well-formed
 }
 
 // ── INTEGRITY: pretty-printing a relaxed/malformed tape must not blow up.
@@ -721,7 +721,7 @@ TEST(DataIntegrity, PrettyPrintNoExponentialBlowup) {
       1,125,12,91,7,44,52,93,93};
   std::string in(reinterpret_cast<const char *>(kBytes), sizeof(kBytes));
   Document doc;
-  Value r = parse(doc, in); // relaxed parser accepts this byte soup
+  Value r = parse_relaxed(doc, in); // relaxed parser accepts this byte soup
   const std::string compact = r.dump();
   const std::string pretty = r.dump(2);
   // Old behaviour: pretty ≈ 1.26e6× compact.  A generous linear bound still
@@ -736,8 +736,8 @@ TEST(DataIntegrity, PrettyPrintNoExponentialBlowup) {
 TEST(DataIntegrity, NexusTrailingBackslashNoOverread) {
   const std::string a = std::string("{\"s\":\"abc") + '\\';      // ...abc\<EOF>
   const std::string b = std::string("{\"o\":\"x") + "\\\\\\";    // ...x\\\<EOF>
-  EXPECT_NO_THROW({ auto r = qbuem::fuse<FuseStr>(a); (void)r; });
-  EXPECT_NO_THROW({ auto r = qbuem::fuse<FuseStr>(b); (void)r; });
+  EXPECT_THROW({ auto r = qbuem::fuse<FuseStr>(a); (void)r; }, qbuem::parse_error);
+  EXPECT_THROW({ auto r = qbuem::fuse<FuseStr>(b); (void)r; }, qbuem::parse_error);
   // fuse_strict may legitimately throw on malformed input; we only require that
   // it does not read out of bounds (ASan/UBSan in CI enforce that).
   try { auto r = qbuem::fuse_strict<FuseStr>(a); (void)r; } catch (...) {}
@@ -982,26 +982,6 @@ TEST(CborCodec, EncodeToMatchesEncodeAcrossFlush) {
   const CborBig back = qbuem::cbor::decode<CborBig>(fresh);
   EXPECT_EQ(back.blob.size(), 2000u);
   EXPECT_EQ(back.n, 42);
-}
-
-// ── v1.6.0: null-DocumentState deref in Array/Object iterators.
-// A malformed object whose key has NO value (e.g. `{"tags"}`) made find(key)
-// yield an invalid (doc_==nullptr) Value; reading it into a vector/map field then
-// iterated .elements()/.items(), whose skip_deleted_() dereferenced the null doc
-// (SEGV / UBSan null member access). Found by the NDJSON libFuzzer target; the
-// bug is in from_json itself (read<T> reproduces it without NDJSON). Iterating an
-// invalid Value must yield zero elements per the Value contract.
-struct ReproIterRec { int64_t id; std::string name; std::vector<int64_t> tags; };
-QBUEM_JSON_FIELDS(ReproIterRec, id, name, tags)
-struct ReproIterMap { std::map<std::string, int> m; };
-QBUEM_JSON_FIELDS(ReproIterMap, m)
-TEST(ReproBugs, MalformedKeyNoValueDoesNotDerefNullDoc) {
-  // Each must decode to an empty container, not crash.
-  EXPECT_EQ(qbuem::read<ReproIterRec>("{\"tags\"}").tags.size(), 0u);
-  EXPECT_EQ(qbuem::read<ReproIterRec>("{\"tags\":}").tags.size(), 0u);
-  EXPECT_EQ(qbuem::read<ReproIterRec>("{\"tags\":,}").tags.size(), 0u);
-  EXPECT_EQ(qbuem::read<ReproIterMap>("{\"m\"}").m.size(), 0u);
-  EXPECT_EQ(qbuem::read<ReproIterMap>("{\"m\":}").m.size(), 0u);
 }
 
 int main(int argc, char **argv) {

@@ -36,8 +36,12 @@ static bool are_equal(const Value &a, const Value &b) {
 
     if (a.is_object()) {
         if (a.size() != b.size()) return false;
+        // In step, not by key: b[k] would pick the first of duplicate keys.
+        auto it_b = b.items().begin();
         for (auto [k, v] : a.items()) {
-            if (!are_equal(v, b[k])) return false;
+            auto [kb, vb] = *it_b;
+            ++it_b;
+            if (k != kb || !are_equal(v, vb)) return false;
         }
         return true;
     }
@@ -50,6 +54,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
     static DocumentView doc1;
     static DocumentView doc2;
+    static DocumentView doc3;
 
     try {
         // 1. Parse original
@@ -68,7 +73,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
         // 5. Test Pretty Print Roundtrip
         std::string pretty = root1.dump(2);
-        Value root3 = parse_reuse(doc1, pretty); 
+        Value root3 = parse_reuse(doc3, pretty); // doc1 still backs root1
         if (!are_equal(root1, root3)) {
             __builtin_trap();
         }

@@ -27,7 +27,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   const bool ok = StrictParser(strict.state()).parse();
   if (ok != (valid && container)) std::abort();
   if (ok) {
-    (void)parse_reuse(relaxed, in);
+    (void)parse_relaxed(relaxed, in);
     const TapeArena &a = strict.state()->tape, &b = relaxed.state()->tape;
     if (a.size() != b.size() ||
         std::memcmp(a.base, b.base, a.size() * sizeof(TapeNode)) != 0)
