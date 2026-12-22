@@ -775,8 +775,8 @@ struct DocumentState {
   ::std::atomic<int> ref_count{0};
 
   mutable size_t last_dump_size_ = 0;
-  // Set once mutations_ or deleted_ may be non-empty, so that reading an unedited
-  // document tests one byte. Every write to the two goes through edit_().
+  // Set once any of the overlays below may be non-empty, so that reading an unedited
+  // document tests one byte. Every write to them goes through edit_().
   bool edited_ = false;
   DocumentState &edit_() noexcept {
     edited_ = true;
@@ -2659,10 +2659,12 @@ QBUEM_INLINE bool eisel_lemire_bits(uint64_t mant, int32_t exp10,
     if (QBUEM_UNLIKELY(rem == half - 1 && lower >= UINT64_MAX - 1 && !exact))
         return false;
     // Exactly at the midpoint is a tie only if nothing was dropped.
-    const bool above = rem > half ||
-                       (rem == half && (lower != 0 || !exact || hilo[1] != 0));
-    // The carry out of an all-ones mantissa correctly bumps the exponent.
-    bits += above || (rem == half && (bits & 1));
+    // The carry out of an all-ones mantissa correctly bumps the exponent. No branch on
+    // the common case: half of all numbers round up.
+    if (QBUEM_UNLIKELY(rem == half))
+        bits += lower != 0 || !exact || hilo[1] != 0 || (bits & 1);
+    else
+        bits += rem > half;
     return true;
 }
 
@@ -2678,6 +2680,47 @@ QBUEM_COLD inline uint64_t round_exact(const char *digits, const char *end,
     return below + (c > 0 || (c == 0 && (below & 1)));
 }
 
+// The numbers that three times eight digits stand for: digit values, first digit lowest.
+struct ThreeEights { uint64_t a, b, c; };
+QBUEM_INLINE ThreeEights three_eights(uint64_t a, uint64_t b, uint64_t c) noexcept {
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+    static constexpr uint16_t kHundreds[8] = {100, 1, 100, 1, 100, 1, 100, 1};
+    const uint16x8_t hundreds = vld1q_u16(kHundreds);
+    auto fours = [&](uint64x2_t digits) { // four digits in every 32 bits
+        const uint16x8_t v = vreinterpretq_u16_u64(digits);
+        const uint16x8_t twos = vmlaq_n_u16(vshrq_n_u16(v, 8), vandq_u16(v, vdupq_n_u16(0xFF)), 10);
+        return vreinterpretq_u16_u32(vpaddlq_u16(vmulq_u16(twos, hundreds)));
+    };
+    const uint16x8_t all = vuzp1q_u16(fours(vcombine_u64(vcreate_u64(a), vcreate_u64(b))),
+                                      fours(vcombine_u64(vcreate_u64(c), vcreate_u64(0))));
+    const uint32x4_t v = vmlal_n_u16(vmovl_u16(vget_low_u16(vuzp2q_u16(all, all))),
+                                     vget_low_u16(vuzp1q_u16(all, all)), 10000);
+    const uint64x2_t r = vreinterpretq_u64_u32(v);
+    const uint64_t ab = vgetq_lane_u64(r, 0);
+    return {ab & 0xFFFFFFFF, ab >> 32, vgetq_lane_u64(r, 1) & 0xFFFFFFFF};
+#elif defined(QBUEM_ARCH_X86_64)
+    auto fours = [](__m128i v) {
+        const __m128i twos = _mm_add_epi16(
+            _mm_mullo_epi16(_mm_and_si128(v, _mm_set1_epi16(0xFF)), _mm_set1_epi16(10)),
+            _mm_srli_epi16(v, 8));
+        return _mm_madd_epi16(twos, _mm_set1_epi32(1 << 16 | 100));
+    };
+    const __m128i ab = _mm_unpacklo_epi64(_mm_cvtsi64_si128((long long)a), _mm_cvtsi64_si128((long long)b));
+    const __m128i v = _mm_madd_epi16(_mm_packs_epi32(fours(ab), fours(_mm_cvtsi64_si128((long long)c))),
+                                     _mm_set1_epi32(1 << 16 | 10000));
+    const uint64_t r = (uint64_t)_mm_cvtsi128_si64(v);
+    return {r & 0xFFFFFFFF, r >> 32, (uint32_t)_mm_cvtsi128_si32(_mm_unpackhi_epi64(v, v))};
+#else
+    auto eight = [](uint64_t v) -> uint64_t {
+        v = v * 10 + (v >> 8);
+        return (uint32_t)((((v & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
+                           (((v >> 16) & 0x000000FF000000FFULL) *
+                            0x0000271000000001ULL)) >> 32);
+    };
+    return {eight(a), eight(b), eight(c)};
+#endif
+}
+
 // The usual real number: 1..7 integer digits, '.', 1..18 fraction digits, 19 digits in
 // all. The caller has found its end; 16 bytes before |stop| and 8 from |p| must be
 // readable. Loading the fraction right-aligned leaves no step that depends on how many
@@ -2688,23 +2731,22 @@ QBUEM_INLINE bool parse_f64_known(const char *p, const char *stop, double &out) 
         std::memcpy(&v, q, 8);
         return v;
     };
-    auto eight = [](uint64_t v) -> uint64_t { // digit values, first digit lowest
-        v = v * 10 + (v >> 8);
-        return (uint32_t)((((v & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
-                           (((v >> 16) & 0x000000FF000000FFULL) *
-                            0x0000271000000001ULL)) >> 32);
-    };
-    // For f fraction digits: which bytes of the last sixteen belong to them, and 10^f.
-    struct Fraction { uint64_t hi, lo, pow; };
+    // For f fraction digits: which bytes of the last sixteen belong to them, 10^f, and
+    // what the multiplication by 10^-f needs.
+    struct alignas(64) Fraction { uint64_t hi, lo, pow, sig, sig_lo, exponent; };
     static constexpr auto kFraction = [] {
         std::array<Fraction, 19> t{};
         uint64_t pow = 1;
         for (int f = 0; f <= 18; ++f, pow *= 10) {
             auto last = [](int k) { return k == 0 ? 0 : ~0ULL << (8 * (8 - k)); };
-            t[(size_t)f] = {last(f > 16 ? 8 : f > 8 ? f - 8 : 0), last(f > 8 ? 8 : f), pow};
+            const size_t i = (size_t)(-f - POW10_SIG_TABLE_128_MIN_EXP) * 2;
+            t[(size_t)f] = {last(f > 16 ? 8 : f > 8 ? f - 8 : 0), last(f > 8 ? 8 : f), pow,
+                            pow10_sig_table_128[i], pow10_sig_table_128[i + 1],
+                            (uint64_t)(63 + 1023 + ((-f * 217706) >> 16))};
         }
         return t;
     }();
+    static_assert(POW10_SIG_TABLE_128_MIN_EXACT_EXP == 0); // 10^-f is never exact
     const uint64_t neg = *p == '-';
     p += neg;
     const uint64_t head = load(p), x = head ^ 0x2E2E2E2E2E2E2E2EULL;
@@ -2722,14 +2764,31 @@ QBUEM_INLINE bool parse_f64_known(const char *p, const char *stop, double &out) 
     if (QBUEM_UNLIKELY(((i | (i + k6) | a | (a + k6) | b | (b + k6)) &
                         0xF0F0F0F0F0F0F0F0ULL) != 0))
         return false;
-    uint64_t m = eight(i) * k.pow + eight(a) * 100000000 + eight(b);
+    const ThreeEights v = three_eights(i, a, b);
+    uint64_t m = v.a * k.pow + v.b * 100000000 + v.c;
     if (fr > 16) { // one or two digits in front of the last sixteen
         const unsigned d0 = (unsigned char)(p[in + 1] - '0'), d1 = (unsigned char)(p[in + 2] - '0');
         if (QBUEM_UNLIKELY(d0 > 9 || d1 > 9)) return false;
         m += (fr == 17 ? d0 : d0 * 10 + d1) * 10000000000000000ULL;
     }
     uint64_t bits = 0;
-    if (QBUEM_UNLIKELY(m != 0 && !eisel_lemire_bits(m, -(int32_t)fr, bits))) return false;
+    if (QBUEM_LIKELY(m != 0)) { // eisel_lemire_bits for these exponents
+        const int lz = __builtin_clzll(m);
+        const uint64_t w = m << lz;
+        uint64_t upper, lower;
+        u128_mul(w, k.sig, &upper, &lower);
+        if (QBUEM_UNLIKELY((upper & 0x1FF) == 0x1FF)) {
+            uint64_t hi, lo;
+            u128_mul(w, k.sig_lo, &hi, &lo);
+            lower += hi;
+            upper += lower < hi;
+        }
+        const int top = (int)(upper >> 63);
+        const uint64_t half = 1ULL << (9 + top), rem = upper & (2 * half - 1);
+        if (QBUEM_UNLIKELY(rem == half - 1 && lower >= UINT64_MAX - 1)) return false;
+        bits = ((k.exponent - (uint64_t)lz + (uint64_t)top) << 52) +
+               ((upper >> (10 + top)) & 0x000FFFFFFFFFFFFFULL) + (rem >= half);
+    }
     bits |= neg << 63;
     std::memcpy(&out, &bits, sizeof out);
     return true;
@@ -2907,6 +2966,33 @@ inline double parse_f64(const char *orig, const char *end,
 // above INT64_MAX, e.g. UINT64_MAX), and any value outside T's range throws
 // instead of silently wrapping (the old static_cast<T> turned as<uint8_t>(256)
 // into 0).  This is the safe, production-grade conversion contract.
+// The value of the 1 to 16 digits before |stop|, 16 bytes before which must be readable.
+// No loop: the number of digits varies from number to number. False: not all digits.
+QBUEM_INLINE bool digits_before(const char *stop, size_t n, uint64_t &out) noexcept {
+  auto load = [](const char *q) {
+    uint64_t v;
+    std::memcpy(&v, q, 8);
+    return v;
+  };
+  auto eight = [](uint64_t v) -> uint64_t { // digit values, first digit lowest
+    v = v * 10 + (v >> 8);
+    return static_cast<uint32_t>((((v & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
+                                  (((v >> 16) & 0x000000FF000000FFULL) *
+                                   0x0000271000000001ULL)) >> 32);
+  };
+  constexpr uint64_t kZeros = 0x3030303030303030ULL, k6 = 0x0606060606060606ULL,
+                     kHigh = 0xF0F0F0F0F0F0F0F0ULL;
+  uint64_t b = load(stop - 8) ^ kZeros;
+  if (n <= 8) {
+    b &= ~0ULL << (8 * (8 - n));
+    out = eight(b);
+    return ((b | (b + k6)) & kHigh) == 0;
+  }
+  const uint64_t a = (load(stop - 16) ^ kZeros) & (~0ULL << (8 * (16 - n)));
+  out = eight(a) * 100000000 + eight(b);
+  return ((a | (a + k6) | b | (b + k6)) & kHigh) == 0;
+}
+
 template <typename T>
 inline T to_integral_checked(const char *beg, const char *end) {
   { // up to 18 digits cannot overflow; anything unusual takes the checked path
@@ -3173,53 +3259,58 @@ enum class Plain : uint8_t { Ok, Escape, BadUtf8 };
 #define QBUEM_PSHUFB64(table, v) __builtin_ia32_pshufb512_mask(table, v, table, ~0ULL)
 #endif
 #define QBUEM_PSHUFB32(table, v) __builtin_ia32_pshufb256(table, v)
+inline constexpr std::array<std::array<uint8_t, 64>, 3> kWideTables = [] {
+  std::array<std::array<uint8_t, 64>, 3> t{};
+  for (size_t i = 0; i < 64; ++i) {
+    t[0][i] = Utf8Tables::kLead[i % 16];
+    t[1][i] = Utf8Tables::kLeadLow[i % 16];
+    t[2][i] = Utf8Tables::kNext[i % 16];
+  }
+  return t;
+}();
+// All loads are from the text itself: putting the first and last bytes together in a
+// buffer costs more than checking a hundred bytes, because a wide load has to wait for
+// the narrow stores before it. n >= W + 3.
 #define QBUEM_WIDE_TEXT(NAME, TARGET, W, LOOKUP)                                          \
   template <bool kCopy, bool kEscapes>                                                    \
   __attribute__((target(TARGET))) QBUEM_NOINLINE inline Plain NAME(char *d, const char *p, \
                                                                    size_t n) noexcept {   \
     typedef unsigned char Reg __attribute__((vector_size(W)));                            \
     typedef char Table __attribute__((vector_size(W)));                                   \
-    Reg lead_, lead_low_, next_;                                                          \
-    for (int i = 0; i < W; ++i) {                                                         \
-      lead_[i] = Utf8Tables::kLead[i % 16];                                               \
-      lead_low_[i] = Utf8Tables::kLeadLow[i % 16];                                        \
-      next_[i] = Utf8Tables::kNext[i % 16];                                               \
-    }                                                                                     \
-    const Table lead = Table(lead_), lead_low = Table(lead_low_), next = Table(next_);    \
+    Table lead, lead_low, next;                                                           \
+    std::memcpy(&lead, kWideTables[0].data(), W);                                         \
+    std::memcpy(&lead_low, kWideTables[1].data(), W);                                     \
+    std::memcpy(&next, kWideTables[2].data(), W);                                         \
     Reg error{}, escape{};                                                                \
-    char edge[W + 3]; /* the first and the last bytes, with spaces around them */         \
-    std::memset(edge, ' ', 3);                                                            \
-    std::memcpy(edge + 3, p, W);                                                          \
-    const char *q = edge + 3;                                                             \
-    for (size_t i = 0;;) {                                                                \
+    Utf8Blocks start; /* the first bytes, with nothing before them */                     \
+    const V16 first = V16::load(p);                                                       \
+    start.add(first);                                                                     \
+    if constexpr (kCopy) first.store(d);                                                  \
+    for (size_t i = 3;; i += W) {                                                         \
+      const bool last = i >= n - W;                                                       \
+      if (last) i = n - W;                                                                \
       Reg in, p1, p2, p3;                                                                 \
-      std::memcpy(&in, q, W);                                                             \
-      std::memcpy(&p1, q - 1, W);                                                         \
-      std::memcpy(&p2, q - 2, W);                                                         \
-      std::memcpy(&p3, q - 3, W);                                                         \
+      std::memcpy(&in, p + i, W);                                                         \
+      std::memcpy(&p1, p + i - 1, W);                                                     \
+      std::memcpy(&p2, p + i - 2, W);                                                     \
+      std::memcpy(&p3, p + i - 3, W);                                                     \
       const Reg special = Reg(LOOKUP(lead, Table(p1 >> 4))) &                             \
                           Reg(LOOKUP(lead_low, Table(p1 & 0x0F))) &                       \
                           Reg(LOOKUP(next, Table(in >> 4)));                              \
       const Reg must = Reg(p2 >= 0xE0) | Reg(p3 >= 0xF0);                                 \
       error |= (must & 0x80) ^ special;                                                   \
       if constexpr (kEscapes) escape |= Reg(in == '"') | Reg(in == '\\') | Reg(in < 0x20); \
-      if (i > n - W) break; /* that was the end, with spaces after it */                  \
       if constexpr (kCopy) std::memcpy(d + i, &in, W);                                    \
-      i += W;                                                                             \
-      q = p + i;                                                                          \
-      if (i > n - W) {                                                                    \
-        std::memset(edge, ' ', sizeof edge);                                              \
-        std::memcpy(edge, q - 3, n - i + 3);                                              \
-        std::memcpy(&in, p + n - W, W);                                                   \
-        if constexpr (kCopy) std::memcpy(d + n - W, &in, W);                              \
-        q = edge + 3;                                                                     \
-      }                                                                                   \
+      if (last) break;                                                                    \
     }                                                                                     \
     uint64_t bad[W / 8], esc[W / 8];                                                      \
     std::memcpy(bad, &error, W);                                                          \
     std::memcpy(esc, &escape, W);                                                         \
     for (int i = 1; i < W / 8; ++i) bad[0] |= bad[i], esc[0] |= esc[i];                   \
-    return esc[0] ? Plain::Escape : bad[0] ? Plain::BadUtf8 : Plain::Ok;                  \
+    if (kEscapes && (esc[0] != 0 || to_escape(first).any_high())) return Plain::Escape;   \
+    const auto at = [&](size_t i) { return static_cast<unsigned char>(p[n - i]); };       \
+    const bool cut_off = at(1) >= 0xC0 || at(2) >= 0xE0 || at(3) >= 0xF0;                 \
+    return bad[0] != 0 || cut_off || !start.ok() ? Plain::BadUtf8 : Plain::Ok;            \
   }
 QBUEM_WIDE_TEXT(text_avx2_, "avx2", 32, QBUEM_PSHUFB32)
 QBUEM_WIDE_TEXT(text_avx512_, "avx512f,avx512bw", 64, QBUEM_PSHUFB64)
@@ -3265,8 +3356,8 @@ template <bool kCopy, bool kEscapes>
 QBUEM_INLINE Plain long_text(char *d, const char *p, size_t n) noexcept {
 #if defined(QBUEM_ARCH_X86_64)
   const int level = wide_level();
-  if (level == 2) return text_avx512_<kCopy, kEscapes>(d, p, n);
-  if (level == 1) return text_avx2_<kCopy, kEscapes>(d, p, n);
+  if (level == 2 && n >= 67) return text_avx512_<kCopy, kEscapes>(d, p, n);
+  if (level >= 1) return text_avx2_<kCopy, kEscapes>(d, p, n);
 #if !QBUEM_HAS_UTF8_V16
   if (!__builtin_cpu_supports("ssse3")) {
     if constexpr (kCopy) std::memcpy(d, p, n);
@@ -3545,12 +3636,13 @@ private:
   }
   void release_() noexcept {
     if (owns_)
-      release_owned_();
+      release_owned_(doc_);
   }
-  QBUEM_NOINLINE void release_owned_() noexcept { doc_->deref(); }
+  // Static, so that a Value nobody else sees can live in registers.
+  static QBUEM_NOINLINE void release_owned_(DocumentState *doc) noexcept { doc->deref(); }
   QBUEM_INLINE void point_(DocumentState *doc, uint32_t idx) const noexcept {
     Value &self = const_cast<Value &>(*this); // only for the slot of an iterator
-    if (QBUEM_UNLIKELY(owns_)) self.release_owned_();
+    if (QBUEM_UNLIKELY(owns_)) release_owned_(doc_);
     self.doc_ = doc;
     self.idx_ = idx;
     self.owns_ = false;
@@ -3574,7 +3666,8 @@ public:
   // ── Internal: effective type after mutations ──────────────────────────────
 
 private:
-  QBUEM_NOINLINE TapeNodeType edited_type_() const noexcept {
+  // Pure: tells the compiler that what it has loaded is still good after the call.
+  [[gnu::pure]] QBUEM_NOINLINE TapeNodeType edited_type_() const noexcept {
     if (doc_->deleted_.count(idx_)) return TapeNodeType::Null;
     auto it = doc_->mutations_.find(idx_);
     return it != doc_->mutations_.end() ? it->second.type : doc_->tape[idx_].type();
@@ -4083,6 +4176,15 @@ public:
       const TapeNode &nd = doc_->tape[idx_];
       const char *beg = doc_->source.data() + nd.offset;
       const char *end = beg + nd.length();
+      if (QBUEM_LIKELY(nd.offset >= 16)) {
+        const bool neg = *beg == '-';
+        const size_t n = nd.length() - neg;
+        uint64_t v;
+        if (QBUEM_LIKELY(n - 1 < 16 && (std::is_signed_v<T> || !neg) &&
+                         detail::digits_before(end, n, v)) &&
+            QBUEM_LIKELY(v <= static_cast<uint64_t>(std::numeric_limits<T>::max())))
+          return static_cast<T>(neg ? 0 - v : v);
+      }
       return detail::to_integral_checked<T>(beg, end);
     } else if constexpr (std::is_floating_point_v<T>) {
       const auto t = doc_->tape[idx_].type();
@@ -4094,7 +4196,16 @@ public:
       // The literal delimits itself; the source end allows whole-word loads.
       const char *end = doc_->source.data() + doc_->source.size();
       double val;
-      if (QBUEM_LIKELY(nd.offset >= 16 && end - beg >= 16) &&
+      if (t == TapeNodeType::Integer) {
+        const bool neg = *beg == '-';
+        const size_t n = nd.length() - neg;
+        uint64_t v;
+        if (QBUEM_LIKELY(nd.offset >= 16 && n - 1 < 16) &&
+            QBUEM_LIKELY(detail::digits_before(beg + nd.length(), n, v))) {
+          val = static_cast<double>(static_cast<int64_t>(v)); // rounds once
+          return static_cast<T>(neg ? -val : val);
+        }
+      } else if (QBUEM_LIKELY(nd.offset >= 16 && end - beg >= 16) &&
           QBUEM_LIKELY(detail::qj_nc::parse_f64_known(beg, beg + nd.length(), val)))
         return static_cast<T>(val);
       return static_cast<T>(detail::qj_nc::parse_f64(beg, end));
@@ -4878,7 +4989,7 @@ public:
   void push_back_json(std::string_view raw_json) {
     if (!is_array())
       return;
-    doc_->additions_[idx_].emplace_back(std::string(), std::string(raw_json));
+    doc_->edit_().additions_[idx_].emplace_back(std::string(), std::string(raw_json));
     doc_->last_dump_size_ = 0;
   }
   // push_back(string) — auto-quoted
@@ -4932,8 +5043,21 @@ public:
       return i + span;
     return skip_large_(base, tsz, i);
   }
+  // The same for the value at i of a parsed container, which its end node follows:
+  // nothing to check, and no branch on the kind of the value.
+  static QBUEM_INLINE uint32_t after_(DocumentState *doc, uint32_t i) noexcept {
+    const TapeNode *base = doc->tape.base;
+    const TapeNode nd = base[i];
+    constexpr uint32_t kOpen = static_cast<uint32_t>(TapeNodeType::ArrayStart);
+    static_assert(static_cast<uint32_t>(TapeNodeType::ObjectStart) == kOpen + 2);
+    const bool open = (((nd.meta >> 28) - kOpen) & ~2u) == 0;
+    const uint32_t span = open ? nd.length() : 1;
+    if (QBUEM_UNLIKELY(span == 0))
+      return skip_large_(base, static_cast<uint32_t>(doc->tape.size()), i);
+    return i + span;
+  }
   // A container of more than TapeNode::kMaxLength nodes: hop over its children.
-  static QBUEM_NOINLINE uint32_t skip_large_(const TapeNode *base, uint32_t tsz,
+  [[gnu::pure]] static QBUEM_NOINLINE uint32_t skip_large_(const TapeNode *base, uint32_t tsz,
                                              uint32_t i) noexcept {
     auto is_open = [](TapeNodeType t) {
       return t == TapeNodeType::ObjectStart || t == TapeNodeType::ArrayStart;
@@ -4993,14 +5117,13 @@ public:
     // Settles on a live key at or after i; UINT32_MAX when the tape part is done.
     // An invalid Value (null doc) iterates as empty.
     static QBUEM_INLINE uint32_t settle_(DocumentState *doc, uint32_t i) noexcept {
-      if (QBUEM_UNLIKELY(!doc || i >= doc->tape.size()) ||
-          doc->tape[i].type() == TapeNodeType::ObjectEnd)
+      if (!doc)
         return UINT32_MAX;
-      if (QBUEM_LIKELY(!doc->edited_))
-        return i;
-      return settle_deleted_(doc, i);
+      if (QBUEM_UNLIKELY(doc->edited_))
+        return settle_deleted_(doc, i);
+      return doc->tape[i].type() == TapeNodeType::ObjectEnd ? UINT32_MAX : i;
     }
-    static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
+    [[gnu::pure]] static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
                                                    uint32_t i) noexcept {
       while (i < doc->tape.size() &&
              doc->tape[i].type() != TapeNodeType::ObjectEnd) {
@@ -5063,7 +5186,7 @@ public:
     }
     QBUEM_INLINE ObjectIterator &operator++() noexcept {
       if (key_idx_ != UINT32_MAX) {
-        move_to_(skip_val_s_(doc_, key_idx_ + 1)); // skip value
+        move_to_(after_(doc_, key_idx_ + 1)); // skip value
       } else if (adds_ != nullptr &&
                  add_idx_ != ::std::numeric_limits<size_t>::max()) {
         ++add_idx_;
@@ -5084,6 +5207,12 @@ public:
 
   // Range-compatible proxy for object iteration (includes additions)
   class ObjectRange : public std::ranges::view_base {
+    [[gnu::pure]] static QBUEM_NOINLINE const
+        ::std::vector<::std::pair<::std::string, ::std::string>> *
+        find_adds_(DocumentState *doc, uint32_t idx) noexcept {
+      const auto it = doc->additions_.find(idx);
+      return it == doc->additions_.end() ? nullptr : &it->second;
+    }
     DocumentState *doc_;
     uint32_t obj_idx_; // ObjectStart tape index
     // Additions appended as synthetic entries after tape traversal
@@ -5091,18 +5220,14 @@ public:
         nullptr;
 
   public:
-    ObjectRange(DocumentState *doc, uint32_t idx) noexcept
+    QBUEM_INLINE ObjectRange(DocumentState *doc, uint32_t idx) noexcept
         : doc_(doc), obj_idx_(idx) {
-      if (doc_ && !doc_->additions_.empty()) {
-        auto it = doc_->additions_.find(idx);
-        if (it != doc_->additions_.end())
-          adds_ = &it->second;
-      }
+      if (doc_ && QBUEM_UNLIKELY(doc_->edited_)) adds_ = find_adds_(doc, idx);
     }
     ObjectIterator begin() const noexcept {
       return {doc_, obj_idx_ + 1, adds_};
     }
-    ObjectIterator end() const noexcept { return {}; }
+    QBUEM_INLINE ObjectIterator end() const noexcept { return {}; }
     // additions are accessible via added_items() for legacy callers
     const ::std::vector<::std::pair<::std::string, ::std::string>> *
     added_items() const noexcept {
@@ -5117,14 +5242,13 @@ public:
     Slot<Value, 16> slot_;
     // See ObjectIterator::settle_.
     static QBUEM_INLINE uint32_t settle_(DocumentState *doc, uint32_t i) noexcept {
-      if (QBUEM_UNLIKELY(!doc || i >= doc->tape.size()) ||
-          doc->tape[i].type() == TapeNodeType::ArrayEnd)
+      if (!doc)
         return UINT32_MAX;
-      if (QBUEM_LIKELY(!doc->edited_))
-        return i;
-      return settle_deleted_(doc, i);
+      if (QBUEM_UNLIKELY(doc->edited_))
+        return settle_deleted_(doc, i);
+      return doc->tape[i].type() == TapeNodeType::ArrayEnd ? UINT32_MAX : i;
     }
-    static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
+    [[gnu::pure]] static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
                                                    uint32_t i) noexcept {
       while (i < doc->tape.size() &&
              doc->tape[i].type() != TapeNodeType::ArrayEnd) {
@@ -5155,7 +5279,7 @@ public:
     Value operator*() const && noexcept { return Value(doc_, elem_idx_); }
     QBUEM_INLINE Value *operator->() const noexcept { return &**this; }
     QBUEM_INLINE ArrayIterator &operator++() noexcept {
-      elem_idx_ = settle_(doc_, skip_val_s_(doc_, elem_idx_));
+      elem_idx_ = settle_(doc_, after_(doc_, elem_idx_));
       return *this;
     }
     ArrayIterator operator++(int) noexcept {
@@ -5175,8 +5299,8 @@ public:
   public:
     ArrayRange(DocumentState *doc, uint32_t idx) noexcept
         : doc_(doc), arr_idx_(idx) {}
-    ArrayIterator begin() const noexcept { return {doc_, arr_idx_ + 1}; }
-    ArrayIterator end() const noexcept { return {}; }
+    QBUEM_INLINE ArrayIterator begin() const noexcept { return {doc_, arr_idx_ + 1}; }
+    QBUEM_INLINE ArrayIterator end() const noexcept { return {}; }
   };
 
   // ── Iterator adapters for keys(), values(), as_array<T>(), try_as_array<T>()
@@ -5599,7 +5723,7 @@ public:
   void insert_json(size_t idx, std::string_view raw_json) {
     if (!is_array())
       return;
-    doc_->array_insertions_[idx_].push_back({idx, std::string(raw_json)});
+    doc_->edit_().array_insertions_[idx_].push_back({idx, std::string(raw_json)});
     doc_->last_dump_size_ = 0;
   }
 
@@ -5661,7 +5785,7 @@ private:
 
   // Both parts as they are to be written.
   void insert_raw_(std::string_view raw_key, std::string_view raw_json) {
-    doc_->additions_[idx_].emplace_back(std::string(raw_key), std::string(raw_json));
+    doc_->edit_().additions_[idx_].emplace_back(std::string(raw_key), std::string(raw_json));
     doc_->last_dump_size_ = 0;
   }
 
