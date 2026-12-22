@@ -293,6 +293,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <new>
 #include <memory_resource>
 #include <mutex>
 #include <optional>
@@ -1149,10 +1150,119 @@ using std::int32_t; using std::int64_t;
       }
    }
 
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+#define QBUEM_HAS_SIXTEEN_DIGITS 1
+   // Two values below 10^8 as sixteen characters.
+   QBUEM_INLINE uint8x16_t sixteen_digits(uint32_t a, uint32_t b) noexcept
+   {
+      const uint64x2_t v = vcombine_u64(vcreate_u64(a), vcreate_u64(b));
+      // Every step splits a lane into quotient (low half) and remainder (high half).
+      const uint64x2_t q4 = vshrq_n_u64(vmull_n_u32(vmovn_u64(v), 3518437209u), 45);
+      const uint32x4_t r4 = vmlsq_n_u32(vreinterpretq_u32_u64(v), vreinterpretq_u32_u64(q4), 10000);
+      const uint32x4_t x4 =
+         vreinterpretq_u32_u64(vsliq_n_u64(q4, vreinterpretq_u64_u32(r4), 32));
+      const uint32x4_t q2 = vshrq_n_u32(vmulq_n_u32(x4, 5243), 19);
+      const uint16x8_t x2 = vreinterpretq_u16_u32(
+         vsliq_n_u32(q2, vmlsq_n_u32(x4, q2, 100), 16));
+      const uint16x8_t q1 = vshrq_n_u16(vmulq_n_u16(x2, 103), 10);
+      const uint8x16_t x1 = vreinterpretq_u8_u16(vsliq_n_u16(q1, vmlsq_n_u16(x2, q1, 10), 8));
+      return vorrq_u8(x1, vdupq_n_u8('0'));
+   }
+   QBUEM_INLINE uint64_t first_eight(uint8x16_t v) noexcept
+   {
+      return vgetq_lane_u64(vreinterpretq_u64_u8(v), 0);
+   }
+   QBUEM_INLINE uint64_t last_eight(uint8x16_t v) noexcept
+   {
+      return vgetq_lane_u64(vreinterpretq_u64_u8(v), 1);
+   }
+#elif defined(QBUEM_ARCH_X86_64)
+#define QBUEM_HAS_SIXTEEN_DIGITS 1
+   // Two values below 10^8 as sixteen characters.
+   QBUEM_INLINE __m128i sixteen_digits(uint32_t a, uint32_t b) noexcept
+   {
+      const __m128i v = _mm_set_epi64x(b, a);
+      // Every step splits a lane into quotient (low half) and remainder (high half).
+      const __m128i q4 = _mm_srli_epi64(_mm_mul_epu32(v, _mm_set1_epi64x(3518437209u)), 45);
+      const __m128i r4 = _mm_sub_epi64(v, _mm_mul_epu32(q4, _mm_set1_epi64x(10000)));
+      const __m128i x4 = _mm_or_si128(q4, _mm_slli_epi64(r4, 32));
+      const __m128i q2 = _mm_srli_epi16(_mm_mulhi_epu16(x4, _mm_set1_epi32(5243)), 3);
+      const __m128i r2 = _mm_sub_epi16(x4, _mm_mullo_epi16(q2, _mm_set1_epi32(100)));
+      const __m128i x2 = _mm_or_si128(q2, _mm_slli_epi32(r2, 16));
+      const __m128i q1 = _mm_srli_epi16(_mm_mullo_epi16(x2, _mm_set1_epi16(103)), 10);
+      const __m128i r1 = _mm_sub_epi16(x2, _mm_mullo_epi16(q1, _mm_set1_epi16(10)));
+      return _mm_or_si128(_mm_or_si128(q1, _mm_slli_epi16(r1, 8)), _mm_set1_epi8('0'));
+   }
+   QBUEM_INLINE uint64_t first_eight(__m128i v) noexcept
+   {
+      return uint64_t(_mm_cvtsi128_si64(v));
+   }
+   QBUEM_INLINE uint64_t last_eight(__m128i v) noexcept
+   {
+      return uint64_t(_mm_cvtsi128_si64(_mm_unpackhi_epi64(v, v)));
+   }
+#endif
+
+#if defined(QBUEM_HAS_SIXTEEN_DIGITS)
+   inline constexpr uint64_t kPow10U64[] = {
+      0,           10,           100,           1000,           10000,           100000,
+      1000000,     10000000,     100000000,     1000000000,     10000000000,     100000000000,
+      1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000};
+
+   // 1 to 4 digits.
+   QBUEM_INLINE char* put_short_(char* buf, uint32_t val) noexcept
+   {
+      if (val < 100) {
+         const uint32_t lz = val < 10;
+         std::memcpy(buf, char_table + val * 2 + lz, 2);
+         return buf + 2 - lz;
+      }
+      const uint32_t aa = (val * 5243) >> 19; /* (val / 100) */
+      const uint32_t lz = aa < 10;
+      std::memcpy(buf, char_table + aa * 2 + lz, 2);
+      std::memcpy(buf + 2 - lz, char_table + (val - aa * 100) * 2, 2);
+      return buf + 4 - lz;
+   }
+
+   // Any integer. Up to 16 digits are made at once and the leading zeros shifted out, so
+   // numbers of mixed lengths cost no mispredicted branches. Writes 21 bytes at most.
+   QBUEM_INLINE char* put_u64_(char* buf, uint64_t val) noexcept
+   {
+      if (val < 10000) return put_short_(buf, uint32_t(val));
+      constexpr uint64_t k16 = 10000000000000000ULL;
+      if (val >= k16) [[unlikely]] {
+         const uint64_t top = val / k16;
+         buf = put_short_(buf, uint32_t(top));
+         val -= top * k16;
+         const uint64_t head = val / 100000000;
+         const auto text = sixteen_digits(uint32_t(head), uint32_t(val - head * 100000000));
+         std::memcpy(buf, &text, 16);
+         return buf + 16;
+      }
+      const uint64_t head = val / 100000000;
+      const auto text = sixteen_digits(uint32_t(head), uint32_t(val - head * 100000000));
+      const uint32_t bits = 64 - uint32_t(QBUEM_CLZ(val));
+      uint32_t digits = (bits * 1233) >> 12;
+      digits += val >= kPow10U64[digits];
+      uint64_t a = first_eight(text), b = last_eight(text);
+      const uint32_t shift = 8 * (16 - digits); // 0..88
+      const uint64_t wide = b >> (shift & 63);
+      const uint64_t both = (a >> (shift & 63)) | ((b << 1) << (~shift & 63));
+      a = shift & 64 ? wide : both;
+      b = wide; // meaningless past the last digit
+      std::memcpy(buf, &a, 8);
+      std::memcpy(buf + 8, &b, 8);
+      return buf + digits;
+   }
+#endif
+
    template <class T>
       requires(std::same_as<std::remove_cvref_t<T>, uint64_t>)
    auto* to_chars(auto* buf, T val) noexcept
    {
+#if defined(QBUEM_HAS_SIXTEEN_DIGITS)
+      if constexpr (std::is_same_v<decltype(buf), char*>) return put_u64_(buf, val);
+#endif
       if (val < 100000000) { /* 1-8 digits */
          buf = to_chars_u64_len_1_8(buf, uint32_t(val));
          return buf;
@@ -2127,25 +2237,6 @@ using std::int32_t; using std::int64_t;
 
    consteval uint32_t numbits(uint32_t x) noexcept { return x < 2 ? x : 1 + numbits(x >> 1); }
 
-#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
-   // Two values below 10^8 as sixteen characters.
-   QBUEM_INLINE uint8x16_t sixteen_digits(uint32_t a, uint32_t b) noexcept
-   {
-      const uint64x2_t v = vcombine_u64(vcreate_u64(a), vcreate_u64(b));
-      // Every step splits a lane into quotient (low half) and remainder (high half).
-      const uint64x2_t q4 = vshrq_n_u64(vmull_n_u32(vmovn_u64(v), 3518437209u), 45);
-      const uint32x4_t r4 = vmlsq_n_u32(vreinterpretq_u32_u64(v), vreinterpretq_u32_u64(q4), 10000);
-      const uint32x4_t x4 =
-         vreinterpretq_u32_u64(vsliq_n_u64(q4, vreinterpretq_u64_u32(r4), 32));
-      const uint32x4_t q2 = vshrq_n_u32(vmulq_n_u32(x4, 5243), 19);
-      const uint16x8_t x2 = vreinterpretq_u16_u32(
-         vsliq_n_u32(q2, vmlsq_n_u32(x4, q2, 100), 16));
-      const uint16x8_t q1 = vshrq_n_u16(vmulq_n_u16(x2, 103), 10);
-      const uint8x16_t x1 = vreinterpretq_u8_u16(vsliq_n_u16(q1, vmlsq_n_u16(x2, q1, 10), 8));
-      return vorrq_u8(x1, vdupq_n_u8('0'));
-   }
-#endif
-
    // Eight decimal digits as characters, most significant first in memory.
    QBUEM_INLINE uint64_t eight_digits(uint32_t v) noexcept
    {
@@ -2246,8 +2337,13 @@ using std::int32_t; using std::int64_t;
       const uint64_t first = sig / 10000000000000000ULL;
       const uint64_t rest = sig - first * 10000000000000000ULL;
       const uint32_t top = uint32_t(rest / 100000000);
+#if defined(QBUEM_HAS_SIXTEEN_DIGITS)
+      const auto text = sixteen_digits(top, uint32_t(rest - uint64_t(top) * 100000000));
+      const uint64_t w1 = first_eight(text), w2 = last_eight(text);
+#else
       const uint64_t w1 = eight_digits(top);
       const uint64_t w2 = eight_digits(uint32_t(rest - uint64_t(top) * 100000000));
+#endif
       constexpr uint64_t kZeros = 0x3030303030303030ULL;
       const int32_t digits = w2 != kZeros ? 17 - (QBUEM_CLZ(w2 ^ kZeros) >> 3)
                              : w1 != kZeros ? 9 - (QBUEM_CLZ(w1 ^ kZeros) >> 3)
@@ -3271,12 +3367,9 @@ public:
       : doc_(handle.state()), idx_(idx) {
     acquire_();
   }
-  // Non-owning handle, used by borrowed_items() / borrowed_elements() and the
-  // library's own loops: the atomic reference count costs more than reading the
-  // value. Copying or moving it yields an owning Value; the handle itself must not
-  // outlive the document. items() / elements() always yield owning Values, because
-  // copy elision lets `return *it;` or `for (auto v : ...) return v;` hand the very
-  // same object to a caller that has already dropped the document.
+  // Non-owning handle for the library's own loops and the element an iterator hands out
+  // by reference: the atomic reference count costs more than reading the value. Copying
+  // or moving it yields an owning Value, so whatever leaves a loop keeps the document.
   struct Borrow {};
   Value(Borrow, DocumentState *state, uint32_t idx) noexcept
       : doc_(state), idx_(idx) {}
@@ -3312,6 +3405,13 @@ private:
       release_owned_();
   }
   QBUEM_NOINLINE void release_owned_() noexcept { doc_->deref(); }
+  QBUEM_INLINE void point_(DocumentState *doc, uint32_t idx) const noexcept {
+    Value &self = const_cast<Value &>(*this); // only for the slot of an iterator
+    if (QBUEM_UNLIKELY(owns_)) self.release_owned_();
+    self.doc_ = doc;
+    self.idx_ = idx;
+    self.owns_ = false;
+  }
   void take_(Value &o) noexcept {
     if (o.owns_) {
       owns_ = true;
@@ -3899,6 +3999,16 @@ public:
   [[nodiscard]] std::string decoded() const {
     std::string_view raw = as<std::string_view>();
     return detail::json_unescape(raw);
+  }
+
+  // The same text without an allocation per call: a view into the document if the
+  // string has no escapes (the usual case), else into `buffer`, which is overwritten.
+  // The view is good as long as the document and the buffer stay as they are.
+  [[nodiscard]] std::string_view decoded(std::string &buffer) const {
+    const std::string_view raw = as<std::string_view>();
+    if (raw.empty() || !std::memchr(raw.data(), '\\', raw.size())) return raw;
+    detail::assign_decoded(buffer, raw);
+    return buffer;
   }
 
   // try_as<T>(): non-throwing variant — returns std::nullopt on any error.
@@ -4674,9 +4784,30 @@ public:
     return i;
   }
 
-  // Forward iterator over object key-value pairs.
-  // Yields std::pair<std::string_view, Value> — structured bindings work:
-  //   for (auto [key, val] : root["obj"].items()) { ... }
+  // The element an iterator refers to. It lives in the iterator, so that a loop by
+  // reference costs no reference count; a copy of the iterator starts with an empty one.
+  // (Raw storage, because Value is incomplete here; words and not bytes, because a byte
+  // array makes compilers add stack protection to every function with a loop.)
+  template <typename T, size_t Size> class Slot {
+    mutable uint64_t raw_[Size / 8];
+
+  public:
+    QBUEM_INLINE Slot() noexcept {
+      static_assert(sizeof(T) <= Size && alignof(T) <= 8);
+      ::new (static_cast<void *>(raw_)) T();
+    }
+    QBUEM_INLINE Slot(const Slot &) noexcept : Slot() {}
+    QBUEM_INLINE Slot &operator=(const Slot &) noexcept { return *this; }
+    QBUEM_INLINE ~Slot() { get().~T(); }
+    QBUEM_INLINE T &get() const noexcept {
+      return *std::launder(reinterpret_cast<T *>(raw_));
+    }
+  };
+
+  // Forward iterator over object key-value pairs. *it is a reference to a
+  // std::pair<std::string_view, Value> that is good until the iterator moves:
+  //   for (const auto &[key, val] : root["obj"].items()) { ... } // no copies
+  //   for (auto [key, val] : root["obj"].items()) { ... }        // val may be kept
   // Iterates original tape keys first, then any inserted additions.
   class ObjectIterator {
     DocumentState *doc_;
@@ -4685,7 +4816,7 @@ public:
     const ::std::vector<::std::pair<::std::string, ::std::string>> *adds_ =
         nullptr;
     size_t add_idx_ = ::std::numeric_limits<size_t>::max(); // max = done
-    bool borrow_ = false; // see Value::Borrow
+    Slot<std::pair<std::string_view, Value>, 32> slot_;
 
     // Settles on a live key at or after i; UINT32_MAX when the tape part is done.
     // An invalid Value (null doc) iterates as empty.
@@ -4724,6 +4855,8 @@ public:
     // Value
     using difference_type = std::ptrdiff_t;
     using value_type = std::pair<std::string_view, Value>;
+    using reference = value_type &;
+    using pointer = value_type *;
     using iterator_category = std::forward_iterator_tag;
 
     // End sentinel: key_idx_=UINT32_MAX, add_idx_=SIZE_MAX
@@ -4732,28 +4865,29 @@ public:
           add_idx_(::std::numeric_limits<size_t>::max()) {}
     QBUEM_INLINE ObjectIterator(DocumentState *doc, uint32_t key_idx,
                    const ::std::vector<::std::pair<::std::string,
-                                                   ::std::string>> *adds,
-                   bool borrow = false) noexcept
+                                                   ::std::string>> *adds) noexcept
         : doc_(doc), key_idx_(key_idx), adds_(adds),
-          add_idx_(::std::numeric_limits<size_t>::max()), borrow_(borrow) {
+          add_idx_(::std::numeric_limits<size_t>::max()) {
       move_to_(key_idx);
     }
 
-    // Returns {key_string_view, Value} — Value is constructed on demand
-    QBUEM_INLINE std::pair<std::string_view, Value> operator*() const noexcept {
-      if (key_idx_ != UINT32_MAX) {
-        // Tape entry
+    QBUEM_INLINE std::pair<std::string_view, Value> &operator*() const & noexcept {
+      auto &slot = slot_.get();
+      if (QBUEM_LIKELY(key_idx_ != UINT32_MAX)) {
         const TapeNode &kn = doc_->tape[key_idx_];
-        const char *k = doc_->source.data() + kn.offset;
-        const auto n = static_cast<size_t>(kn.length());
-        if (borrow_)
-          return {std::piecewise_construct, std::forward_as_tuple(k, n),
-                  std::forward_as_tuple(Value::Borrow{}, doc_, key_idx_ + 1)};
-        return {std::piecewise_construct, std::forward_as_tuple(k, n),
-                std::forward_as_tuple(doc_, key_idx_ + 1)};
+        slot.first = {doc_->source.data() + kn.offset, static_cast<size_t>(kn.length())};
+        slot.second.point_(doc_, key_idx_ + 1);
+      } else { // an insertion: parsed on demand into a document of its own
+        slot = addition_(doc_, (*adds_)[add_idx_]);
       }
-      // Addition entry: parse value via synthetic document
-      return addition_(doc_, (*adds_)[add_idx_]);
+      return slot;
+    }
+    // A temporary iterator (*items().begin(), *it++) hands out a value.
+    std::pair<std::string_view, Value> operator*() const && noexcept {
+      return *static_cast<const ObjectIterator &>(*this);
+    }
+    QBUEM_INLINE std::pair<std::string_view, Value> *operator->() const noexcept {
+      return &**this;
     }
     QBUEM_INLINE ObjectIterator &operator++() noexcept {
       if (key_idx_ != UINT32_MAX) {
@@ -4783,11 +4917,10 @@ public:
     // Additions appended as synthetic entries after tape traversal
     const ::std::vector<::std::pair<::std::string, ::std::string>> *adds_ =
         nullptr;
-    bool borrow_;
 
   public:
-    ObjectRange(DocumentState *doc, uint32_t idx, bool borrow = false) noexcept
-        : doc_(doc), obj_idx_(idx), borrow_(borrow) {
+    ObjectRange(DocumentState *doc, uint32_t idx) noexcept
+        : doc_(doc), obj_idx_(idx) {
       if (doc_ && !doc_->additions_.empty()) {
         auto it = doc_->additions_.find(idx);
         if (it != doc_->additions_.end())
@@ -4795,7 +4928,7 @@ public:
       }
     }
     ObjectIterator begin() const noexcept {
-      return {doc_, obj_idx_ + 1, adds_, borrow_};
+      return {doc_, obj_idx_ + 1, adds_};
     }
     ObjectIterator end() const noexcept { return {}; }
     // additions are accessible via added_items() for legacy callers
@@ -4809,7 +4942,7 @@ public:
   class ArrayIterator {
     DocumentState *doc_;
     uint32_t elem_idx_; // UINT32_MAX = end
-    bool borrow_ = false; // see Value::Borrow
+    Slot<Value, 16> slot_;
     // See ObjectIterator::settle_.
     static QBUEM_INLINE uint32_t settle_(DocumentState *doc, uint32_t i) noexcept {
       if (QBUEM_UNLIKELY(!doc || i >= doc->tape.size()) ||
@@ -4833,18 +4966,22 @@ public:
   public:
     using difference_type = std::ptrdiff_t;
     using value_type = Value;
+    using reference = Value &;
+    using pointer = Value *;
     using iterator_category = std::forward_iterator_tag;
 
     QBUEM_INLINE ArrayIterator() noexcept : doc_(nullptr), elem_idx_(UINT32_MAX) {}
-    QBUEM_INLINE ArrayIterator(DocumentState *doc, uint32_t elem_idx,
-                               bool borrow = false) noexcept
-        : doc_(doc), elem_idx_(settle_(doc, elem_idx)), borrow_(borrow) {}
+    QBUEM_INLINE ArrayIterator(DocumentState *doc, uint32_t elem_idx) noexcept
+        : doc_(doc), elem_idx_(settle_(doc, elem_idx)) {}
 
-    QBUEM_INLINE Value operator*() const noexcept {
-      if (borrow_)
-        return Value(Value::Borrow{}, doc_, elem_idx_);
-      return Value(doc_, elem_idx_);
+    // See ObjectIterator: a reference that is good until the iterator moves.
+    QBUEM_INLINE Value &operator*() const & noexcept {
+      Value &slot = slot_.get();
+      slot.point_(doc_, elem_idx_);
+      return slot;
     }
+    Value operator*() const && noexcept { return Value(doc_, elem_idx_); }
+    QBUEM_INLINE Value *operator->() const noexcept { return &**this; }
     QBUEM_INLINE ArrayIterator &operator++() noexcept {
       elem_idx_ = settle_(doc_, skip_val_s_(doc_, elem_idx_));
       return *this;
@@ -4862,12 +4999,11 @@ public:
   class ArrayRange : public std::ranges::view_base {
     DocumentState *doc_;
     uint32_t arr_idx_;
-    bool borrow_;
 
   public:
-    ArrayRange(DocumentState *doc, uint32_t idx, bool borrow = false) noexcept
-        : doc_(doc), arr_idx_(idx), borrow_(borrow) {}
-    ArrayIterator begin() const noexcept { return {doc_, arr_idx_ + 1, borrow_}; }
+    ArrayRange(DocumentState *doc, uint32_t idx) noexcept
+        : doc_(doc), arr_idx_(idx) {}
+    ArrayIterator begin() const noexcept { return {doc_, arr_idx_ + 1}; }
     ArrayIterator end() const noexcept { return {}; }
   };
 
@@ -5024,29 +5160,16 @@ public:
       std::pair<std::string_view, Value>; // key-value pair from items()
 
   // items() — object iteration
-  ObjectRange items() const noexcept {
+  QBUEM_INLINE ObjectRange items() const noexcept {
     if (!doc_ || !is_object())
       return {nullptr, 0};
     return {doc_, idx_};
   }
   // elements() — array iteration
-  ArrayRange elements() const noexcept {
+  QBUEM_INLINE ArrayRange elements() const noexcept {
     if (!doc_ || !is_array())
       return {nullptr, 0};
     return {doc_, idx_};
-  }
-
-  // Same iteration without a reference count per step, for hot read-only loops.
-  // The yielded Value itself must not outlive the document; a copy of it may.
-  ObjectRange borrowed_items() const noexcept {
-    if (!doc_ || !is_object())
-      return {nullptr, 0};
-    return {doc_, idx_, true};
-  }
-  ArrayRange borrowed_elements() const noexcept {
-    if (!doc_ || !is_array())
-      return {nullptr, 0};
-    return {doc_, idx_, true};
   }
 
   // ── contains(key) ─────────────────────────────────────────────────────────
@@ -5174,8 +5297,8 @@ public:
   //   for (qbuem::Value     v : root.values()) { ... }
   //   auto first_key = *root.keys().begin();
 
-  KeysRange keys() const noexcept { return KeysRange{borrowed_items()}; }
-  ValuesRange values() const noexcept { return ValuesRange{borrowed_items()}; }
+  KeysRange keys() const noexcept { return KeysRange{items()}; }
+  ValuesRange values() const noexcept { return ValuesRange{items()}; }
 
   // ── as_array<T>() / try_as_array<T>() — typed element views ──────────────
   //
@@ -5192,11 +5315,11 @@ public:
   //       if (maybe) total += *maybe;
 
   template <JsonReadable T> TypedArrayRange<T> as_array() const {
-    return TypedArrayRange<T>{borrowed_elements()};
+    return TypedArrayRange<T>{elements()};
   }
   template <JsonReadable T>
   OptionalArrayRange<T> try_as_array() const noexcept {
-    return OptionalArrayRange<T>{borrowed_elements()};
+    return OptionalArrayRange<T>{elements()};
   }
 
   // ── at(path) — Runtime JSON Pointer (RFC 6901) ────────────────────────────
@@ -5294,7 +5417,7 @@ public:
   void merge(const Value &other) {
     if (!is_object() || !other.is_object())
       return;
-    for (auto [k, v] : other.borrowed_items()) {
+    for (const auto &[k, v] : other.items()) {
       erase(k);                 // mark existing tape key as deleted
       erase_from_additions_(k); // remove any previously inserted duplicate
       insert(k, v);             // append new key-value
@@ -5370,7 +5493,7 @@ private:
   void merge_patch_impl_(const Value &patch) {
     if (!is_object() || !patch.is_object())
       return;
-    for (auto [k, v] : patch.borrowed_items()) {
+    for (const auto &[k, v] : patch.items()) {
       if (v.is_null()) {
         erase(k);
         erase_from_additions_(k);
@@ -8858,7 +8981,7 @@ inline bool Value::patch(const Value &patch_array) {
     return false;
   };
 
-  for (Value op_obj : patch_array.borrowed_elements()) {
+  for (const Value &op_obj : patch_array.elements()) {
     if (!op_obj.is_object())
       return rollback();
     std::string op = op_obj["op"] | "";
@@ -10002,7 +10125,7 @@ QBUEM_INLINE void json_write(FastWriter &w, const char *p, size_t n) noexcept;
 
 template <typename Tup> void from_json_tuple_(const Value &v, Tup &out) {
   std::vector<Value> elems;
-  for (const auto &e : v.borrowed_elements())
+  for (const auto &e : v.elements())
     elems.push_back(e);
   std::apply(
       [&](auto &...args) {
@@ -10077,7 +10200,7 @@ template <typename T> void from_json(const Value &v, T &out) {
   } else if constexpr (JsonDetailSeq<T>) {
     out.clear();
     if constexpr (requires { out.reserve(size_t{1}); }) out.reserve(v.size());
-    for (const auto &elem : v.borrowed_elements()) {
+    for (const auto &elem : v.elements()) {
       if constexpr (requires { requires std::is_same_v<decltype(out.emplace_back()),
                                                        typename T::value_type &>; }) {
         from_json(elem, out.emplace_back());
@@ -10089,14 +10212,14 @@ template <typename T> void from_json(const Value &v, T &out) {
     }
   } else if constexpr (JsonDetailSet<T>) {
     out.clear();
-    for (const auto &elem : v.borrowed_elements()) {
+    for (const auto &elem : v.elements()) {
       typename T::value_type item{};
       from_json(elem, item);
       out.insert(std::move(item));
     }
   } else if constexpr (JsonDetailMap<T>) {
     out.clear();
-    for (const auto &[k, val] : v.borrowed_items()) {
+    for (const auto &[k, val] : v.items()) {
       typename T::mapped_type item{};
       from_json(val, item);
       std::string key;
@@ -10106,7 +10229,7 @@ template <typename T> void from_json(const Value &v, T &out) {
   } else if constexpr (JsonDetailFixedArr<T>) {
     constexpr size_t N = std::tuple_size_v<T>;
     size_t i = 0;
-    for (const auto &elem : v.borrowed_elements()) {
+    for (const auto &elem : v.elements()) {
       if (i >= N)
         break;
       from_json(elem, out[i++]);
@@ -13406,7 +13529,7 @@ inline ::std::string canon_number_(double d) {
 inline void canon_emit_(const json::Value &v, ::std::string &out) {
   if (v.is_object()) {
     ::std::vector<::std::pair<::std::u16string, ::std::pair<::std::string, json::Value>>> items;
-    for (const auto &[k, val] : v.borrowed_items()) {
+    for (const auto &[k, val] : v.items()) {
       ::std::string dk = ::qbuem::json::detail::json_unescape(k);
       // Transcode BEFORE moving dk — argument evaluation order is unspecified, so
       // computing the UTF-16 sort key and std::move(dk) in one call would risk
@@ -13427,7 +13550,7 @@ inline void canon_emit_(const json::Value &v, ::std::string &out) {
   } else if (v.is_array()) {
     out += '[';
     bool first = true;
-    for (const auto &e : v.borrowed_elements()) {
+    for (const auto &e : v.elements()) {
       if (!first) out += ',';
       first = false;
       canon_emit_(e, out);
@@ -13501,7 +13624,7 @@ bool visit(const Value &v, H &h) {
   if (v.is_object()) {
     if (!h.start_object()) return false;
     ::std::size_t n = 0;
-    for (const auto &[k, val] : v.borrowed_items()) {
+    for (const auto &[k, val] : v.items()) {
       if (!h.key(k)) return false;
       if (!visit(val, h)) return false;
       ++n;
@@ -13510,7 +13633,7 @@ bool visit(const Value &v, H &h) {
   } else if (v.is_array()) {
     if (!h.start_array()) return false;
     ::std::size_t n = 0;
-    for (const auto &e : v.borrowed_elements()) {
+    for (const auto &e : v.elements()) {
       if (!visit(e, h)) return false;
       ++n;
     }
@@ -13590,7 +13713,7 @@ p6902_edit_(const Value &v, const ::std::vector<::std::string> &toks,
   if (v.is_object()) {
     ::std::string out = "{";
     bool first = true, found = false;
-    for (const auto &[rawk, child] : v.borrowed_items()) {
+    for (const auto &[rawk, child] : v.items()) {
       if (::qbuem::json::detail::json_unescape(rawk) == tok) {
         found = true;
         if (last && op == 1) continue; // remove: drop this member
@@ -13688,7 +13811,7 @@ p6902_value_at_(const Value &root, ::std::string_view path) {
       if (!m) {
         // fall back to a decoded-key scan for escaped keys
         bool hit = false;
-        for (const auto &[rk, cv] : v.borrowed_items())
+        for (const auto &[rk, cv] : v.items())
           if (::qbuem::json::detail::json_unescape(rk) == tok) { v = cv; hit = true; break; }
         if (!hit) return ::std::nullopt;
       } else {
@@ -13772,7 +13895,7 @@ inline void apply_patch_to(::std::string &buf, ::std::string_view doc_json,
   if (!patch.is_array())
     throw ::std::runtime_error("apply_patch: patch must be a JSON array");
   ::std::string cur(doc_json);
-  for (const Value &op : patch.borrowed_elements()) {
+  for (const Value &op : patch.elements()) {
     auto next = json::detail::p6902_apply_one_(cur, op);
     if (!next)
       throw ::std::runtime_error("apply_patch: operation failed (bad path or op)");
@@ -13803,7 +13926,7 @@ inline ::std::optional<Value> find_by_decoded_key_(const Value &obj,
                                                    ::std::string_view raw_key) {
   if (auto m = obj.find(raw_key)) return m;
   const ::std::string want = ::qbuem::json::detail::json_unescape(raw_key);
-  for (const auto &[rk, v] : obj.borrowed_items())
+  for (const auto &[rk, v] : obj.items())
     if (::qbuem::json::detail::json_unescape(rk) == want) return v;
   return ::std::nullopt;
 }
@@ -13811,12 +13934,12 @@ inline ::std::optional<Value> find_by_decoded_key_(const Value &obj,
 inline bool value_equal(const Value &a, const Value &b) {
   if (a.is_object() && b.is_object()) {
     ::std::size_t na = 0, nb = 0;
-    for (const auto &[k, va] : a.borrowed_items()) {
+    for (const auto &[k, va] : a.items()) {
       ++na;
       auto ob = find_by_decoded_key_(b, k);
       if (!ob || !value_equal(va, *ob)) return false;
     }
-    for (const auto &kv : b.borrowed_items()) { (void)kv; ++nb; }
+    for (const auto &kv : b.items()) { (void)kv; ++nb; }
     return na == nb;
   }
   if (a.is_array() && b.is_array()) {
@@ -13875,14 +13998,14 @@ inline void diff_emit_(const Value &from, const Value &to,
                        bool &first) {
   if (value_equal(from, to)) return;
   if (from.is_object() && to.is_object()) {
-    for (const auto &[k, fv] : from.borrowed_items()) {
+    for (const auto &[k, fv] : from.items()) {
       (void)fv;
       if (!find_by_decoded_key_(to, k)) // key removed (match by decoded name)
         diff_op_(out, first, "remove",
                  path + "/" +
                      diff_jptr_escape_(::qbuem::json::detail::json_unescape(k)));
     }
-    for (const auto &[k, tv] : to.borrowed_items()) {
+    for (const auto &[k, tv] : to.items()) {
       const ::std::string p =
           path + "/" + diff_jptr_escape_(::qbuem::json::detail::json_unescape(k));
       auto fv = find_by_decoded_key_(from, k);
@@ -14596,9 +14719,9 @@ inline bool filter_eval(const FilterExpr &e, const Value &cur, const Value &root
 inline void jp_collect_descendants(const Value &v, ::std::vector<Value> &out) {
   out.push_back(v);
   if (v.is_object()) {
-    for (const auto &[k, val] : v.borrowed_items()) { (void)k; jp_collect_descendants(val, out); }
+    for (const auto &[k, val] : v.items()) { (void)k; jp_collect_descendants(val, out); }
   } else if (v.is_array()) {
-    for (const auto &e : v.borrowed_elements()) jp_collect_descendants(e, out);
+    for (const auto &e : v.elements()) jp_collect_descendants(e, out);
   }
 }
 
@@ -14609,10 +14732,10 @@ inline void jp_apply_selector(const Value &v, const JpSelector &s,
     // RFC 9535: a filter selector selects array elements and object member values
     // for which the expression tests true (current node `@` = each child).
     if (v.is_array()) {
-      for (const auto &e : v.borrowed_elements())
+      for (const auto &e : v.elements())
         if (filter_eval(*s.filter, e, root)) out.push_back(e);
     } else if (v.is_object()) {
-      for (const auto &[k, val] : v.borrowed_items()) { (void)k; if (filter_eval(*s.filter, val, root)) out.push_back(val); }
+      for (const auto &[k, val] : v.items()) { (void)k; if (filter_eval(*s.filter, val, root)) out.push_back(val); }
     }
     return;
   }
@@ -14624,12 +14747,12 @@ inline void jp_apply_selector(const Value &v, const JpSelector &s,
       // Slow path: the member's key may be escaped on the wire (control chars,
       // \uXXXX, surrogate pairs), so its raw bytes differ from the decoded
       // selector name. Compare decoded keys.
-      for (const auto &[rk, val] : v.borrowed_items())
+      for (const auto &[rk, val] : v.items())
         if (::qbuem::json::detail::json_unescape(rk) == s.name) { out.push_back(val); return; }
     }
   } else if (s.kind == K::Wildcard) {
-    if (v.is_object()) { for (const auto &[k, val] : v.borrowed_items()) { (void)k; out.push_back(val); } }
-    else if (v.is_array()) { for (const auto &e : v.borrowed_elements()) out.push_back(e); }
+    if (v.is_object()) { for (const auto &[k, val] : v.items()) { (void)k; out.push_back(val); } }
+    else if (v.is_array()) { for (const auto &e : v.elements()) out.push_back(e); }
   } else if (s.kind == K::Index) {
     if (v.is_array()) {
       const int64_t n = static_cast<int64_t>(v.size());
@@ -14732,7 +14855,7 @@ inline Value resolve_singular(const SingularQuery &q, const Value &cur,
 // scalar values; -1 (→ Nothing) for anything else.
 inline int64_t jp_node_length(const Value &n) {
   if (n.is_array()) return static_cast<int64_t>(n.size());
-  if (n.is_object()) { int64_t c = 0; for (const auto &kv : n.borrowed_items()) { (void)kv; ++c; } return c; }
+  if (n.is_object()) { int64_t c = 0; for (const auto &kv : n.items()) { (void)kv; ++c; } return c; }
   return -1;
 }
 inline int64_t utf8_scalar_count(::std::string_view s) {

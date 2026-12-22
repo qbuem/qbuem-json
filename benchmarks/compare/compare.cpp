@@ -98,29 +98,15 @@ struct Sum {
   void other(int kind) { n += 7 + kind; }
 };
 
-static void walk(const qbuem::Value &v, Sum &s) { // owning iteration, the default
+static void walk(const qbuem::Value &v, Sum &s) {
   if (v.is_object()) {
-    for (auto [k, x] : v.items()) s.text(k), walk(x, s);
+    for (const auto &[k, x] : v.items()) s.text(k), walk(x, s);
   } else if (v.is_array()) {
-    for (auto x : v.elements()) walk(x, s);
+    for (const auto &x : v.elements()) walk(x, s);
   } else if (v.is_string()) {
     // The DOM keeps the raw text; the others decode escapes while they parse.
-    const string_view raw = v.as<string_view>();
-    s.text(raw.find('\\') == raw.npos ? raw : string_view(v.decoded()));
-  } else if (v.is_number()) {
-    s.number(v.as<double>());
-  } else {
-    s.other(v.is_null() ? 0 : v.as<bool>() ? 1 : 2);
-  }
-}
-static void walk_borrowed(const qbuem::Value &v, Sum &s) {
-  if (v.is_object()) {
-    for (const auto &[k, x] : v.borrowed_items()) s.text(k), walk_borrowed(x, s);
-  } else if (v.is_array()) {
-    for (const auto &x : v.borrowed_elements()) walk_borrowed(x, s);
-  } else if (v.is_string()) {
-    const string_view raw = v.as<string_view>();
-    s.text(raw.find('\\') == raw.npos ? raw : string_view(v.decoded()));
+    static string buffer;
+    s.text(v.decoded(buffer));
   } else if (v.is_number()) {
     s.number(v.as<double>());
   } else {
@@ -236,11 +222,6 @@ static void documents() {
     };
     const std::vector<Contender> all = {
         {"qbuem-json", [&] { return sum(qbuem::parse(doc, s)); }},
-        {"qbuem-json, borrowed iteration", [&] {
-           Sum r;
-           walk_borrowed(qbuem::parse(doc, s), r);
-           return r.n;
-         }},
         {"yyjson", [&] { return y(sum); }},
         {"simdjson DOM", [&] { return sum(parser.parse(padded).value()); }},
         {"RapidJSON (checking, exact doubles)", [&] {
@@ -261,7 +242,7 @@ static void documents() {
   measure("twitter.json, parse and read 3 fields of every status",
           {{"qbuem-json", [&] {
               uint64_t n = 0;
-              for (auto st : qbuem::parse(doc, s)["statuses"].elements())
+              for (const auto &st : qbuem::parse(doc, s)["statuses"].elements())
                 n += st["retweet_count"].as<uint64_t>() +
                      st["user"]["followers_count"].as<uint64_t>() +
                      st["user"]["screen_name"].as<string_view>().size();

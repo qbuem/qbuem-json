@@ -53,15 +53,17 @@ Windows/MSVC is intentionally unsupported by design.
   four decimals skip the shortest-digits search, and that search needs one 128-bit
   product instead of three.
 - Integers from eight digits on and reals with a short fraction are read faster, and
-  strings of any script are read, validated and copied 16 bytes at a time (AArch64):
+  strings of any script are read, validated and copied 16 bytes at a time (AArch64 and x86-64):
   8x for long Korean text.
 - Output longer than 1 KB is written straight into the result string instead of through
   a stack buffer, and strings are checked and copied in one pass: short Korean strings
   take less than half the time, long ASCII ones about half (AArch64).
-- DOM traversal with `items()` / `elements()` is about 3x faster; the values they yield
-  still keep the document alive. New `borrowed_items()` / `borrowed_elements()` also
-  skip the reference count per step (up to 30 % faster again) for read-only loops: the
-  yielded value itself must not outlive the document, a copy of it may.
+- DOM traversal: `items()` / `elements()` hand out a reference to an element inside the
+  iterator, so `for (const auto &[k, v] : obj.items())` costs no reference count. With
+  `auto` by value, or when an element is copied out, it still keeps the document alive.
+  Together with a cheaper step this is about 4x faster than 1.16.
+- Integers of mixed lengths are written about 1.4x faster, without a lookup table.
+- `decoded(std::string &buffer)` returns a view and copies only if there are escapes.
 
 ### Fixed
 - The relaxed parser stored a key without a value (`{"a"}`, `{"a":}`) as a bare key:

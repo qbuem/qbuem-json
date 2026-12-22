@@ -426,16 +426,18 @@ for (auto elem : root["scores"].elements()) {
 }
 ```
 
-### `.borrowed_items()` / `.borrowed_elements()` — Hot Read-Only Loops
+### Loops: by reference or by value
 
-Same iteration without a reference count per step. The yielded `Value` itself must not
-outlive the document; copying it (for example into a `std::vector`) is safe. Use
-`items()` / `elements()` when a loop returns its element.
+A loop by reference costs no reference count, a loop by value costs one per step. Both
+are safe: whatever is copied or moved out of the loop keeps the document alive.
 
 ```cpp
-for (const auto &elem : root["scores"].borrowed_elements())
-    sum += elem.as<int>();
+for (const auto &[key, val] : root.items())            // fastest
+    if (val.is_string()) kept.push_back(val);          // the copy owns the document
+for (auto elem : root["scores"].elements()) return elem; // fine as well
 ```
+
+The reference itself is good until the iterator moves, as with any container.
 
 ### `.as_array<T>()` — Typed Array View (Zero Allocation)
 
