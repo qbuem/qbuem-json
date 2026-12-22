@@ -10,6 +10,18 @@ Windows/MSVC is intentionally unsupported by design.
 
 ## [Unreleased]
 
+### Breaking
+- **RFC 8259 is the default.** `parse`, `parse_reuse`, `parse_partial`, `read<T>` and
+  `fuse<T>` reject what is not JSON: trailing or missing commas, leading zeros, control
+  characters in strings, invalid escapes, text after the value, malformed UTF-8. Up to
+  1.16 only `parse_strict` did. Type mismatches are handled as before.
+  To keep the old behaviour, call `parse_relaxed()` or define `QBUEM_JSON_RELAXED` for
+  the whole program.
+- Writing always gives well-formed UTF-8: malformed bytes in a C++ string come out as
+  U+FFFD instead of being copied.
+- JSONPath queries follow RFC 9535: four malformed forms that used to be accepted are
+  errors now (also controlled by `QBUEM_JSON_RELAXED`).
+
 ### Added
 - **Macro-free `fuse<T>` for aggregates.** The zero-tape Nexus engine now works on a
   plain aggregate with no `QBUEM_JSON_FIELDS` — including generic (template) and nested
@@ -36,7 +48,12 @@ Windows/MSVC is intentionally unsupported by design.
   on an M1 Pro: `read` 5.6 -> 1.6 us, `fuse` 3.3 -> 1.6 us. Types with a hand-written
   `from_qbuem_json` / `nexus_pulse` hook keep the previous paths.
 - `write<T>` formats numbers and short strings straight into its buffer, with one
-  capacity check per member: 1.37 -> 0.77 us for the same order.
+  capacity check per member: 1.37 -> 0.64 us for the same order.
+- Doubles are written 1.5x to 4x faster, with the same text: integral values and up to
+  four decimals skip the shortest-digits search, and that search needs one 128-bit
+  product instead of three.
+- Integers from eight digits on and reals with a short fraction are read faster, and
+  non-ASCII strings are validated 16 bytes at a time (AArch64): 7x for long Korean text.
 - DOM traversal with `items()` / `elements()` is about 3x faster; the values they yield
   still keep the document alive. New `borrowed_items()` / `borrowed_elements()` also
   skip the reference count per step (up to 30 % faster again) for read-only loops: the

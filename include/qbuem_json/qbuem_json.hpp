@@ -9103,7 +9103,7 @@ inline SafeValue Value::get(int idx) const noexcept {
 // Validates a JSON string against RFC 8259 (the JSON specification).
 // Throws std::runtime_error with a descriptive message on any violation.
 //
-// Differences from the default lenient parser:
+// Differences from parse_relaxed():
 //   • Rejects trailing commas:   [1,2,]  {\"a\":1,}
 //   • Rejects leading zeros:     01  007  -01
 //   • Rejects trailing decimal:  1.

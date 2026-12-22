@@ -23,7 +23,7 @@ int main() {
 
 ### `qbuem::parse(doc, json)` — Standard Parse
 
-The primary API. Takes a `Document` (which owns the tape memory) and a `string_view`.
+The primary API. Takes a `Document` (which owns the tape memory) and a `string_view`. The text must be valid RFC 8259 JSON in well-formed UTF-8; anything else throws `qbuem::parse_error`.
 
 ```cpp
 qbuem::Document doc;
@@ -55,7 +55,7 @@ while (std::getline(socket_stream, line)) {
 
 ### `qbuem::parse_strict(doc, json)` — RFC 8259 Strict Mode
 
-Throws `qbuem::parse_error` on any RFC 8259 violation — trailing commas, leading zeros, single-quoted strings, trailing garbage — **and** on malformed UTF-8 (overlong encodings, UTF-8-encoded surrogates, code points > U+10FFFF, lone continuation bytes; see [Error Handling](/guide/errors#strict-utf-8-validation)). The relaxed `parse` / `parse_reuse` stay byte-transparent and do not UTF-8-validate.
+Throws `qbuem::parse_error` on any RFC 8259 violation — trailing commas, leading zeros, single-quoted strings, trailing garbage — **and** on malformed UTF-8 (overlong encodings, UTF-8-encoded surrogates, code points > U+10FFFF, lone continuation bytes; see [Error Handling](/guide/errors#strict-utf-8-validation)). `parse` makes the same checks; `parse_strict` also makes them when `QBUEM_JSON_RELAXED` is defined.
 
 ```cpp
 try {
@@ -71,6 +71,10 @@ try {
 > `parse_error` derives from `std::runtime_error` (so old catch blocks still work)
 > and adds `offset()` — the byte position of the failure. It is thrown by every
 > parsing entry point: `parse`, `parse_reuse`, `parse_strict`, `read<T>`, `fuse<T>`.
+
+### `qbuem::parse_relaxed(doc, json)` — Input That Is Not Quite JSON
+
+Accepts what `parse` accepted up to 1.16: trailing or missing commas, leading zeros, control characters in strings, text after the value, malformed UTF-8. The result is a best effort and it still throws `qbuem::parse_error` when nothing sensible can be read. Do not use it for untrusted input that another JSON parser also reads: the two may disagree. To get this behaviour everywhere, define [`QBUEM_JSON_RELAXED`](/guide/compile-time) for the whole program.
 
 ### `qbuem::read<T>(json)` — Deserialize via Tape-DOM
 

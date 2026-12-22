@@ -59,7 +59,7 @@ qbuem::Value root = qbuem::parse(doc, R"({"id": 1, "active": true})");
 | `json` | `std::string_view` | The JSON text to parse. |
 
 **Returns**: `qbuem::Value` pointing at the root of the parsed document.
-**Does not throw.** Malformed or non-standard JSON is parsed on a best-effort basis. For strict RFC 8259 enforcement with exception-based error handling, use `qbuem::parse_strict`.
+**Throws** `qbuem::parse_error` unless the text is valid RFC 8259 JSON in well-formed UTF-8. For input that is not quite JSON, use `qbuem::parse_relaxed`.
 
 ---
 
@@ -83,7 +83,7 @@ while (running) {
 
 ### `qbuem::parse_strict(doc, json)` — RFC 8259 Strict Parse
 
-Performs strict RFC 8259 validation before parsing. Rejects trailing commas, leading zeros, single-quoted strings, trailing garbage, **and malformed UTF-8** (overlong encodings, UTF-8-encoded surrogates, code points > U+10FFFF, lone continuation bytes). Throws `qbuem::parse_error`.
+The same checks as `qbuem::parse`, and strict even when `QBUEM_JSON_RELAXED` is defined. Rejects trailing commas, leading zeros, single-quoted strings, trailing garbage, **and malformed UTF-8** (overlong encodings, UTF-8-encoded surrogates, code points > U+10FFFF, lone continuation bytes). Throws `qbuem::parse_error`.
 
 ```cpp
 qbuem::Document doc;
@@ -95,6 +95,12 @@ try {
               << " @ " << e.offset() << "\n"; // 6
 }
 ```
+
+---
+
+### `qbuem::parse_relaxed(doc, json)` — Input That Is Not Quite JSON
+
+Accepts what `parse` accepted up to 1.16: trailing or missing commas, leading zeros, control characters in strings, text after the value, malformed UTF-8. The result is a best effort and it still throws `qbuem::parse_error` when nothing sensible can be read. Do not use it for untrusted input that another JSON parser also reads: the two may disagree. To get this behaviour everywhere, define [`QBUEM_JSON_RELAXED`](/guide/compile-time) for the whole program.
 
 ---
 
@@ -823,8 +829,9 @@ std::string json = qbuem::write(pos); // "[1.0,2.0,3.5]"
 
 | API | Throws? | Returns | Use When |
 | :--- | :---: | :--- | :--- |
-| `qbuem::parse(doc, s)` | ❌ | `Value` | Standard lenient parsing |
-| `qbuem::parse_strict(doc, s)` | ✅ | `Value` | Need RFC 8259 compliance |
+| `qbuem::parse(doc, s)` | ✅ | `Value` | Standard RFC 8259 parsing |
+| `qbuem::parse_strict(doc, s)` | ✅ | `Value` | Strict even with `QBUEM_JSON_RELAXED` |
+| `qbuem::parse_relaxed(doc, s)` | ✅ | `Value` | Input that is not quite JSON |
 | `qbuem::rfc8259::validate(s)` | ✅ | `void` | Validation without DOM |
 | `qbuem::read<T>(s)` | ✅ | `T` | Deserialize directly |
 | `qbuem::write(v)` | ❌ | `std::string` | Serialize any type |

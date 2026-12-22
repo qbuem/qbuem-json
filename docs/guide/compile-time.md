@@ -206,6 +206,7 @@ replaces the corresponding feature, reducing instantiation work:
 | Macro | Effect |
 |---|---|
 | `QBUEM_NEXUS_STRICT` | Enables strict type checking in Nexus (adds runtime checks, not templates) |
+| `QBUEM_JSON_RELAXED` | `parse` / `read<T>` / `fuse<T>` accept what they did in 1.16 (trailing commas, leading zeros, trailing text, malformed UTF-8, …). Define it for the whole program |
 | `QBUEM_JSON_RAW_STRINGS` | `read<T>` / `fuse<T>` store the raw string bytes (escapes not decoded), as in 1.16 and earlier. Define it for the whole program |
 
 There is no `QBUEM_DISABLE_SIMD` toggle. The SIMD path is selected **automatically**

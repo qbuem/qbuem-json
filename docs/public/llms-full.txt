@@ -111,9 +111,10 @@ int main() {
 
 | Function | Description |
 |---|---|
-| `qbuem::parse(doc, json)` | Standard parse. Builds flat tape. Returns `Value`. Throws on error. |
+| `qbuem::parse(doc, json)` | Standard parse, RFC 8259 strict. Builds flat tape. Returns `Value`. Throws on error. |
 | `qbuem::parse_reuse(doc, json)` | Same as `parse()` but documents intent to reuse the doc in a hot loop (tape memory is reused, not reallocated). |
-| `qbuem::parse_strict(doc, json)` | RFC 8259 strict mode. Throws on trailing commas, leading zeros, lone surrogates. |
+| `qbuem::parse_strict(doc, json)` | Same checks as `parse()`; strict even with `QBUEM_JSON_RELAXED`. |
+| `qbuem::parse_relaxed(doc, json)` | Best effort for input that is not quite JSON (trailing commas, leading zeros, trailing text, malformed UTF-8). |
 | `qbuem::read<T>(json)` | Parse JSON and deserialize into type `T`. Uses DOM engine + type mapping. |
 | `qbuem::fuse<T>(json)` | Nexus Fusion: zero-tape direct struct mapping. Fastest path. `QBUEM_JSON_FIELDS` for peak (compile-time switch) dispatch, or a plain aggregate macro-free on GCC/Clang. |
 

@@ -3,6 +3,8 @@
 #include <qbuem_json/qbuem_json.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -162,4 +164,51 @@ TEST(StringWriter, MatchesByteWiseEscapingAtEveryLength) {
       ASSERT_EQ(qbuem::write(r), "{\"a\":1,\"s\":" + want + "}") << n;
       ASSERT_EQ(qbuem::read<Reg>(qbuem::write(r)).s, in) << n;
     }
+}
+
+// ── Doubles: the text reads back to the same bits and has no digit too many ───
+
+TEST(DoubleWriter, ShortestTextThatReadsBack) {
+  auto digits_of = [](const std::string &text) { // significant digits
+    std::string d;
+    for (char c : text) {
+      if (c == 'e' || c == 'E') break;
+      if (c >= '0' && c <= '9') d += c;
+    }
+    d.erase(0, d.find_first_not_of('0'));
+    while (!d.empty() && d.back() == '0') d.pop_back();
+    return d.size();
+  };
+  auto check = [&](double d) {
+    const std::string text = qbuem::write(d);
+    const double back = std::strtod(text.c_str(), nullptr);
+    ASSERT_EQ(std::memcmp(&back, &d, sizeof d), 0) << text;
+    ASSERT_EQ(qbuem::read<std::vector<double>>("[" + text + "]").at(0), d) << text;
+    ASSERT_NO_THROW(qbuem::rfc8259::validate(text));
+    char buf[40];
+    int precision = 1;
+    for (; precision < 17; ++precision) {
+      std::snprintf(buf, sizeof buf, "%.*e", precision - 1, d);
+      if (std::strtod(buf, nullptr) == d) break;
+    }
+    if (d != 0) ASSERT_LE(digits_of(text), static_cast<size_t>(precision)) << text;
+  };
+  for (double d : {0.0, -0.0, 1.0, 0.1, 0.0001, 0.00005, 1e-5, 123456.7891, 1e15, 1e16, 1e21,
+                   1e22, 9007199254740991.0, 9007199254740992.0, 9007199254740994.0, 5e-324,
+                   2.2250738585072014e-308, 1.7976931348623157e308, 99999999999.9999,
+                   4503599627370497.5, 0.3, 2.0 / 3, 100.0 / 3}) {
+    check(d);
+    check(-d);
+  }
+  uint64_t rnd = 88172645463325252ULL;
+  auto next = [&] { rnd ^= rnd << 13; rnd ^= rnd >> 7; return rnd ^= rnd << 17; };
+  for (int i = 0; i < 60000; ++i) {
+    const uint64_t x = next();
+    double any;
+    std::memcpy(&any, &x, sizeof any);
+    if (std::isfinite(any)) check(any);
+    check(static_cast<double>(x >> (x % 64)) / std::pow(10, static_cast<double>(x % 12)));
+    check(std::ldexp(static_cast<double>(x >> 11), static_cast<int>(x % 80) - 70));
+    if (HasFatalFailure()) return;
+  }
 }

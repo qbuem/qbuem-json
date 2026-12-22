@@ -99,15 +99,16 @@ The library ships two parsers:
 
 | Function | Mode | Behaviour |
 |:---|:---|:---|
-| `qbuem::parse()` | Lenient | Accepts relaxed JSON (comments, trailing commas) |
-| `qbuem::parse_strict()` | RFC 8259 strict | Rejects anything outside the spec |
+| `qbuem::parse()`, `read<T>()`, `fuse<T>()` | RFC 8259 strict | Rejects anything outside the spec |
+| `qbuem::parse_strict()` | RFC 8259 strict | The same, even with `QBUEM_JSON_RELAXED` |
+| `qbuem::parse_relaxed()` | Relaxed | Best effort for input that is not quite JSON |
 
-All `n_` tests use `parse_strict()`.  The lenient parser's extensions are
-explicitly documented so you can opt in intentionally.
+Up to 1.16 `parse()` was the relaxed parser. Define `QBUEM_JSON_RELAXED` for the
+whole program to get that back.
 
 ### UTF-8 well-formedness (RFC 8259 §8.1)
 
-`parse_strict()` / `rfc8259::validate()` validate that string content is
+`parse()`, `read<T>()`, `fuse<T>()` and `rfc8259::validate()` check that string content is
 **well-formed UTF-8**, not just syntactically valid JSON. Malformed byte
 sequences are rejected against the Unicode "well-formed UTF-8" table (Table 3-7):
 
@@ -119,8 +120,8 @@ sequences are rejected against the Unicode "well-formed UTF-8" table (Table 3-7)
 | Lone continuation bytes | `80` |
 | Truncated sequences | `E2 9C` (3-byte lead, one byte short) |
 
-The **lenient** `parse()` is byte-transparent (it does not UTF-8-validate) so
-`as<std::string_view>()` can stay zero-copy. A lone surrogate written as a
+Writing gives well-formed UTF-8 too: malformed bytes in a C++ string come out as
+U+FFFD. `parse_relaxed()` passes them through on input. A lone surrogate written as a
 `\uXXXX` *escape* is accepted (RFC implementation-defined); `decoded()` then
 replaces it with U+FFFD so decoded output is always valid UTF-8.
 
