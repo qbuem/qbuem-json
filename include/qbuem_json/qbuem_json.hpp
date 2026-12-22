@@ -2689,10 +2689,12 @@ public:
       : doc_(handle.state()), idx_(idx) {
     acquire_();
   }
-  // Non-owning handle, used for the loop variable of items() / elements(): the
-  // atomic reference count costs more than reading the value. Copying or moving
-  // it yields an owning Value, so storing an element keeps the document alive as
-  // usual; only the loop variable itself relies on the document being iterated.
+  // Non-owning handle, used by borrowed_items() / borrowed_elements() and the
+  // library's own loops: the atomic reference count costs more than reading the
+  // value. Copying or moving it yields an owning Value; the handle itself must not
+  // outlive the document. items() / elements() always yield owning Values, because
+  // copy elision lets `return *it;` or `for (auto v : ...) return v;` hand the very
+  // same object to a caller that has already dropped the document.
   struct Borrow {};
   Value(Borrow, DocumentState *state, uint32_t idx) noexcept
       : doc_(state), idx_(idx) {}
@@ -4098,6 +4100,7 @@ public:
     const ::std::vector<::std::pair<::std::string, ::std::string>> *adds_ =
         nullptr;
     size_t add_idx_ = ::std::numeric_limits<size_t>::max(); // max = done
+    bool borrow_ = false; // see Value::Borrow
 
     // Settles on a live key at or after i; UINT32_MAX when the tape part is done.
     // An invalid Value (null doc) iterates as empty.
@@ -4144,9 +4147,10 @@ public:
           add_idx_(::std::numeric_limits<size_t>::max()) {}
     QBUEM_INLINE ObjectIterator(DocumentState *doc, uint32_t key_idx,
                    const ::std::vector<::std::pair<::std::string,
-                                                   ::std::string>> *adds) noexcept
+                                                   ::std::string>> *adds,
+                   bool borrow = false) noexcept
         : doc_(doc), key_idx_(key_idx), adds_(adds),
-          add_idx_(::std::numeric_limits<size_t>::max()) {
+          add_idx_(::std::numeric_limits<size_t>::max()), borrow_(borrow) {
       move_to_(key_idx);
     }
 
@@ -4155,10 +4159,13 @@ public:
       if (key_idx_ != UINT32_MAX) {
         // Tape entry
         const TapeNode &kn = doc_->tape[key_idx_];
-        return {std::piecewise_construct,
-                std::forward_as_tuple(doc_->source.data() + kn.offset,
-                                      static_cast<size_t>(kn.length())),
-                std::forward_as_tuple(Value::Borrow{}, doc_, key_idx_ + 1)};
+        const char *k = doc_->source.data() + kn.offset;
+        const auto n = static_cast<size_t>(kn.length());
+        if (borrow_)
+          return {std::piecewise_construct, std::forward_as_tuple(k, n),
+                  std::forward_as_tuple(Value::Borrow{}, doc_, key_idx_ + 1)};
+        return {std::piecewise_construct, std::forward_as_tuple(k, n),
+                std::forward_as_tuple(doc_, key_idx_ + 1)};
       }
       // Addition entry: parse value via synthetic document
       return addition_(doc_, (*adds_)[add_idx_]);
@@ -4191,10 +4198,11 @@ public:
     // Additions appended as synthetic entries after tape traversal
     const ::std::vector<::std::pair<::std::string, ::std::string>> *adds_ =
         nullptr;
+    bool borrow_;
 
   public:
-    ObjectRange(DocumentState *doc, uint32_t idx) noexcept
-        : doc_(doc), obj_idx_(idx) {
+    ObjectRange(DocumentState *doc, uint32_t idx, bool borrow = false) noexcept
+        : doc_(doc), obj_idx_(idx), borrow_(borrow) {
       if (doc_ && !doc_->additions_.empty()) {
         auto it = doc_->additions_.find(idx);
         if (it != doc_->additions_.end())
@@ -4202,7 +4210,7 @@ public:
       }
     }
     ObjectIterator begin() const noexcept {
-      return {doc_, obj_idx_ + 1, adds_};
+      return {doc_, obj_idx_ + 1, adds_, borrow_};
     }
     ObjectIterator end() const noexcept { return {}; }
     // additions are accessible via added_items() for legacy callers
@@ -4216,6 +4224,7 @@ public:
   class ArrayIterator {
     DocumentState *doc_;
     uint32_t elem_idx_; // UINT32_MAX = end
+    bool borrow_ = false; // see Value::Borrow
     // See ObjectIterator::settle_.
     static QBUEM_INLINE uint32_t settle_(DocumentState *doc, uint32_t i) noexcept {
       if (QBUEM_UNLIKELY(!doc || i >= doc->tape.size()) ||
@@ -4242,11 +4251,14 @@ public:
     using iterator_category = std::forward_iterator_tag;
 
     QBUEM_INLINE ArrayIterator() noexcept : doc_(nullptr), elem_idx_(UINT32_MAX) {}
-    QBUEM_INLINE ArrayIterator(DocumentState *doc, uint32_t elem_idx) noexcept
-        : doc_(doc), elem_idx_(settle_(doc, elem_idx)) {}
+    QBUEM_INLINE ArrayIterator(DocumentState *doc, uint32_t elem_idx,
+                               bool borrow = false) noexcept
+        : doc_(doc), elem_idx_(settle_(doc, elem_idx)), borrow_(borrow) {}
 
     QBUEM_INLINE Value operator*() const noexcept {
-      return Value(Value::Borrow{}, doc_, elem_idx_);
+      if (borrow_)
+        return Value(Value::Borrow{}, doc_, elem_idx_);
+      return Value(doc_, elem_idx_);
     }
     QBUEM_INLINE ArrayIterator &operator++() noexcept {
       elem_idx_ = settle_(doc_, skip_val_s_(doc_, elem_idx_));
@@ -4265,11 +4277,12 @@ public:
   class ArrayRange : public std::ranges::view_base {
     DocumentState *doc_;
     uint32_t arr_idx_;
+    bool borrow_;
 
   public:
-    ArrayRange(DocumentState *doc, uint32_t idx) noexcept
-        : doc_(doc), arr_idx_(idx) {}
-    ArrayIterator begin() const noexcept { return {doc_, arr_idx_ + 1}; }
+    ArrayRange(DocumentState *doc, uint32_t idx, bool borrow = false) noexcept
+        : doc_(doc), arr_idx_(idx), borrow_(borrow) {}
+    ArrayIterator begin() const noexcept { return {doc_, arr_idx_ + 1, borrow_}; }
     ArrayIterator end() const noexcept { return {}; }
   };
 
@@ -4438,6 +4451,19 @@ public:
     return {doc_, idx_};
   }
 
+  // Same iteration without a reference count per step, for hot read-only loops.
+  // The yielded Value itself must not outlive the document; a copy of it may.
+  ObjectRange borrowed_items() const noexcept {
+    if (!doc_ || !is_object())
+      return {nullptr, 0};
+    return {doc_, idx_, true};
+  }
+  ArrayRange borrowed_elements() const noexcept {
+    if (!doc_ || !is_array())
+      return {nullptr, 0};
+    return {doc_, idx_, true};
+  }
+
   // ── contains(key) ─────────────────────────────────────────────────────────
   //
   // Returns true iff the object has the given key (not deleted).
@@ -4563,8 +4589,8 @@ public:
   //   for (qbuem::Value     v : root.values()) { ... }
   //   auto first_key = *root.keys().begin();
 
-  KeysRange keys() const noexcept { return KeysRange{items()}; }
-  ValuesRange values() const noexcept { return ValuesRange{items()}; }
+  KeysRange keys() const noexcept { return KeysRange{borrowed_items()}; }
+  ValuesRange values() const noexcept { return ValuesRange{borrowed_items()}; }
 
   // ── as_array<T>() / try_as_array<T>() — typed element views ──────────────
   //
@@ -4581,11 +4607,11 @@ public:
   //       if (maybe) total += *maybe;
 
   template <JsonReadable T> TypedArrayRange<T> as_array() const {
-    return TypedArrayRange<T>{elements()};
+    return TypedArrayRange<T>{borrowed_elements()};
   }
   template <JsonReadable T>
   OptionalArrayRange<T> try_as_array() const noexcept {
-    return OptionalArrayRange<T>{elements()};
+    return OptionalArrayRange<T>{borrowed_elements()};
   }
 
   // ── at(path) — Runtime JSON Pointer (RFC 6901) ────────────────────────────
@@ -4683,7 +4709,7 @@ public:
   void merge(const Value &other) {
     if (!is_object() || !other.is_object())
       return;
-    for (auto [k, v] : other.items()) {
+    for (auto [k, v] : other.borrowed_items()) {
       erase(k);                 // mark existing tape key as deleted
       erase_from_additions_(k); // remove any previously inserted duplicate
       insert(k, v);             // append new key-value
@@ -4759,7 +4785,7 @@ private:
   void merge_patch_impl_(const Value &patch) {
     if (!is_object() || !patch.is_object())
       return;
-    for (auto [k, v] : patch.items()) {
+    for (auto [k, v] : patch.borrowed_items()) {
       if (v.is_null()) {
         erase(k);
         erase_from_additions_(k);
@@ -8204,7 +8230,7 @@ inline bool Value::patch(const Value &patch_array) {
     return false;
   };
 
-  for (Value op_obj : patch_array.elements()) {
+  for (Value op_obj : patch_array.borrowed_elements()) {
     if (!op_obj.is_object())
       return rollback();
     std::string op = op_obj["op"] | "";
@@ -9335,7 +9361,7 @@ QBUEM_INLINE void json_write(FastWriter &w, const char *p, size_t n) noexcept;
 
 template <typename Tup> void from_json_tuple_(const Value &v, Tup &out) {
   std::vector<Value> elems;
-  for (const auto &e : v.elements())
+  for (const auto &e : v.borrowed_elements())
     elems.push_back(e);
   std::apply(
       [&](auto &...args) {
@@ -9410,7 +9436,7 @@ template <typename T> void from_json(const Value &v, T &out) {
   } else if constexpr (JsonDetailSeq<T>) {
     out.clear();
     if constexpr (requires { out.reserve(size_t{1}); }) out.reserve(v.size());
-    for (const auto &elem : v.elements()) {
+    for (const auto &elem : v.borrowed_elements()) {
       if constexpr (requires { requires std::is_same_v<decltype(out.emplace_back()),
                                                        typename T::value_type &>; }) {
         from_json(elem, out.emplace_back());
@@ -9422,14 +9448,14 @@ template <typename T> void from_json(const Value &v, T &out) {
     }
   } else if constexpr (JsonDetailSet<T>) {
     out.clear();
-    for (const auto &elem : v.elements()) {
+    for (const auto &elem : v.borrowed_elements()) {
       typename T::value_type item{};
       from_json(elem, item);
       out.insert(std::move(item));
     }
   } else if constexpr (JsonDetailMap<T>) {
     out.clear();
-    for (const auto &[k, val] : v.items()) {
+    for (const auto &[k, val] : v.borrowed_items()) {
       typename T::mapped_type item{};
       from_json(val, item);
       std::string key;
@@ -9439,7 +9465,7 @@ template <typename T> void from_json(const Value &v, T &out) {
   } else if constexpr (JsonDetailFixedArr<T>) {
     constexpr size_t N = std::tuple_size_v<T>;
     size_t i = 0;
-    for (const auto &elem : v.elements()) {
+    for (const auto &elem : v.borrowed_elements()) {
       if (i >= N)
         break;
       from_json(elem, out[i++]);
@@ -12557,7 +12583,7 @@ inline ::std::string canon_number_(double d) {
 inline void canon_emit_(const json::Value &v, ::std::string &out) {
   if (v.is_object()) {
     ::std::vector<::std::pair<::std::u16string, ::std::pair<::std::string, json::Value>>> items;
-    for (const auto &[k, val] : v.items()) {
+    for (const auto &[k, val] : v.borrowed_items()) {
       ::std::string dk = ::qbuem::json::detail::json_unescape(k);
       // Transcode BEFORE moving dk — argument evaluation order is unspecified, so
       // computing the UTF-16 sort key and std::move(dk) in one call would risk
@@ -12578,7 +12604,7 @@ inline void canon_emit_(const json::Value &v, ::std::string &out) {
   } else if (v.is_array()) {
     out += '[';
     bool first = true;
-    for (const auto &e : v.elements()) {
+    for (const auto &e : v.borrowed_elements()) {
       if (!first) out += ',';
       first = false;
       canon_emit_(e, out);
@@ -12652,7 +12678,7 @@ bool visit(const Value &v, H &h) {
   if (v.is_object()) {
     if (!h.start_object()) return false;
     ::std::size_t n = 0;
-    for (const auto &[k, val] : v.items()) {
+    for (const auto &[k, val] : v.borrowed_items()) {
       if (!h.key(k)) return false;
       if (!visit(val, h)) return false;
       ++n;
@@ -12661,7 +12687,7 @@ bool visit(const Value &v, H &h) {
   } else if (v.is_array()) {
     if (!h.start_array()) return false;
     ::std::size_t n = 0;
-    for (const auto &e : v.elements()) {
+    for (const auto &e : v.borrowed_elements()) {
       if (!visit(e, h)) return false;
       ++n;
     }
@@ -12741,7 +12767,7 @@ p6902_edit_(const Value &v, const ::std::vector<::std::string> &toks,
   if (v.is_object()) {
     ::std::string out = "{";
     bool first = true, found = false;
-    for (const auto &[rawk, child] : v.items()) {
+    for (const auto &[rawk, child] : v.borrowed_items()) {
       if (::qbuem::json::detail::json_unescape(rawk) == tok) {
         found = true;
         if (last && op == 1) continue; // remove: drop this member
@@ -12839,7 +12865,7 @@ p6902_value_at_(const Value &root, ::std::string_view path) {
       if (!m) {
         // fall back to a decoded-key scan for escaped keys
         bool hit = false;
-        for (const auto &[rk, cv] : v.items())
+        for (const auto &[rk, cv] : v.borrowed_items())
           if (::qbuem::json::detail::json_unescape(rk) == tok) { v = cv; hit = true; break; }
         if (!hit) return ::std::nullopt;
       } else {
@@ -12923,7 +12949,7 @@ inline void apply_patch_to(::std::string &buf, ::std::string_view doc_json,
   if (!patch.is_array())
     throw ::std::runtime_error("apply_patch: patch must be a JSON array");
   ::std::string cur(doc_json);
-  for (const Value &op : patch.elements()) {
+  for (const Value &op : patch.borrowed_elements()) {
     auto next = json::detail::p6902_apply_one_(cur, op);
     if (!next)
       throw ::std::runtime_error("apply_patch: operation failed (bad path or op)");
@@ -12954,7 +12980,7 @@ inline ::std::optional<Value> find_by_decoded_key_(const Value &obj,
                                                    ::std::string_view raw_key) {
   if (auto m = obj.find(raw_key)) return m;
   const ::std::string want = ::qbuem::json::detail::json_unescape(raw_key);
-  for (const auto &[rk, v] : obj.items())
+  for (const auto &[rk, v] : obj.borrowed_items())
     if (::qbuem::json::detail::json_unescape(rk) == want) return v;
   return ::std::nullopt;
 }
@@ -12962,12 +12988,12 @@ inline ::std::optional<Value> find_by_decoded_key_(const Value &obj,
 inline bool value_equal(const Value &a, const Value &b) {
   if (a.is_object() && b.is_object()) {
     ::std::size_t na = 0, nb = 0;
-    for (const auto &[k, va] : a.items()) {
+    for (const auto &[k, va] : a.borrowed_items()) {
       ++na;
       auto ob = find_by_decoded_key_(b, k);
       if (!ob || !value_equal(va, *ob)) return false;
     }
-    for (const auto &kv : b.items()) { (void)kv; ++nb; }
+    for (const auto &kv : b.borrowed_items()) { (void)kv; ++nb; }
     return na == nb;
   }
   if (a.is_array() && b.is_array()) {
@@ -13026,14 +13052,14 @@ inline void diff_emit_(const Value &from, const Value &to,
                        bool &first) {
   if (value_equal(from, to)) return;
   if (from.is_object() && to.is_object()) {
-    for (const auto &[k, fv] : from.items()) {
+    for (const auto &[k, fv] : from.borrowed_items()) {
       (void)fv;
       if (!find_by_decoded_key_(to, k)) // key removed (match by decoded name)
         diff_op_(out, first, "remove",
                  path + "/" +
                      diff_jptr_escape_(::qbuem::json::detail::json_unescape(k)));
     }
-    for (const auto &[k, tv] : to.items()) {
+    for (const auto &[k, tv] : to.borrowed_items()) {
       const ::std::string p =
           path + "/" + diff_jptr_escape_(::qbuem::json::detail::json_unescape(k));
       auto fv = find_by_decoded_key_(from, k);
@@ -13723,9 +13749,9 @@ inline bool filter_eval(const FilterExpr &e, const Value &cur, const Value &root
 inline void jp_collect_descendants(const Value &v, ::std::vector<Value> &out) {
   out.push_back(v);
   if (v.is_object()) {
-    for (const auto &[k, val] : v.items()) { (void)k; jp_collect_descendants(val, out); }
+    for (const auto &[k, val] : v.borrowed_items()) { (void)k; jp_collect_descendants(val, out); }
   } else if (v.is_array()) {
-    for (const auto &e : v.elements()) jp_collect_descendants(e, out);
+    for (const auto &e : v.borrowed_elements()) jp_collect_descendants(e, out);
   }
 }
 
@@ -13736,10 +13762,10 @@ inline void jp_apply_selector(const Value &v, const JpSelector &s,
     // RFC 9535: a filter selector selects array elements and object member values
     // for which the expression tests true (current node `@` = each child).
     if (v.is_array()) {
-      for (const auto &e : v.elements())
+      for (const auto &e : v.borrowed_elements())
         if (filter_eval(*s.filter, e, root)) out.push_back(e);
     } else if (v.is_object()) {
-      for (const auto &[k, val] : v.items()) { (void)k; if (filter_eval(*s.filter, val, root)) out.push_back(val); }
+      for (const auto &[k, val] : v.borrowed_items()) { (void)k; if (filter_eval(*s.filter, val, root)) out.push_back(val); }
     }
     return;
   }
@@ -13751,12 +13777,12 @@ inline void jp_apply_selector(const Value &v, const JpSelector &s,
       // Slow path: the member's key may be escaped on the wire (control chars,
       // \uXXXX, surrogate pairs), so its raw bytes differ from the decoded
       // selector name. Compare decoded keys.
-      for (const auto &[rk, val] : v.items())
+      for (const auto &[rk, val] : v.borrowed_items())
         if (::qbuem::json::detail::json_unescape(rk) == s.name) { out.push_back(val); return; }
     }
   } else if (s.kind == K::Wildcard) {
-    if (v.is_object()) { for (const auto &[k, val] : v.items()) { (void)k; out.push_back(val); } }
-    else if (v.is_array()) { for (const auto &e : v.elements()) out.push_back(e); }
+    if (v.is_object()) { for (const auto &[k, val] : v.borrowed_items()) { (void)k; out.push_back(val); } }
+    else if (v.is_array()) { for (const auto &e : v.borrowed_elements()) out.push_back(e); }
   } else if (s.kind == K::Index) {
     if (v.is_array()) {
       const int64_t n = static_cast<int64_t>(v.size());
@@ -13859,7 +13885,7 @@ inline Value resolve_singular(const SingularQuery &q, const Value &cur,
 // scalar values; -1 (→ Nothing) for anything else.
 inline int64_t jp_node_length(const Value &n) {
   if (n.is_array()) return static_cast<int64_t>(n.size());
-  if (n.is_object()) { int64_t c = 0; for (const auto &kv : n.items()) { (void)kv; ++c; } return c; }
+  if (n.is_object()) { int64_t c = 0; for (const auto &kv : n.borrowed_items()) { (void)kv; ++c; } return c; }
   return -1;
 }
 inline int64_t utf8_scalar_count(::std::string_view s) {

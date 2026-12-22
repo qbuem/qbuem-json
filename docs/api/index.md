@@ -420,6 +420,17 @@ for (auto elem : root["scores"].elements()) {
 }
 ```
 
+### `.borrowed_items()` / `.borrowed_elements()` — Hot Read-Only Loops
+
+Same iteration without a reference count per step. The yielded `Value` itself must not
+outlive the document; copying it (for example into a `std::vector`) is safe. Use
+`items()` / `elements()` when a loop returns its element.
+
+```cpp
+for (const auto &elem : root["scores"].borrowed_elements())
+    sum += elem.as<int>();
+```
+
 ### `.as_array<T>()` — Typed Array View (Zero Allocation)
 
 Iterates the array, casting each element to `T`. **Throws `std::runtime_error`** if an element cannot be cast to `T`. Use when you know all elements have a uniform type.

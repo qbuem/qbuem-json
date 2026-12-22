@@ -2200,3 +2200,71 @@ TEST(MacroFields, MapOfStructs) {
   auto r = qbuem::read<std::map<std::string, MacroPoint>>(json);
   EXPECT_EQ(r.at("end").x, 10);
 }
+
+// ── A Value taken from an iterator keeps the document alive ───────────────────
+//
+// Copy elision hands `*it` / the loop variable itself to the caller, so these must
+// own a reference: the Document is gone when the caller reads the result.
+
+namespace {
+const char *const kLifetimeJson =
+    R"({"a":["a string long enough to live on the heap",2]})";
+constexpr std::string_view kLifetimeText = "a string long enough to live on the heap";
+
+qbuem::Value element_by_return() {
+  qbuem::Document doc;
+  auto range = qbuem::parse(doc, kLifetimeJson)["a"].elements();
+  return *range.begin();
+}
+qbuem::Value element_by_local() {
+  qbuem::Document doc;
+  auto range = qbuem::parse(doc, kLifetimeJson)["a"].elements();
+  qbuem::Value v = *range.begin();
+  return v;
+}
+qbuem::Value element_by_loop() {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, kLifetimeJson);
+  for (auto v : root["a"].elements()) return v;
+  return {};
+}
+std::pair<std::string_view, qbuem::Value> item_by_loop() {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, kLifetimeJson);
+  for (auto kv : root.items()) return kv;
+  return {};
+}
+qbuem::Value member_by_values() {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, kLifetimeJson);
+  for (auto v : root.values()) return v;
+  return {};
+}
+std::vector<qbuem::Value> copies_of_borrowed() {
+  std::vector<qbuem::Value> out;
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, kLifetimeJson);
+  for (const auto &[k, v] : root.borrowed_items()) out.push_back(v);
+  for (const auto &v : root["a"].borrowed_elements()) out.push_back(v);
+  return out;
+}
+} // namespace
+
+TEST(IterationLifetime, ReturnedElementOutlivesDocument) {
+  EXPECT_EQ(element_by_return().as<std::string>(), kLifetimeText);
+  EXPECT_EQ(element_by_local().as<std::string>(), kLifetimeText);
+  EXPECT_EQ(element_by_loop().as<std::string>(), kLifetimeText);
+}
+
+TEST(IterationLifetime, ReturnedMemberOutlivesDocument) {
+  EXPECT_EQ(item_by_loop().second.size(), 2u);
+  EXPECT_EQ(member_by_values().size(), 2u);
+}
+
+TEST(IterationLifetime, CopyOfBorrowedElementOutlivesDocument) {
+  auto kept = copies_of_borrowed();
+  ASSERT_EQ(kept.size(), 3u);
+  EXPECT_EQ(kept[0].size(), 2u);
+  EXPECT_EQ(kept[1].as<std::string>(), kLifetimeText);
+  EXPECT_EQ(kept[2].as<int>(), 2);
+}

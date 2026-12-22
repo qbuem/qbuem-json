@@ -26,7 +26,7 @@ Windows/MSVC is intentionally unsupported by design.
   M1 Pro: twitter 0.88 → 3.3 GB/s, citm_catalog 1.1 → 4.5, canada 0.67 → 2.1. On
   AArch64 the relaxed `parse` tries it first, so valid input gets the same speed.
 - Skipping a container is O(1): its start node stores the span. Iteration no longer
-  creates a ref-counted temporary per step.
+  creates extra ref-counted temporaries per step.
 - **`read<T>`, `fuse<T>` and `fuse_strict<T>` share a new tape-free engine**
   (`DirectReader`) that checks RFC 8259 while it fills the struct. Input it rejects
   goes to the previous relaxed paths, so lenient results are unchanged. A 1.7 KB order
@@ -34,10 +34,10 @@ Windows/MSVC is intentionally unsupported by design.
   `from_qbuem_json` / `nexus_pulse` hook keep the previous paths.
 - `write<T>` formats numbers and short strings straight into its buffer, with one
   capacity check per member: 1.37 -> 0.77 us for the same order.
-- DOM traversal is up to 3x faster. **Note:** the loop variable of `items()` /
-  `elements()` no longer holds a reference to the document. Copying, moving or
-  assigning it does, so stored elements are safe as before; only a value bound directly
-  to `*it` must not outlive the document.
+- DOM traversal with `items()` / `elements()` is about 3x faster; the values they yield
+  still keep the document alive. New `borrowed_items()` / `borrowed_elements()` also
+  skip the reference count per step (up to 30 % faster again) for read-only loops: the
+  yielded value itself must not outlive the document, a copy of it may.
 
 ### Fixed
 - `fuse_strict<T>` accepted truncated or otherwise malformed JSON and fractions in
