@@ -212,3 +212,30 @@ TEST(DoubleWriter, ShortestTextThatReadsBack) {
     if (HasFatalFailure()) return;
   }
 }
+
+// ── The writer switches from its stack buffer to the string itself ────────────
+
+TEST(StringWriter, GrowsAtEveryBoundary) {
+  const std::string unit = "\xED\x95\x9C" "a\xF0\x9F\x98\x80";
+  std::string text;
+  while (text.size() < 9000) text += unit;
+  for (size_t n : {size_t{0}, size_t{1}, size_t{900}, size_t{1000}, size_t{1005}, size_t{1006},
+                   size_t{1007}, size_t{1020}, size_t{1022}, size_t{1023}, size_t{1024},
+                   size_t{1025}, size_t{2048}, size_t{4096}, size_t{8192}})
+    for (size_t extra = 0; extra < 24; ++extra) {
+      const std::string a(n + extra, 'x');
+      const std::string b = text.substr(0, (n + extra) / unit.size() * unit.size());
+      const std::vector<std::string> v = {a, b, "end", b, a};
+      const std::string want = "[\"" + a + "\",\"" + b + "\",\"end\",\"" + b + "\",\"" + a + "\"]";
+      ASSERT_EQ(qbuem::write(v), want) << n + extra;
+      std::string reused = "kept:"; // write_to appends
+      for (int i = 0; i < 3; ++i) {
+        qbuem::write_to(reused, v);
+        ASSERT_EQ(reused, (i ? "" : "kept:") + want) << n + extra;
+        reused.clear();
+      }
+      ASSERT_EQ(qbuem::read<std::vector<std::string>>(want), v) << n + extra;
+      const std::vector<int> ints((n + extra) / 4 + 1, 12345);
+      ASSERT_EQ(qbuem::read<std::vector<int>>(qbuem::write(ints)), ints);
+    }
+}

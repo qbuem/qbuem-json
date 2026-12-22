@@ -53,7 +53,11 @@ Windows/MSVC is intentionally unsupported by design.
   four decimals skip the shortest-digits search, and that search needs one 128-bit
   product instead of three.
 - Integers from eight digits on and reals with a short fraction are read faster, and
-  non-ASCII strings are validated 16 bytes at a time (AArch64): 7x for long Korean text.
+  strings of any script are read, validated and copied 16 bytes at a time (AArch64):
+  8x for long Korean text.
+- Output longer than 1 KB is written straight into the result string instead of through
+  a stack buffer, and strings are checked and copied in one pass: short Korean strings
+  take less than half the time, long ASCII ones about half (AArch64).
 - DOM traversal with `items()` / `elements()` is about 3x faster; the values they yield
   still keep the document alive. New `borrowed_items()` / `borrowed_elements()` also
   skip the reference count per step (up to 30 % faster again) for read-only loops: the

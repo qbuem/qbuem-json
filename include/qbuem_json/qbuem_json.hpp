@@ -2866,6 +2866,11 @@ inline size_t utf8_len(const char *p, const char *e) noexcept {
 struct Utf8Blocks {
   uint8x16_t prev = vdupq_n_u8(0), error = vdupq_n_u8(0);
   QBUEM_INLINE void add(uint8x16_t in) noexcept {
+    add(in, vextq_u8(prev, in, 15), vextq_u8(prev, in, 14), vextq_u8(prev, in, 13));
+  }
+  // |p1|..|p3|: the bytes one to three places before those of |in|.
+  QBUEM_INLINE void add(uint8x16_t in, uint8x16_t p1, uint8x16_t p2,
+                        uint8x16_t p3) noexcept {
     enum : uint8_t {
       kShort = 1, kLong = 2, kOver3 = 4, kLarge = 8, kSurrogate = 16, kOver2 = 32,
       kLarge1000 = 64, kOver4 = 64, kTwoConts = 128, kCarry = kShort | kLong | kTwoConts
@@ -2889,41 +2894,136 @@ struct Utf8Blocks {
         kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
         kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
         kShort, kShort, kShort, kShort};
-    const uint8x16_t p1 = vextq_u8(prev, in, 15);
     const uint8x16_t special = vandq_u8(
         vandq_u8(vqtbl1q_u8(vld1q_u8(kLead), vshrq_n_u8(p1, 4)),
                  vqtbl1q_u8(vld1q_u8(kLeadLow), vandq_u8(p1, vdupq_n_u8(0x0F)))),
         vqtbl1q_u8(vld1q_u8(kNext), vshrq_n_u8(in, 4)));
     // The third and fourth byte of a sequence must be continuations as well.
-    const uint8x16_t third = vqsubq_u8(vextq_u8(prev, in, 14), vdupq_n_u8(0xE0 - 0x80));
-    const uint8x16_t fourth = vqsubq_u8(vextq_u8(prev, in, 13), vdupq_n_u8(0xF0 - 0x80));
+    const uint8x16_t third = vqsubq_u8(p2, vdupq_n_u8(0xE0 - 0x80));
+    const uint8x16_t fourth = vqsubq_u8(p3, vdupq_n_u8(0xF0 - 0x80));
     const uint8x16_t must = vandq_u8(vorrq_u8(third, fourth), vdupq_n_u8(0x80));
     error = vorrq_u8(error, veorq_u8(must, special));
     prev = in;
   }
   QBUEM_INLINE bool ok() const noexcept { return vmaxvq_u8(error) == 0; }
 };
+
+QBUEM_INLINE uint8x16_t load16(const char *p) noexcept {
+  return vld1q_u8(reinterpret_cast<const uint8_t *>(p));
+}
+// 0xFF for every byte that has to be escaped.
+QBUEM_INLINE uint8x16_t to_escape(uint8x16_t v) noexcept {
+  return vorrq_u8(vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
+                  vcltq_u8(v, vdupq_n_u8(0x20)));
+}
+// The |n| < 16 bytes at p, then spaces. Overlapping loads: no loop, no call.
+QBUEM_INLINE uint8x16_t load_short(const char *p, size_t n) noexcept {
+  constexpr uint64_t kSpaces = 0x2020202020202020ULL;
+  uint64_t lo, hi = kSpaces;
+  if (n >= 8) {
+    std::memcpy(&lo, p, 8);
+    std::memcpy(&hi, p + n - 8, 8);
+    const unsigned drop = static_cast<unsigned>(4 * (16 - n)); // twice: may be 64 in all
+    hi = (hi >> drop >> drop) | (kSpaces << (8 * (n - 8)));
+  } else if (n >= 4) {
+    uint32_t a, b;
+    std::memcpy(&a, p, 4);
+    std::memcpy(&b, p + n - 4, 4);
+    lo = a | static_cast<uint64_t>(b) << (8 * (n - 4)) | kSpaces << (8 * n);
+  } else {
+    lo = kSpaces << (8 * n);
+    for (size_t i = 0; i < n; ++i)
+      lo |= static_cast<uint64_t>(static_cast<unsigned char>(p[i])) << (8 * i);
+  }
+  return vcombine_u8(vcreate_u8(lo), vcreate_u8(hi));
+}
+QBUEM_NOINLINE inline bool utf8_blocks_ok(const char *p, size_t n) noexcept { // n >= 16
+  static constexpr uint8_t kFrom[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10,
+                                        11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                                        22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
+  Utf8Blocks b;
+  size_t i = 0;
+  b.add(load16(p));
+  for (i = 16; i + 16 <= n; i += 16) {
+    const char *q = p + i;
+    b.add(load16(q), load16(q - 1), load16(q - 2), load16(q - 3));
+  }
+  // The rest, moved to the front; zeros follow.
+  b.add(vqtbl1q_u8(load16(p + n - 16), vld1q_u8(kFrom + (16 - (n - i)))));
+  return b.ok();
+}
+enum class Plain : uint8_t { Ok, Escape, BadUtf8 };
+// Copies text to d, 16 bytes at least, and tells whether it can stand there as it is.
+template <bool kLong>
+QBUEM_INLINE Plain plain_text_(char *d, const char *p, size_t n) noexcept {
+  uint8x16_t v, esc, all;
+  auto store = [](char *q, uint8x16_t x) { vst1q_u8(reinterpret_cast<uint8_t *>(q), x); };
+  if (n < 16) {
+    v = all = load_short(p, n);
+    store(d, v);
+    esc = to_escape(v);
+  } else {
+    all = esc = vdupq_n_u8(0);
+    size_t i = 0;
+    for (; kLong && i + 64 < n; i += 64) {
+      const uint8x16_t a = load16(p + i), b = load16(p + i + 16);
+      const uint8x16_t c = load16(p + i + 32), e = load16(p + i + 48);
+      store(d + i, a);
+      store(d + i + 16, b);
+      store(d + i + 32, c);
+      store(d + i + 48, e);
+      // The smallest byte finds control characters for all four at once.
+      const uint8x16_t low = vminq_u8(vminq_u8(a, b), vminq_u8(c, e));
+      auto quote = [](uint8x16_t x) {
+        return vorrq_u8(vceqq_u8(x, vdupq_n_u8('"')), vceqq_u8(x, vdupq_n_u8('\\')));
+      };
+      esc = vorrq_u8(esc, vorrq_u8(vcltq_u8(low, vdupq_n_u8(0x20)),
+                                   vorrq_u8(vorrq_u8(quote(a), quote(b)),
+                                            vorrq_u8(quote(c), quote(e)))));
+      all = vorrq_u8(all, vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, e)));
+    }
+    for (; i + 16 < n; i += 16) {
+      v = load16(p + i);
+      store(d + i, v);
+      esc = vorrq_u8(esc, to_escape(v));
+      all = vorrq_u8(all, v);
+    }
+    v = load16(p + n - 16);
+    store(d + n - 16, v);
+    esc = vorrq_u8(esc, to_escape(v));
+    all = vorrq_u8(all, v);
+  }
+  if (QBUEM_LIKELY(vmaxvq_u8(vorrq_u8(esc, all)) < 0x80)) return Plain::Ok;
+  if (vmaxvq_u8(esc) != 0) return Plain::Escape;
+  if (kRelaxed) return Plain::Ok;
+  if (n >= 16) return utf8_blocks_ok(p, n) ? Plain::Ok : Plain::BadUtf8;
+  Utf8Blocks b;
+  b.add(v);
+  return b.ok() ? Plain::Ok : Plain::BadUtf8;
+}
+QBUEM_NOINLINE inline Plain plain_text_long(char *d, const char *p, size_t n) noexcept {
+  return plain_text_<true>(d, p, n);
+}
+QBUEM_INLINE Plain plain_text(char *d, const char *p, size_t n) noexcept {
+  return n <= 64 ? plain_text_<false>(d, p, n) : plain_text_long(d, p, n);
+}
 #endif
 
 QBUEM_NOINLINE inline bool utf8_ok(std::string_view s) noexcept {
   const char *p = s.data(), *e = p + s.size();
 #if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
   if (e - p >= 16) {
-    auto load = [](const char *q) { return vld1q_u8(reinterpret_cast<const uint8_t *>(q)); };
-    // ASCII prefix, 64 bytes at a time.
-    while (e - p >= 64) {
-      const uint8x16_t any = vorrq_u8(vorrq_u8(load(p), load(p + 16)),
-                                      vorrq_u8(load(p + 32), load(p + 48)));
+    while (e - p > 64) { // ASCII prefix, 64 bytes at a time
+      const uint8x16_t any = vorrq_u8(vorrq_u8(load16(p), load16(p + 16)),
+                                      vorrq_u8(load16(p + 32), load16(p + 48)));
       if (vmaxvq_u8(any) >= 0x80) break;
       p += 64;
     }
-    Utf8Blocks b;
-    for (; e - p >= 16; p += 16) b.add(load(p));
-    uint8_t tail[16] = {};
-    std::memcpy(tail, p, static_cast<size_t>(e - p));
-    b.add(vld1q_u8(tail));
-    return b.ok();
+    if (e - p >= 16) return utf8_blocks_ok(p, static_cast<size_t>(e - p));
   }
+  Utf8Blocks b;
+  b.add(load_short(p, static_cast<size_t>(e - p)));
+  return b.ok();
 #endif
   for (;;) {
     for (uint64_t w; e - p >= 8; p += 8) {
@@ -10127,46 +10227,78 @@ template <typename T> std::string to_json_str(const T &in) {
 // Accumulates output in a 1 KB on-stack buffer; flushes to std::string
 // only on overflow or destruction.  For typical structs (< 1 KB JSON),
 // the destructor flush is the ONLY std::string call.
+// s.resize(n) without clearing the new bytes where the library allows that.
+template <typename Str> void resize_for_write_(Str &s, size_t n) {
+  if constexpr (requires { s.resize_and_overwrite(n, [](char *, size_t m) { return m; }); })
+    s.resize_and_overwrite(n, [](char *, size_t m) { return m; });
+  else if constexpr (requires { s.__resize_default_init(n); }) // libc++
+    s.__resize_default_init(n);
+  else
+    s.resize(n);
+}
+
+// Appends to a std::string: short output goes through a buffer on the stack, longer
+// output straight into the string, which is oversized until the writer is destroyed.
 struct FastWriter {
   static constexpr size_t kBuf = 1024;
-  char        stack_[kBuf];
-  size_t      pos_;
+  static constexpr size_t kPlain = 64; // longest string for the portable copy_plain
+  char        *cur_ = stack_, *end_ = stack_ + kBuf;
+  char        *begin_ = stack_; // stack_, or the string's own bytes
   std::string &s;
+  char        stack_[kBuf];
 
-  explicit FastWriter(std::string &s) noexcept : pos_(0), s(s) {}
-
-  // Flush stack to string on destruction (single s.append call).
-  ~FastWriter() noexcept { if (pos_) s.append(stack_, pos_); }
+  explicit FastWriter(std::string &s) noexcept : s(s) {}
+  FastWriter(const FastWriter &) = delete;
+  FastWriter &operator=(const FastWriter &) = delete;
+  ~FastWriter() noexcept {
+    const size_t n = static_cast<size_t>(cur_ - begin_);
+    if (begin_ == stack_) s.append(stack_, n);
+    else s.resize(n);
+  }
 
   QBUEM_INLINE void put(char c) noexcept {
-    if (__builtin_expect(pos_ < kBuf, 1)) { stack_[pos_++] = c; return; }
-    flush_then_put(c);
+    if (QBUEM_UNLIKELY(cur_ == end_)) grow(1);
+    char *const d = cur_;
+    cur_ = d + 1;
+    *d = c;
   }
   QBUEM_INLINE void write(const char *src, size_t n) noexcept {
-    if (__builtin_expect(pos_ + n <= kBuf, 1)) {
-      std::memcpy(stack_ + pos_, src, n); pos_ += n; return;
-    }
-    flush_then_write(src, n);
+    char *const d = room(n);
+    cur_ = d + n;
+    std::memcpy(d, src, n);
   }
   // Overwrite the last written byte (replaces trailing comma with '}'/'}'.
   QBUEM_INLINE void set_last(char c) noexcept {
-    if (__builtin_expect(pos_ > 0, 1)) { stack_[pos_ - 1] = c; return; }
-    if (!s.empty()) s.back() = c;   // after flush, last byte is in s
+    if (QBUEM_LIKELY(cur_ != begin_)) { cur_[-1] = c; return; }
+    if (!s.empty()) s.back() = c;
   }
 
-  // Room for n (<= kBuf) more bytes; pass the new end to commit().
+  // Room for n more bytes; pass the new end to commit().
   QBUEM_INLINE char *room(size_t n) noexcept {
-    if (__builtin_expect(pos_ + n > kBuf, 0)) flush();
-    return stack_ + pos_;
+    if (QBUEM_UNLIKELY(static_cast<size_t>(end_ - cur_) < n)) grow(n);
+    return cur_;
   }
-  QBUEM_INLINE void commit(const char *new_end) noexcept {
-    pos_ = static_cast<size_t>(new_end - stack_);
+  QBUEM_INLINE void commit(char *new_end) noexcept { cur_ = new_end; }
+  QBUEM_NOINLINE void grow(size_t n) noexcept {
+    const bool first = begin_ == stack_;
+    const size_t used = static_cast<size_t>(cur_ - begin_);
+    const size_t before = first ? s.size() : 0; // text that was there already
+    const size_t need = before + used + n;
+    size_t size = need + need + kBuf;
+    if (size < s.capacity()) size = s.capacity();
+    resize_for_write_(s, size);
+    begin_ = s.data();
+    if (first) std::memcpy(begin_ + before, stack_, used);
+    cur_ = begin_ + before + used;
+    end_ = begin_ + size;
   }
   // Writes "in" with its quotes if it is short and needs no escaping. The bytes
   // are copied and checked together, in overlapping blocks (no per-byte loop).
   QBUEM_INLINE bool plain_string(const char *in, size_t n) noexcept {
-    if (n > 64) return false;
-    char *e = copy_plain(room(n + 2), in, n);
+#if !(defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON)
+    if (n > kPlain) return false;
+#endif
+    char *e = copy_plain(room(n + 18), in, n);
     if (e) commit(e);
     return e != nullptr;
   }
@@ -10294,8 +10426,14 @@ struct FastWriter {
   }
 
   // Writes the quoted string at d and returns its end, or nullptr if it needs
-  // escaping or is not UTF-8. n <= 64.
+  // escaping or is not UTF-8. Writes up to n + 18 bytes. Without NEON, n <= kPlain.
   static QBUEM_INLINE char *copy_plain(char *d, const char *in, size_t n) noexcept {
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+    if (plain_text(d + 1, in, n) != Plain::Ok) return nullptr;
+    d[0] = '"';
+    d[n + 1] = '"';
+    return d + n + 2;
+#else
     auto bad = [](uint64_t w) {
       return swar_has_less(w, 0x20) | swar_has_byte(w, '"') | swar_has_byte(w, '\\');
     };
@@ -10334,17 +10472,7 @@ struct FastWriter {
     d[0] = '"';
     o[n] = '"';
     return o + n + 1;
-  }
-
-  void flush() noexcept { s.append(stack_, pos_); pos_ = 0; }
-  void flush_then_put(char c) noexcept { flush(); stack_[pos_++] = c; }
-  void flush_then_write(const char *src, size_t n) noexcept {
-    flush();
-    if (__builtin_expect(n <= kBuf, 1)) {
-      std::memcpy(stack_, src, n); pos_ = n;
-    } else {
-      s.append(src, n);  // oversized single write: bypass stack
-    }
+#endif
   }
 };
 
@@ -10398,8 +10526,8 @@ QBUEM_INLINE void append_field_(FastWriter &w, const char (&key)[N], const T &in
     return;
   } else if constexpr (len <= 256 && (std::is_same_v<T, std::string> ||
                                       std::is_same_v<T, std::string_view>)) {
-    if (in.size() <= 64) {
-      char *d = w.room(len + 67);
+    if (in.size() <= FastWriter::kPlain) {
+      char *d = w.room(len + in.size() + 19);
       std::memcpy(d, key, len);
       if (char *e = FastWriter::copy_plain(d + len, in.data(), in.size())) {
         *e++ = ',';
@@ -12560,7 +12688,70 @@ private:
 
   // p is just past the opening quote; returns the byte after the closing one.
   QBUEM_NOINLINE const char *string(const char *p, std::string &out) {
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+    if (QBUEM_LIKELY(lim_ - p >= 16)) { // up to 15 bytes in one step, any script
+      const uint8x16_t v = load16(p);
+      const uint64_t hit = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
+                               vreinterpretq_u16_u8(to_escape(v)), 4)), 0);
+      const int n = static_cast<int>(QBUEM_CTZ(hit) >> 2); // 16: none
+      if (n < 16 && p[n] == '"') {
+        const uint8x16_t t = first_bytes(v, n);
+        if (vmaxvq_u8(t) >= 0x80) {
+          Utf8Blocks b;
+          b.add(t);
+          if (QBUEM_UNLIKELY(!b.ok())) return nullptr;
+        }
+        out.assign(p, static_cast<size_t>(n));
+        return p + n + 1;
+      }
+    }
+#endif
+    return long_string(p, out);
+  }
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+  static QBUEM_INLINE uint8x16_t first_bytes(uint8x16_t v, int n) noexcept { // then zeros
+    static constexpr uint8_t kLane[16] = {0, 1, 2,  3,  4,  5,  6,  7,
+                                          8, 9, 10, 11, 12, 13, 14, 15};
+    return vandq_u8(v, vcltq_u8(vld1q_u8(kLane), vdupq_n_u8(static_cast<uint8_t>(n))));
+  }
+#endif
+  QBUEM_NOINLINE const char *long_string(const char *p, std::string &out) {
     const char *s = p;
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+    // Find the end in 16-byte steps, any script; then check the UTF-8 if there is any.
+    uint8x16_t all = vdupq_n_u8(0);
+    while (QBUEM_LIKELY(lim_ - p >= 16)) {
+      const uint8x16_t v = load16(p);
+      const uint64_t hit = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
+                               vreinterpretq_u16_u8(to_escape(v)), 4)), 0);
+      if (hit == 0) {
+        all = vorrq_u8(all, v);
+        p += 16;
+        continue;
+      }
+      const int k = static_cast<int>(QBUEM_CTZ(hit) >> 2);
+      const uint8x16_t last = first_bytes(v, k);
+      p += k;
+      const size_t n = static_cast<size_t>(p - s);
+      if (vmaxvq_u8(vorrq_u8(all, last)) >= 0x80) {
+        bool ok;
+        if (n >= 16) {
+          ok = utf8_blocks_ok(s, n);
+        } else {
+          Utf8Blocks b;
+          b.add(last);
+          ok = b.ok();
+        }
+        if (QBUEM_UNLIKELY(!ok)) return nullptr;
+      }
+      if (QBUEM_LIKELY(*p == '"')) {
+        out.assign(s, n);
+        return p + 1;
+      }
+      break; // an escape or a control character, dealt with below
+    }
+    if (p < lim_ && *p != '\\') p = s; // near the end of the input: byte by byte
+#endif
     p = plain(p);
     if (QBUEM_UNLIKELY(p >= lim_)) return nullptr;
     if (QBUEM_UNLIKELY(static_cast<unsigned char>(*p) >= 0x80) && !(p = text_end(p)))
