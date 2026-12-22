@@ -3240,8 +3240,14 @@ QBUEM_INLINE bool utf8_ok_short(V16 v, const char *p, size_t n) noexcept {
 }
 enum class Plain : uint8_t { Ok, Escape, BadUtf8 };
 
-// Long text that is not ASCII, in one pass: checks it, looks for what has to be escaped
-// if kEscapes, and copies it to d if kCopy. At least 64 bytes.
+// Whether the text before |e| ends in the middle of a character.
+QBUEM_INLINE bool cut_off(const char *e) noexcept {
+  const auto at = [e](int i) { return static_cast<unsigned char>(e[-i]); };
+  return at(1) >= 0xC0 || at(2) >= 0xE0 || at(3) >= 0xF0;
+}
+
+// Text that is not ASCII, in one pass: checks it, looks for what has to be escaped
+// if kEscapes, and copies it to d if kCopy. At least 19 bytes.
 #if defined(QBUEM_ARCH_X86_64)
 // Vector extensions instead of <immintrin.h>, which would add a third to the compile time.
 #if defined(__clang__)
@@ -3299,9 +3305,7 @@ inline constexpr std::array<std::array<uint8_t, 64>, 3> kWideTables = [] {
     std::memcpy(esc, &escape, W);                                                         \
     for (int i = 1; i < W / 8; ++i) bad[0] |= bad[i], esc[0] |= esc[i];                   \
     if (kEscapes && (esc[0] != 0 || to_escape(first).any_high())) return Plain::Escape;   \
-    const auto at = [&](size_t i) { return static_cast<unsigned char>(p[n - i]); };       \
-    const bool cut_off = at(1) >= 0xC0 || at(2) >= 0xE0 || at(3) >= 0xF0;                 \
-    return bad[0] != 0 || cut_off || !start.ok() ? Plain::BadUtf8 : Plain::Ok;            \
+    return bad[0] != 0 || cut_off(p + n) || !start.ok() ? Plain::BadUtf8 : Plain::Ok;     \
   }
 QBUEM_WIDE_TEXT(text_avx2_, "avx2", 32, QBUEM_PSHUFB32)
 QBUEM_WIDE_TEXT(text_avx512_, "avx512f,avx512bw", 64, QBUEM_PSHUFB64)
@@ -3319,7 +3323,7 @@ inline int wide_level() noexcept {
   return level;
 }
 #endif
-// The same with 16 bytes at a time.
+// The same with 16 bytes at a time. n >= 19.
 template <bool kCopy, bool kEscapes>
 QBUEM_TARGET_V16 QBUEM_NOINLINE inline Plain text_v16_(char *d, const char *p,
                                                        size_t n) noexcept {
@@ -3328,27 +3332,25 @@ QBUEM_TARGET_V16 QBUEM_NOINLINE inline Plain text_v16_(char *d, const char *p,
   b.add(v);
   if constexpr (kCopy) v.store(d);
   if constexpr (kEscapes) esc = to_escape(v);
-  size_t i = 16;
-  for (; i + 16 <= n; i += 16) {
+  for (size_t i = 16;; i += 16) {
+    const bool last = i + 16 >= n;
+    if (last) i = n - 16;
     const char *q = p + i;
     v = V16::load(q);
     if constexpr (kCopy) v.store(d + i);
     if constexpr (kEscapes) esc = esc | to_escape(v);
     b.add(v, V16::load(q - 1), V16::load(q - 2), V16::load(q - 3));
+    if (last) break;
   }
-  v = load_short(p + i, n - i);
-  b.add(v);
-  if constexpr (kEscapes) esc = esc | to_escape(v);
-  if constexpr (kCopy) V16::load(p + n - 16).store(d + n - 16);
   if (esc.any_high()) return Plain::Escape;
-  return b.ok() ? Plain::Ok : Plain::BadUtf8;
+  return b.ok() && !cut_off(p + n) ? Plain::Ok : Plain::BadUtf8;
 }
 template <bool kCopy, bool kEscapes>
 QBUEM_INLINE Plain long_text(char *d, const char *p, size_t n) noexcept {
 #if defined(QBUEM_ARCH_X86_64)
   const int level = wide_level();
   if (level == 2 && n >= 67) return text_avx512_<kCopy, kEscapes>(d, p, n);
-  if (level >= 1) return text_avx2_<kCopy, kEscapes>(d, p, n);
+  if (level >= 1 && n >= 35) return text_avx2_<kCopy, kEscapes>(d, p, n);
 #if !QBUEM_HAS_UTF8_V16
   if (!__builtin_cpu_supports("ssse3")) {
     if constexpr (kCopy) std::memcpy(d, p, n);
@@ -3403,6 +3405,9 @@ QBUEM_INLINE Plain plain_text_(char *d, const char *p, size_t n) noexcept {
   if (kRelaxed) return Plain::Ok;
   return (n >= 16 ? utf8_ok({p, n}) : utf8_ok_short(v, p, n)) ? Plain::Ok : Plain::BadUtf8;
 }
+QBUEM_NOINLINE inline Plain plain_text_wide(char *d, const char *p, size_t n) noexcept {
+  return long_text<true, true>(d, p, n);
+}
 QBUEM_NOINLINE inline Plain plain_text_long(char *d, const char *p, size_t n) noexcept {
   if (!kRelaxed && ((V16::load(p) | V16::load(p + 16)) | (V16::load(p + 32) | V16::load(p + 48)))
                        .any_high())
@@ -3410,7 +3415,9 @@ QBUEM_NOINLINE inline Plain plain_text_long(char *d, const char *p, size_t n) no
   return plain_text_<true>(d, p, n);
 }
 QBUEM_INLINE Plain plain_text(char *d, const char *p, size_t n) noexcept {
-  return n <= 64 ? plain_text_<false>(d, p, n) : plain_text_long(d, p, n);
+  if (n > 64) return plain_text_long(d, p, n);
+  if (!kRelaxed && n >= 19 && V16::load(p).any_high()) return plain_text_wide(d, p, n);
+  return plain_text_<false>(d, p, n);
 }
 #endif
 
@@ -10744,10 +10751,14 @@ struct FastWriter {
   explicit FastWriter(std::string &s) noexcept : s(s) {}
   FastWriter(const FastWriter &) = delete;
   FastWriter &operator=(const FastWriter &) = delete;
-  ~FastWriter() noexcept {
+  ~FastWriter() noexcept { flush(); }
+  // Hands everything to the string; what follows starts on the stack again.
+  QBUEM_INLINE void flush() noexcept {
     const size_t n = static_cast<size_t>(cur_ - begin_);
     if (begin_ == stack_) s.append(stack_, n);
     else s.resize(n);
+    cur_ = begin_ = stack_;
+    end_ = stack_ + kBuf;
   }
 
   QBUEM_INLINE void put(char c) noexcept {
@@ -11011,8 +11022,53 @@ QBUEM_INLINE void append_field_(FastWriter &w, const char (&key)[N], const T &in
 
 // ── append_json — zero-allocation concept-dispatched streaming ─────────────
 
+// The members of a plain aggregate, as QBUEM_JSON_FIELDS writes them.
+template <typename T, size_t I> struct ReflectedKey {
+  static constexpr std::string_view name = refl::field_name<T, I>();
+  struct Text { char c[name.size() + 4]; };
+  static constexpr Text text = [] { // "name": (an identifier: nothing to escape)
+    Text t{};
+    size_t n = 0;
+    t.c[n++] = '"';
+    for (const char c : name) t.c[n++] = c;
+    t.c[n++] = '"';
+    t.c[n] = ':';
+    return t;
+  }();
+  struct Plain_ { char c[name.size() + 1]; };
+  static constexpr Plain_ plain = [] {
+    Plain_ t{};
+    for (size_t i = 0; i < name.size(); ++i) t.c[i] = name[i];
+    return t;
+  }();
+  static constexpr auto cbor = [] { // text(N), then the name
+    constexpr size_t n = name.size(), head = n < 24 ? 1 : 2;
+    static_assert(n < 256);
+    std::array<char, head + n> k{};
+    k[0] = static_cast<char>(n < 24 ? 0x60 | n : 0x78);
+    if constexpr (head == 2) k[1] = static_cast<char>(n);
+    for (size_t i = 0; i < n; ++i) k[head + i] = name[i];
+    return k;
+  }();
+};
+template <typename T, size_t... I>
+void append_reflected_(FastWriter &w, const T &in, std::index_sequence<I...>) {
+  const auto fields = refl::field_ptrs(in);
+  w.put('{');
+  (append_field_(w, ReflectedKey<T, I>::text.c, *std::get<I>(fields)), ...);
+  w.set_last('}');
+}
+// Whether these are written member by member, which wants one FastWriter around them.
+template <typename T>
+concept WrittenInParts = JsonDetailOptional<T> || JsonDetailSeq<T> || JsonDetailSet<T> ||
+                         JsonDetailMap<T> || JsonDetailFixedArr<T> || JsonDetailTuple<T>;
+
 template <typename W, typename T> void append_json(W &out, const T &in) {
-  if constexpr (std::is_same_v<T, std::nullptr_t>) {
+  if constexpr (std::is_same_v<W, std::string> && WrittenInParts<T> &&
+                !std::is_same_v<T, std::string>) {
+    FastWriter w(out);
+    append_json(w, in);
+  } else if constexpr (std::is_same_v<T, std::nullptr_t>) {
     json_write(out, "null", 4);
   } else if constexpr (JsonDetailBool<T>) {
     if (in) json_write(out, "true", 4); else json_write(out, "false", 5);
@@ -11086,11 +11142,8 @@ template <typename W, typename T> void append_json(W &out, const T &in) {
     if constexpr (std::is_same_v<std::remove_cvref_t<W>, std::string>) {
       append_qbuem_json(out, in);
     } else {
-      // W is FastWriter but type only has legacy append_qbuem_json:
-      // write to temp string, then bulk-copy into writer
-      std::string tmp;
-      append_qbuem_json(tmp, in);
-      json_write(out, tmp.data(), tmp.size());
+      out.flush();
+      append_qbuem_json(out.s, in);
     }
   } else if constexpr (HasToQbuemJson<T>) {
     ::std::string src = "{}";
@@ -11100,20 +11153,12 @@ template <typename W, typename T> void append_json(W &out, const T &in) {
     const std::string ds = root.dump();
     json_write(out, ds.data(), ds.size());
   } else if constexpr (ReflectableAggregate<T>) {
-    // Macro-free aggregate: {"field":value,...} from reflected names. Field names
-    // are C++ identifiers, so they need no JSON escaping.
-    json_put(out, '{');
-    bool _first = true;
-    refl::for_each_field(in, [&](::std::string_view _nm, const auto &_f) {
-      if (!_first) json_put(out, ',');
-      _first = false;
-      json_put(out, '"');
-      json_write(out, _nm.data(), _nm.size());
-      json_put(out, '"');
-      json_put(out, ':');
-      append_json(out, _f);
-    });
-    json_put(out, '}');
+    if constexpr (std::is_same_v<W, FastWriter>) {
+      append_reflected_(out, in, std::make_index_sequence<refl::field_count<T>()>{});
+    } else {
+      FastWriter w(out);
+      append_json(w, in);
+    }
   } else {
     static_assert(sizeof(T) == 0,
                   "qbuem::write / append_json: no serialization for T. "
@@ -11261,10 +11306,12 @@ template <typename W, typename T> void append_cbor(W &out, const T &in) {
     // Macro-free aggregate: definite-length map of reflected fields, each entry a
     // text key (the field name) + the encoded value.
     cbor_head(out, 5, refl::field_count<T>());
-    refl::for_each_field(in, [&](::std::string_view _nm, const auto &_f) {
-      append_cbor(out, _nm);
-      append_cbor(out, _f);
-    });
+    const auto fields = refl::field_ptrs(in);
+    [&]<size_t... I>(std::index_sequence<I...>) {
+      ((json_write(out, ReflectedKey<T, I>::cbor.data(), ReflectedKey<T, I>::cbor.size()),
+        append_cbor(out, *std::get<I>(fields))),
+       ...);
+    }(std::make_index_sequence<refl::field_count<T>()>{});
   } else {
     static_assert(sizeof(T) == 0,
                   "qbuem::cbor::encode / append_cbor: no serialization for T. "
@@ -11604,7 +11651,20 @@ template <typename T> void from_cbor(CborReader &cr, T &out) {
     CborDepthGuard g;
     const size_t n = cr.read_map_header();
     const bool indef = (n == kCborIndef);
-    for (size_t i = 0; indef ? !cr.peek_break() : (i < n); ++i) {
+    size_t i = 0;
+    // Members in declaration order, up to the first that is not.
+    const auto fields = refl::field_ptrs(out);
+    [&]<size_t... I>(std::index_sequence<I...>) {
+      auto step = [&]<size_t J>(std::integral_constant<size_t, J>) {
+        if ((indef ? cr.peek_break() : i >= n) || !cr.peek_key_eq(ReflectedKey<T, J>::plain.c)) return false;
+        cr.skip_short_key(ReflectedKey<T, J>::name.size());
+        from_cbor(cr, *std::get<J>(fields));
+        ++i;
+        return true;
+      };
+      (void)(step(std::integral_constant<size_t, I>{}) && ...);
+    }(std::make_index_sequence<refl::field_count<T>()>{});
+    for (; indef ? !cr.peek_break() : (i < n); ++i) {
       const std::string_view key = cr.read_text();
       bool matched = false;
       refl::for_each_field(out, [&](std::string_view nm, auto &f) {
@@ -13501,27 +13561,29 @@ private:
   template <typename T> const char *reflected(const char *p, T &obj) {
     const auto ptrs = refl::field_ptrs(obj);
     uint64_t seen = 0;
-    enum { kNext, kDone } state = kNext;
     auto member = [&](const char *q, auto &f) {
       // The DOM path reports null here; leave that to it.
       if constexpr (M == DirectMode::Read) return value(space(q), f);
       else return field(q, f);
     };
-    auto next = [&](const char *q) {
-      if (!q) return q;
-      ws(q);
-      if (*q == ',') return space(q + 1);
-      state = kDone;
-      return close_object(q);
-    };
     return [&]<size_t... I>(std::index_sequence<I...>) -> const char * {
-      auto step = [&]<size_t J>(std::integral_constant<size_t, J>) {
+      // False once the object is over, or not valid: |p| is the answer then.
+      auto step = [&]<size_t J>(std::integral_constant<size_t, J>)
+                      __attribute__((always_inline)) {
         static constexpr auto quoted = quoted_name_<T, J>();
-        if (key_is(p, quoted.text)) {
-          p = next(member(p + sizeof(quoted.text) - 1, *std::get<J>(ptrs)));
+        if (!key_is(p, quoted.text)) return true;
+        const char *q = member(p + sizeof(quoted.text) - 1, *std::get<J>(ptrs));
+        if (q) {
           seen |= uint64_t(1) << J;
+          q = space(q);
+          if (*q == ',') {
+            p = space(q + 1);
+            return true;
+          }
+          q = close_object(q);
         }
-        return p != nullptr && state == kNext;
+        p = q;
+        return false;
       };
       if (!(step(std::integral_constant<size_t, I>{}) && ...)) return p;
       for (;;) {
@@ -13533,8 +13595,11 @@ private:
               k == refl::field_name<T, I>() &&
               (p = first(seen, I) ? member(p, *std::get<I>(ptrs)) : nullptr, true)) ||
              ...);
-        p = next(known ? p : skip(p));
-        if (!p || state == kDone) return p;
+        if (!known) p = skip(p);
+        if (!p) return nullptr;
+        p = space(p);
+        if (*p != ',') return close_object(p);
+        p = space(p + 1);
       }
     }(std::make_index_sequence<refl::field_count<T>()>{});
   }

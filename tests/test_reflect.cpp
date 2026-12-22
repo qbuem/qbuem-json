@@ -6,6 +6,7 @@
 
 #include "qbuem_json/qbuem_json.hpp"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -213,4 +214,91 @@ TEST(Reflect, FuseMacroFreeMatchesRead) {
   User b = qbuem::read<User>(j);
   EXPECT_EQ(a.id, b.id); EXPECT_EQ(a.name, b.name); EXPECT_EQ(a.active, b.active);
   EXPECT_EQ(a.addr.city, b.addr.city); EXPECT_EQ(a.addr.zip, b.addr.zip);
+}
+
+// ── A registered struct and the same struct without registration ─────────────
+// give the same bytes and read each other's output.
+namespace {
+enum class Color : int { Red = 1, Blue = 2 };
+template <int> struct Everything {
+  int64_t id = -7;
+  uint8_t small = 200;
+  bool flag = true;
+  double real = 0.1;
+  float single = 1.5f;
+  Color color = Color::Blue;
+  std::string text = "a \"quoted\" \n text";
+  std::string korean = "오늘의 날씨와 점심 메뉴 이야기";
+  std::string long_text = std::string(3000, 'x');
+  std::optional<int> none;
+  std::optional<std::string> some = "some";
+  std::vector<int> empty;
+  std::vector<std::vector<int>> nested = {{1, 2}, {}, {3}};
+  std::map<std::string, double> map = {{"a", 1.25}, {"b", -0.0}};
+  std::array<int, 3> fixed = {4, 5, 6};
+  std::pair<int, std::string> pair = {1, "p"};
+  int a_member_name_that_is_longer_than_twenty_four_characters = 9;
+};
+using RegisteredAll = Everything<0>;
+using PlainAll = Everything<1>;
+QBUEM_JSON_FIELDS(RegisteredAll, id, small, flag, real, single, color, text, korean, long_text,
+                  none, some, empty, nested, map, fixed, pair,
+                  a_member_name_that_is_longer_than_twenty_four_characters)
+struct Two { int a = 0; std::string b; };
+
+struct Legacy { int v = 0; }; // only the std::string hook
+void append_qbuem_json(std::string &out, const Legacy &l) { out += "<" + std::to_string(l.v) + ">"; }
+struct HoldsLegacy { int before = 1; Legacy one{2}; std::string after = "x"; };
+} // namespace
+
+TEST(Reflect, SameOutputAsRegistered) {
+  EXPECT_EQ(qbuem::write(PlainAll{}), qbuem::write(RegisteredAll{}));
+  EXPECT_EQ(qbuem::write(std::vector<PlainAll>(3)), qbuem::write(std::vector<RegisteredAll>(3)));
+  EXPECT_EQ(qbuem::cbor::encode(PlainAll{}), qbuem::cbor::encode(RegisteredAll{}));
+  std::string text = "before ";
+  qbuem::write_to(text, PlainAll{});
+  EXPECT_EQ(text, "before " + qbuem::write(RegisteredAll{}));
+  ASSERT_NO_THROW(qbuem::rfc8259::validate(qbuem::write(PlainAll{})));
+}
+
+TEST(Reflect, StringHookInsideContainersAndMembers) {
+  EXPECT_EQ(qbuem::write(std::vector<Legacy>{{1}, {2}}), "[<1>,<2>]");
+  EXPECT_EQ(qbuem::write(HoldsLegacy{}), R"({"before":1,"one":<2>,"after":"x"})");
+  std::vector<HoldsLegacy> many(200); // more than the writer keeps on the stack
+  std::string want = "[";
+  for (size_t i = 0; i < many.size(); ++i) want += (i ? "," : "") + qbuem::write(many[i]);
+  EXPECT_EQ(qbuem::write(many), want + "]");
+}
+
+TEST(Reflect, MembersInAnyOrder) {
+  for (const char *json : {R"({"a":1,"b":"x"})", R"({"b":"x","a":1})", R"( { "b" : "x" , "z" : [1,{}] , "a" : 1 } )",
+                           R"({"z":0,"a":1,"b":"x"})", R"({"a":1,"z":{"a":5},"b":"x","y":null})"}) {
+    const Two r = qbuem::read<Two>(json), f = qbuem::fuse<Two>(json);
+    EXPECT_EQ(r.a, 1) << json;
+    EXPECT_EQ(r.b, "x") << json;
+    EXPECT_EQ(f.a, 1) << json;
+    EXPECT_EQ(f.b, "x") << json;
+  }
+  for (const char *json : {R"({"a":1,"b":"x")", R"({"a":1,})", R"({"a":1 "b":"x"})", R"({"a":1,"b":"x"}})", R"({"a")", R"({)"}) {
+    EXPECT_THROW((void)qbuem::read<Two>(json), qbuem::parse_error) << json;
+    EXPECT_THROW((void)qbuem::fuse<Two>(json), qbuem::parse_error) << json;
+  }
+}
+
+TEST(Reflect, CborMembersInAnyOrder) {
+  using Map = std::map<std::string, int>;
+  struct Abc { int a = 0, b = 0, c = 0; };
+  auto check = [](const std::string &bytes, int a, int b, int c) {
+    const Abc x = qbuem::cbor::decode<Abc>(bytes);
+    EXPECT_EQ(x.a, a);
+    EXPECT_EQ(x.b, b);
+    EXPECT_EQ(x.c, c);
+  };
+  check(qbuem::cbor::encode(Map{{"a", 1}, {"b", 2}, {"c", 3}}), 1, 2, 3);
+  check(qbuem::cbor::encode(Map{{"a", 1}, {"bb", 9}, {"c", 3}}), 1, 0, 3);
+  check("\xa3\x61" "c\x03\x61" "a\x01\x61" "b\x02", 1, 2, 3);
+  check("\xbf\x61" "a\x01\x61" "b\x02\xff", 1, 2, 0);  // indefinite length
+  check("\xbf\xff", 0, 0, 0);
+  check("\xa0", 0, 0, 0);
+  EXPECT_THROW((void)qbuem::cbor::decode<Abc>("\xa2\x61" "a\x01"), std::exception);
 }

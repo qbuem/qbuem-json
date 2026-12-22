@@ -318,6 +318,20 @@ struct Order {
   std::vector<Item> items;
   double total = 0;
 };
+// The same without QBUEM_JSON_FIELDS.
+struct PlainItem {
+  int64_t id = 0;
+  string name;
+  double price = 0;
+  bool active = false;
+  std::vector<string> tags;
+};
+struct PlainOrder {
+  int64_t order_id = 0;
+  string customer, note;
+  std::vector<PlainItem> items;
+  double total = 0;
+};
 struct Login {
   int64_t id = 0;
   string name;
@@ -341,6 +355,8 @@ QBUEM_JSON_FIELDS(Integers, v)
 QBUEM_JSON_FIELDS(Doubles, v)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Item, id, name, price, active, tags)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Order, order_id, customer, note, items, total)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(PlainItem, id, name, price, active, tags)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(PlainOrder, order_id, customer, note, items, total)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Login, id, name, ok, score)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Post, id, author, title, body, likes)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Strings, v)
@@ -357,7 +373,7 @@ static uint64_t sum(const Login &x) { return x.id + sum(x.name) + x.ok + uint64_
 static uint64_t sum(const Post &x) {
   return x.id + sum(x.author) + sum(x.title) + sum(x.body) + x.likes;
 }
-static uint64_t sum(const Order &x) {
+template <class T> requires requires(T x) { x.items; } static uint64_t sum(const T &x) {
   uint64_t n = x.order_id + sum(x.customer) + sum(x.note) + uint64_t(x.total);
   for (auto &i : x.items) n = n * 3 + i.id + sum(i.name) + uint64_t(i.price) + i.active + sum(i.tags);
   return n;
@@ -537,6 +553,9 @@ static void typed() {
     order.items.push_back({1000 + i, "product name " + std::to_string(i), 19.99 + i, i % 2 == 0,
                            {"alpha", "beta", "gamma"}});
   structs("order with 16 items", order);
+  PlainOrder plain{order.order_id, order.customer, order.note, {}, order.total};
+  for (const Item &i : order.items) plain.items.push_back({i.id, i.name, i.price, i.active, i.tags});
+  structs("order with 16 items, structs not registered", plain);
   Order quoted = order;
   quoted.note = "line 1\nline 2 \"quoted\" back\\slash";
   for (auto &i : quoted.items) i.name += "\t\"x\"";
@@ -565,6 +584,7 @@ static void typed() {
   structs("1000 doubles with 16 to 17 digits", full);
   std::printf("\n### CBOR to and from structs\n");
   binary("order with 16 items", order);
+  binary("order with 16 items, structs not registered", plain);
 }
 
 int main() {

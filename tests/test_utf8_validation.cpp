@@ -82,7 +82,7 @@ TEST(Utf8Wide, EveryWidthAgreesWithTheBytewiseCheck) {
   int good = 0;
   for (int round = 0; round < 40000; ++round) {
     std::string s;
-    const size_t size = 64 + next() % 260, kinds = next() % 4 ? 6 : 14;
+    const size_t size = 19 + next() % 300, kinds = next() % 4 ? 6 : 14;
     while (s.size() < size) s += parts[next() % kinds];
     if (next() % 4 == 0) s[next() % s.size()] = static_cast<char>(next());
     if (next() % 4 == 0) s.resize(size);
@@ -101,11 +101,13 @@ TEST(Utf8Wide, EveryWidthAgreesWithTheBytewiseCheck) {
       }
       ASSERT_EQ(look(nullptr, exact.data(), exact.size()) == Plain::Ok, valid);
     };
+    check([](char *d, const char *p, size_t n) { return plain_text(d, p, n); },
+          [](char *, const char *p, size_t n) { return utf8_ok({p, n}) ? Plain::Ok : Plain::BadUtf8; });
     check([](char *d, const char *p, size_t n) { return long_text<true, true>(d, p, n); },
           [](char *d, const char *p, size_t n) { return long_text<false, false>(d, p, n); });
 #if defined(QBUEM_ARCH_X86_64)
     if (__builtin_cpu_supports("ssse3")) check(text_v16_<true, true>, text_v16_<false, false>);
-    if (wide_level() >= 1) check(text_avx2_<true, true>, text_avx2_<false, false>);
+    if (wide_level() >= 1 && exact.size() >= 35) check(text_avx2_<true, true>, text_avx2_<false, false>);
     if (wide_level() >= 2 && exact.size() >= 67) check(text_avx512_<true, true>, text_avx512_<false, false>);
 #endif
   }
