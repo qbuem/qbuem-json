@@ -27,17 +27,24 @@ Windows/MSVC is intentionally unsupported by design.
   AArch64 the relaxed `parse` tries it first, so valid input gets the same speed.
 - Skipping a container is O(1): its start node stores the span. Iteration no longer
   creates a ref-counted temporary per step.
-- `fuse<T>` tries fields in declaration order with a constant comparison before the
-  hash dispatch, reads integers and short strings inline, and parses sequence elements
-  in place. `read<T>` resumes the member search where the last one ended and reuses a
-  per-thread document. A 1.7 KB order on an M1 Pro: `fuse` 3.2 -> 2.1 us, `read`
-  5.9 -> 3.0 us, `write` 1.40 -> 0.86 us.
+- **`read<T>`, `fuse<T>` and `fuse_strict<T>` share a new tape-free engine**
+  (`DirectReader`) that checks RFC 8259 while it fills the struct. Input it rejects
+  goes to the previous relaxed paths, so lenient results are unchanged. A 1.7 KB order
+  on an M1 Pro: `read` 5.6 -> 1.6 us, `fuse` 3.3 -> 1.6 us. Types with a hand-written
+  `from_qbuem_json` / `nexus_pulse` hook keep the previous paths.
+- `write<T>` formats numbers and short strings straight into its buffer, with one
+  capacity check per member: 1.37 -> 0.77 us for the same order.
 - DOM traversal is up to 3x faster. **Note:** the loop variable of `items()` /
   `elements()` no longer holds a reference to the document. Copying, moving or
   assigning it does, so stored elements are safe as before; only a value bound directly
   to `*it` must not outlive the document.
 
 ### Fixed
+- `fuse_strict<T>` accepted truncated or otherwise malformed JSON and fractions in
+  integer fields. Both are errors now.
+- `fuse<T>` silently ignored `std::set` / `std::unordered_set` / `std::array` members.
+- `read<T>` / `fuse<T>` ignored members whose key was written with escapes
+  (`{"\u0069d":1}`) in otherwise valid input (RFC 8259 section 8.3).
 - **Doubles are correctly rounded.** Decimals at or next to the midpoint of two
   doubles were off by one unit in the last place in about 0.3 % of such cases (e.g.
   `295337981245719025e-2`). Parsing also no longer depends on the C locale.

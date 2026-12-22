@@ -759,6 +759,13 @@ struct DocumentState {
   ::std::atomic<int> ref_count{0};
 
   mutable size_t last_dump_size_ = 0;
+  // Set once mutations_ or deleted_ may be non-empty, so that reading an unedited
+  // document tests one byte. Every write to the two goes through edit_().
+  bool edited_ = false;
+  DocumentState &edit_() noexcept {
+    edited_ = true;
+    return *this;
+  }
   ::std::unordered_map<uint32_t, MutationEntry> mutations_;
   ::std::unordered_set<uint32_t> deleted_;
   ::std::unordered_map<uint32_t,
@@ -2740,16 +2747,15 @@ public:
   // ── Internal: effective type after mutations ──────────────────────────────
 
 private:
+  QBUEM_NOINLINE TapeNodeType edited_type_() const noexcept {
+    if (doc_->deleted_.count(idx_)) return TapeNodeType::Null;
+    auto it = doc_->mutations_.find(idx_);
+    return it != doc_->mutations_.end() ? it->second.type : doc_->tape[idx_].type();
+  }
   QBUEM_INLINE TapeNodeType effective_type_() const noexcept {
     if (QBUEM_UNLIKELY(!doc_))
       return TapeNodeType::Null;
-    if (QBUEM_UNLIKELY(!doc_->deleted_.empty() && doc_->deleted_.count(idx_)))
-      return TapeNodeType::Null;
-    if (QBUEM_UNLIKELY(!doc_->mutations_.empty())) {
-      auto it = doc_->mutations_.find(idx_);
-      if (it != doc_->mutations_.end())
-        return it->second.type;
-    }
+    if (QBUEM_UNLIKELY(doc_->edited_)) return edited_type_();
     return doc_->tape[idx_].type();
   }
 
@@ -2826,14 +2832,14 @@ public:
   void set(std::nullptr_t) {
     if (!doc_)
       return;
-    doc_->mutations_[idx_] = {TapeNodeType::Null, {}};
+    doc_->edit_().mutations_[idx_] = {TapeNodeType::Null, {}};
     doc_->last_dump_size_ = 0; // invalidate size cache
   }
 
   void set(bool b) {
     if (!doc_)
       return;
-    doc_->mutations_[idx_] = {
+    doc_->edit_().mutations_[idx_] = {
         b ? TapeNodeType::BooleanTrue : TapeNodeType::BooleanFalse, {}};
     doc_->last_dump_size_ = 0;
   }
@@ -2847,7 +2853,7 @@ public:
     char *ptr = std::is_unsigned_v<T>
                     ? detail::qj_nc::to_chars(buf, static_cast<uint64_t>(val))
                     : detail::qj_nc::to_chars(buf, static_cast<int64_t>(val));
-    doc_->mutations_[idx_] = {TapeNodeType::Integer, std::string(buf, ptr)};
+    doc_->edit_().mutations_[idx_] = {TapeNodeType::Integer, std::string(buf, ptr)};
     doc_->last_dump_size_ = 0;
   }
 
@@ -2856,14 +2862,14 @@ public:
       return;
     char buf[40];
     char *ptr = detail::qj_nc::to_chars(buf, static_cast<double>(val));
-    doc_->mutations_[idx_] = {TapeNodeType::Double, std::string(buf, ptr)};
+    doc_->edit_().mutations_[idx_] = {TapeNodeType::Double, std::string(buf, ptr)};
     doc_->last_dump_size_ = 0;
   }
 
   void set(std::string_view s) {
     if (!doc_)
       return;
-    doc_->mutations_[idx_] = {TapeNodeType::StringRaw, std::string(s)};
+    doc_->edit_().mutations_[idx_] = {TapeNodeType::StringRaw, std::string(s)};
     doc_->last_dump_size_ = 0;
   }
   void set(const std::string &s) { set(std::string_view(s)); }
@@ -3201,8 +3207,7 @@ public:
   //   std::string, std::string_view
 
   template <typename T> QBUEM_INLINE T as() const {
-    if (QBUEM_UNLIKELY(!doc_ || !doc_->deleted_.empty() ||
-                       !doc_->mutations_.empty())) {
+    if (QBUEM_UNLIKELY(!doc_ || doc_->edited_)) {
       T out{};
       if (as_overlay_(out))
         return out;
@@ -3908,10 +3913,10 @@ public:
       const char *kdata = doc_->source.data() + kn.offset;
       if (kn.length() == key.size() &&
           std::memcmp(kdata, key.data(), key.size()) == 0) {
-        doc_->deleted_.insert(i);
+        doc_->edit_().deleted_.insert(i);
         uint32_t val_end = skip_value_(i + 1);
         for (uint32_t k = i + 1; k < val_end; ++k)
-          doc_->deleted_.insert(k);
+          doc_->edit_().deleted_.insert(k);
         doc_->last_dump_size_ = 0;
         return true;
       }
@@ -3936,10 +3941,10 @@ public:
         continue;
       }
       if (count == idx) {
-        doc_->deleted_.insert(i);
+        doc_->edit_().deleted_.insert(i);
         uint32_t val_end = skip_value_(i);
         for (uint32_t k = i + 1; k < val_end; ++k)
-          doc_->deleted_.insert(k);
+          doc_->edit_().deleted_.insert(k);
         doc_->last_dump_size_ = 0;
         return true;
       }
@@ -4100,7 +4105,7 @@ public:
       if (QBUEM_UNLIKELY(!doc || i >= doc->tape.size()) ||
           doc->tape[i].type() == TapeNodeType::ObjectEnd)
         return UINT32_MAX;
-      if (QBUEM_LIKELY(doc->deleted_.empty()))
+      if (QBUEM_LIKELY(!doc->edited_))
         return i;
       return settle_deleted_(doc, i);
     }
@@ -4216,7 +4221,7 @@ public:
       if (QBUEM_UNLIKELY(!doc || i >= doc->tape.size()) ||
           doc->tape[i].type() == TapeNodeType::ArrayEnd)
         return UINT32_MAX;
-      if (QBUEM_LIKELY(doc->deleted_.empty()))
+      if (QBUEM_LIKELY(!doc->edited_))
         return i;
       return settle_deleted_(doc, i);
     }
@@ -7629,6 +7634,7 @@ inline Value parse_partial(DocumentView &handle, std::string_view json, size_t* 
   if (!doc) return {};
   if (QBUEM_UNLIKELY(json.size() > kMaxInputSize)) return {};
   doc->source = json;
+  doc->edited_ = false;
   doc->mutations_.clear(); doc->deleted_.clear(); doc->additions_.clear(); doc->array_insertions_.clear();
   const size_t needed = json.size() + 64;
   if (!doc->tape.base || static_cast<size_t>(doc->tape.cap - doc->tape.base) < needed) doc->tape.reserve(needed); else doc->tape.reset();
@@ -7655,12 +7661,23 @@ Value parse_partial(DocumentView &, const ::std::string &&,
 //
 // Reads need few bounds checks because parse() first requires the last
 // non-whitespace byte to be '}' or ']': whitespace and digit runs stop there.
-class StrictParser {
+struct StrictScan {
   static constexpr uint32_t kMaxDepth = 1024; // same bound as the validator
-  DocumentState *doc_;
-  const char *data_;
   const char *lim_ = nullptr; // one past the last non-whitespace byte
-  uint32_t start_[kMaxDepth];
+
+  // Trims |json|; returns its first byte, or nullptr unless it is bracketed.
+  const char *open(std::string_view json) noexcept {
+    const char *p = json.data();
+    lim_ = p + json.size();
+    while (p < lim_ && is_ws(static_cast<unsigned char>(*p)))
+      ++p;
+    while (lim_ > p && is_ws(static_cast<unsigned char>(lim_[-1])))
+      --lim_;
+    if (lim_ - p < 2 || (*p != '{' && *p != '[') ||
+        (lim_[-1] != '}' && lim_[-1] != ']'))
+      return nullptr;
+    return p;
+  }
 
   static QBUEM_INLINE bool is_ws(unsigned char c) noexcept {
     return c == ' ' || c == '\n' || c == '\r' || c == '\t';
@@ -7876,6 +7893,50 @@ class StrictParser {
     return p;
   }
 
+  // End of the number at p, or nullptr if it breaks the RFC 8259 grammar.
+  QBUEM_INLINE const char *number_end(const char *q, bool &integer) const noexcept {
+    q += *q == '-';
+    if (QBUEM_UNLIKELY(*q == '0')) {
+      if (is_digit(*++q))
+        return nullptr; // leading zero
+    } else if (QBUEM_LIKELY(is_digit(*q))) {
+      q = digits(q + 1);
+    } else {
+      return nullptr;
+    }
+    integer = true;
+    if (*q == '.') {
+      integer = false;
+      if (QBUEM_UNLIKELY(!is_digit(*++q)))
+        return nullptr;
+      q = digits(q);
+    }
+    if (QBUEM_UNLIKELY((*q | 0x20) == 'e')) {
+      integer = false;
+      ++q;
+      if (*q == '+' || *q == '-')
+        ++q;
+      if (!is_digit(*q))
+        return nullptr;
+      q = digits(q);
+    }
+    return q;
+  }
+  // Length of the literal true / false / null at p, 0 if there is none.
+  QBUEM_INLINE uint32_t literal_len(const char *p) const noexcept {
+    if (lim_ - p < 5) // four letters and a bracket
+      return 0;
+    if (std::memcmp(p, "true", 4) == 0 || std::memcmp(p, "null", 4) == 0)
+      return 4;
+    return lim_ - p >= 6 && std::memcmp(p, "false", 5) == 0 ? 5 : 0;
+  }
+};
+
+class StrictParser : StrictScan {
+  DocumentState *doc_;
+  const char *data_;
+  uint32_t start_[kMaxDepth];
+
   QBUEM_INLINE void put(TapeNode *&t, TapeNodeType type, uint32_t sep, size_t len,
                         const char *at) const noexcept {
     t->meta = (static_cast<uint32_t>(type) << 24) | (sep << 16) |
@@ -7895,56 +7956,25 @@ class StrictParser {
   }
 
   QBUEM_INLINE bool number(const char *&p, TapeNode *&t, uint32_t sep) const noexcept {
-    const char *s = p;
-    const char *q = p + (*p == '-');
-    if (QBUEM_UNLIKELY(*q == '0')) {
-      if (is_digit(*++q))
-        return false; // leading zero
-    } else if (QBUEM_LIKELY(is_digit(*q))) {
-      q = digits(q + 1);
-    } else {
+    bool integer = false;
+    const char *q = number_end(p, integer);
+    if (QBUEM_UNLIKELY(q == nullptr || static_cast<size_t>(q - p) > 0xFFFFu))
       return false;
-    }
-    TapeNodeType type = TapeNodeType::Integer;
-    if (*q == '.') {
-      type = TapeNodeType::NumberRaw;
-      if (QBUEM_UNLIKELY(!is_digit(*++q)))
-        return false;
-      q = digits(q);
-    }
-    if (QBUEM_UNLIKELY((*q | 0x20) == 'e')) {
-      type = TapeNodeType::NumberRaw;
-      ++q;
-      if (*q == '+' || *q == '-')
-        ++q;
-      if (!is_digit(*q))
-        return false;
-      q = digits(q);
-    }
-    if (QBUEM_UNLIKELY(static_cast<size_t>(q - s) > 0xFFFFu))
-      return false;
-    put(t, type, sep, static_cast<size_t>(q - s), s);
+    put(t, integer ? TapeNodeType::Integer : TapeNodeType::NumberRaw, sep,
+        static_cast<size_t>(q - p), p);
     p = q;
     return true;
   }
 
   QBUEM_INLINE bool literal(const char *&p, TapeNode *&t, uint32_t sep) const noexcept {
-    if (QBUEM_UNLIKELY(lim_ - p < 6)) { // "false" + bracket
-      if (lim_ - p < 5 || *p == 'f')
-        return false;
-    }
-    if (*p == 't' && std::memcmp(p, "true", 4) == 0) {
-      put(t, TapeNodeType::BooleanTrue, sep, 4, p);
-      p += 4;
-    } else if (*p == 'f' && std::memcmp(p, "false", 5) == 0) {
-      put(t, TapeNodeType::BooleanFalse, sep, 5, p);
-      p += 5;
-    } else if (*p == 'n' && std::memcmp(p, "null", 4) == 0) {
-      put(t, TapeNodeType::Null, sep, 4, p);
-      p += 4;
-    } else {
+    const uint32_t n = literal_len(p);
+    if (QBUEM_UNLIKELY(n == 0))
       return false;
-    }
+    put(t, *p == 't'   ? TapeNodeType::BooleanTrue
+           : *p == 'f' ? TapeNodeType::BooleanFalse
+                       : TapeNodeType::Null,
+        sep, n, p);
+    p += n;
     return true;
   }
 
@@ -7953,14 +7983,8 @@ public:
       : doc_(doc), data_(doc->source.data()) {}
 
   [[gnu::hot]] bool parse() noexcept {
-    const char *p = data_;
-    lim_ = data_ + doc_->source.size();
-    while (p < lim_ && is_ws(static_cast<unsigned char>(*p)))
-      ++p;
-    while (lim_ > p && is_ws(static_cast<unsigned char>(lim_[-1])))
-      --lim_;
-    if (lim_ - p < 2 || (*p != '{' && *p != '[') ||
-        (lim_[-1] != '}' && lim_[-1] != ']'))
+    const char *p = open(doc_->source);
+    if (p == nullptr)
       return false;
 
     TapeNode *const base = doc_->tape.base;
@@ -8087,6 +8111,7 @@ inline void reset_document(DocumentState *doc, std::string_view json) {
   // Clear mutation / deletion / addition overlays from any prior parse.
   // These maps reference tape indices that are invalidated when the tape is
   // reset; stale entries would corrupt dump_changes_() on the next call.
+  doc->edited_ = false;
   doc->mutations_.clear();
   doc->deleted_.clear();
   doc->additions_.clear();
@@ -8172,7 +8197,7 @@ inline bool Value::patch(const Value &patch_array) {
   auto saved_array_insertions = doc_->array_insertions_;
 
   auto rollback = [&]() {
-    doc_->deleted_ = std::move(saved_deleted);
+    doc_->edit_().deleted_ = std::move(saved_deleted);
     doc_->additions_ = std::move(saved_additions);
     doc_->array_insertions_ = std::move(saved_array_insertions);
     doc_->last_dump_size_ = 0;
@@ -8194,7 +8219,7 @@ inline bool Value::patch(const Value &patch_array) {
       if (!val)
         return rollback();
       if (path.empty()) {
-        doc_->mutations_[idx_] = {val.type(), val.dump()};
+        doc_->edit_().mutations_[idx_] = {val.type(), val.dump()};
         doc_->last_dump_size_ = 0;
         continue;
       }
@@ -8234,7 +8259,7 @@ inline bool Value::patch(const Value &patch_array) {
       if (!val || !at(path).is_valid())
         return rollback();
       if (path.empty()) {
-        doc_->mutations_[idx_] = {val.type(), val.dump()};
+        doc_->edit_().mutations_[idx_] = {val.type(), val.dump()};
         doc_->last_dump_size_ = 0;
         continue;
       }
@@ -9641,7 +9666,13 @@ struct FastWriter {
   // are copied and checked together, in overlapping blocks (no per-byte loop).
   QBUEM_INLINE bool plain_string(const char *in, size_t n) noexcept {
     if (n > 64) return false;
-    char *d = room(n + 2);
+    char *e = copy_plain(room(n + 2), in, n);
+    if (e) commit(e);
+    return e != nullptr;
+  }
+  // Writes the quoted string at d and returns its end, or nullptr if it needs
+  // escaping. n <= 64.
+  static QBUEM_INLINE char *copy_plain(char *d, const char *in, size_t n) noexcept {
     auto bad = [](uint64_t w) {
       return swar_has_less(w, 0x20) | swar_has_byte(w, '"') | swar_has_byte(w, '\\');
     };
@@ -9671,11 +9702,10 @@ struct FastWriter {
         hit |= c < 0x20 || c == '"' || c == '\\';
       }
     }
-    if (hit) return false; // nothing committed
+    if (hit) return nullptr;
     d[0] = '"';
     o[n] = '"';
-    pos_ += n + 2;
-    return true;
+    return o + n + 1;
   }
 
   void flush() noexcept { s.append(stack_, pos_); pos_ = 0; }
@@ -9708,6 +9738,53 @@ concept JsonWriter = requires(W &w, char c, const char *p, size_t n) {
 template <typename T, typename W>
 concept HasQbuemJsonFW = requires(W &w, const T &t) { qbuem_json_append_fw(w, t); };
 
+// Formats an arithmetic value at |buf| (40 bytes) and returns the end.
+template <typename T> QBUEM_INLINE char *put_number_(char *buf, T in) noexcept {
+  if constexpr (std::is_same_v<T, bool>) {
+    std::memcpy(buf, in ? "true\0" : "false", 5);
+    return buf + 5 - in;
+  } else if constexpr (std::is_floating_point_v<T>) {
+    return qj_nc::to_chars(buf, static_cast<double>(in)); // NaN and Inf give null
+  } else if constexpr (std::is_unsigned_v<T>) {
+    if constexpr (sizeof(T) <= 4) return qj_nc::to_chars(buf, static_cast<uint32_t>(in));
+    else                          return qj_nc::to_chars(buf, static_cast<uint64_t>(in));
+  } else {
+    if constexpr (sizeof(T) <= 4) return qj_nc::to_chars(buf, static_cast<int32_t>(in));
+    else                          return qj_nc::to_chars(buf, static_cast<int64_t>(in));
+  }
+}
+
+template <typename W, typename T> void append_json(W &out, const T &in);
+
+// One struct member: |key| is the literal "key": with quotes and colon. Numbers
+// and short strings go out with their key and comma behind one capacity check.
+template <size_t N, typename T>
+QBUEM_INLINE void append_field_(FastWriter &w, const char (&key)[N], const T &in) {
+  constexpr size_t len = N - 1;
+  if constexpr (len <= 256 && std::is_arithmetic_v<T>) {
+    char *d = w.room(len + 41);
+    std::memcpy(d, key, len);
+    d = put_number_(d + len, in);
+    *d++ = ',';
+    w.commit(d);
+    return;
+  } else if constexpr (len <= 256 && (std::is_same_v<T, std::string> ||
+                                      std::is_same_v<T, std::string_view>)) {
+    if (in.size() <= 64) {
+      char *d = w.room(len + 67);
+      std::memcpy(d, key, len);
+      if (char *e = FastWriter::copy_plain(d + len, in.data(), in.size())) {
+        *e++ = ',';
+        w.commit(e);
+        return;
+      }
+    }
+  }
+  w.write(key, len);
+  append_json(w, in);
+  w.put(',');
+}
+
 // ── append_json — zero-allocation concept-dispatched streaming ─────────────
 
 template <typename W, typename T> void append_json(W &out, const T &in) {
@@ -9724,25 +9801,14 @@ template <typename W, typename T> void append_json(W &out, const T &in) {
     char local[24];
     char *buf = local;
     if constexpr (std::is_same_v<W, FastWriter>) buf = out.room(sizeof local);
-    char *ep;
-    if constexpr (std::is_same_v<std::remove_cvref_t<T>, bool>) {
-      // bool is_integral but handled above — unreachable
-      ep = buf;
-    } else if constexpr (std::is_unsigned_v<T>) {
-      if constexpr (sizeof(T) <= 4) ep = qj_nc::to_chars(buf, static_cast<uint32_t>(in));
-      else                          ep = qj_nc::to_chars(buf, static_cast<uint64_t>(in));
-    } else {
-      if constexpr (sizeof(T) <= 4) ep = qj_nc::to_chars(buf, static_cast<int32_t>(in));
-      else                          ep = qj_nc::to_chars(buf, static_cast<int64_t>(in));
-    }
+    char *ep = put_number_(buf, in);
     if constexpr (std::is_same_v<W, FastWriter>) out.commit(ep);
     else json_write(out, buf, static_cast<size_t>(ep - buf));
   } else if constexpr (std::is_floating_point_v<T>) {
     char local[40];
     char *buf = local;
     if constexpr (std::is_same_v<W, FastWriter>) buf = out.room(sizeof local);
-    // qj_nc::to_chars handles NaN/Inf → "null" internally
-    char *ep = qj_nc::to_chars(buf, static_cast<double>(in));
+    char *ep = put_number_(buf, in);
     if constexpr (std::is_same_v<W, FastWriter>) out.commit(ep);
     else json_write(out, buf, static_cast<size_t>(ep - buf));
   } else if constexpr (std::is_same_v<T, std::string> ||
@@ -10399,6 +10465,14 @@ QBUEM_INLINE bool cbor_key_matches(std::string_view key, const char (&name)[M]) 
   else                  return key == std::string_view(name, L);
 }
 
+// Position of |name| in a registered field list.
+template <size_t N>
+consteval unsigned key_index_(const std::string_view (&names)[N], std::string_view name) {
+  unsigned i = 0;
+  while (names[i] != name) ++i;
+  return i;
+}
+
 // ── Per-field helpers for QBUEM_JSON_FIELDS
 
 // Finds members for from_qbuem_json. Fields usually arrive in declaration order,
@@ -10572,14 +10646,65 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
     }                                                                          \
   }
 
+#define QBUEM_JSON_DETAIL_DIRECT_TYPE(f)                                        \
+  &&_f(::std::type_identity<decltype(::std::declval<_T &>().QBUEM_FIELD_CPP(f))>{})
+#define QBUEM_JSON_DETAIL_DIRECT_NAME(f) ::std::string_view(QBUEM_FIELD_KEY(f)),
+#define QBUEM_JSON_DETAIL_DIRECT_ORDERED(f)                                     \
+  {                                                                            \
+    static constexpr char _bj_k[] = "\"" QBUEM_FIELD_KEY(f) "\":";             \
+    if (_r.key_is(p, _bj_k)) {                                                 \
+      constexpr unsigned _bj_i =                                               \
+          ::qbuem::json::detail::key_index_(_bj_names, QBUEM_FIELD_KEY(f));    \
+      if (!(p = _r.field(p + sizeof(_bj_k) - 1, obj.QBUEM_FIELD_CPP(f))))      \
+        return nullptr;                                                        \
+      _seen |= ::std::uint64_t(1) << _bj_i;                                    \
+      p = _r.space(p);                                                         \
+      if (*p != ',') return _r.close_object(p);                                \
+      p = _r.space(p + 1);                                                     \
+    }                                                                          \
+  }
+#define QBUEM_JSON_DETAIL_DIRECT_CASE(f)                                        \
+  case ::qbuem::json::detail::fast_key_hash_ce(QBUEM_FIELD_KEY(f)): {          \
+    constexpr unsigned _bj_i =                                                 \
+        ::qbuem::json::detail::key_index_(_bj_names, QBUEM_FIELD_KEY(f));      \
+    if (!::qbuem::json::detail::key_matches_hash_(_key, QBUEM_FIELD_KEY(f)))   \
+      p = _r.skip(p);                                                          \
+    else if (!_r.first(_seen, _bj_i))                                          \
+      return nullptr;                                                          \
+    else                                                                       \
+      p = _r.field(p, obj.QBUEM_FIELD_CPP(f));                                 \
+    break;                                                                     \
+  }
+
+// Body of the DirectReader hook: fields in declaration order first, then a
+// switch on the key hash for whatever is left. Returns the byte after '}'.
+#define QBUEM_JSON_DETAIL_DIRECT_BODY(...)                                      \
+  static constexpr ::std::string_view _bj_names[] = {                          \
+      QBUEM_FOR_EACH(QBUEM_JSON_DETAIL_DIRECT_NAME, __VA_ARGS__)};             \
+  ::std::uint64_t _seen = 0;                                                   \
+  QBUEM_FOR_EACH(QBUEM_JSON_DETAIL_DIRECT_ORDERED, __VA_ARGS__)                \
+  for (;;) {                                                                   \
+    ::std::string_view _key;                                                   \
+    if (!(p = _r.key(p, _key))) return nullptr;                                \
+    switch (::qbuem::json::detail::fast_key_hash(_key)) {                      \
+      QBUEM_FOR_EACH(QBUEM_JSON_DETAIL_DIRECT_CASE, __VA_ARGS__)               \
+    default:                                                                   \
+      p = _r.skip(p);                                                          \
+      break;                                                                   \
+    }                                                                          \
+    if (!p) return nullptr;                                                    \
+    p = _r.space(p);                                                           \
+    if (*p != ',') return _r.close_object(p);                                  \
+    p = _r.space(p + 1);                                                       \
+  }
+
 // QBUEM_JSON_DETAIL_APPEND_FW — FastWriter path: zero std::string overhead
 #define QBUEM_JSON_DETAIL_APPEND_FW(f)                                         \
   {                                                                            \
     static constexpr char _bj_kf[] = "\"" QBUEM_FIELD_KEY(f) "\":";           \
-    _bj_fw.write(_bj_kf, sizeof(_bj_kf) - 1);                                 \
-  }                                                                            \
-  ::qbuem::json::detail::append_json(_bj_fw, obj.QBUEM_FIELD_CPP(f));         \
-  _bj_fw.put(',');
+    ::qbuem::json::detail::append_field_(_bj_fw, _bj_kf,                       \
+                                         obj.QBUEM_FIELD_CPP(f));              \
+  }
 
 // QBUEM_JSON_DETAIL_APPEND_CBOR — one CBOR map entry: text key + value
 #define QBUEM_JSON_DETAIL_APPEND_CBOR(f)                                       \
@@ -10621,6 +10746,14 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
   }
 
 #define QBUEM_JSON_FIELDS(Type, ...)                                           \
+  template <typename _F, typename _T = Type>                                   \
+  consteval bool qbuem_json_direct_types_(const Type *, _F _f) {               \
+    return true QBUEM_FOR_EACH(QBUEM_JSON_DETAIL_DIRECT_TYPE, __VA_ARGS__);    \
+  }                                                                            \
+  template <typename _R>                                                       \
+  const char *qbuem_json_read_direct_(_R &_r, const char *p, Type &obj) {      \
+    QBUEM_JSON_DETAIL_DIRECT_BODY(__VA_ARGS__)                                 \
+  }                                                                            \
   /* Fast dispatch on pre-computed key hash — primary hot path */              \
   inline void nexus_pulse_h(uint64_t _h, ::std::string_view _key,             \
                             const char *&p, const char *end, Type &obj) {      \
@@ -10724,6 +10857,17 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
 // heads and the type spelling differ — every per-field detail macro is shared).
 // Keep the two in sync if the generated function set changes.
 #define QBUEM_JSON_FIELDS_TPL(TParams, Type, ...)                              \
+  template <QBUEM_DETAIL_UNPAREN TParams, typename _F,                         \
+            typename _T = QBUEM_DETAIL_UNPAREN Type>                           \
+  consteval bool qbuem_json_direct_types_(const QBUEM_DETAIL_UNPAREN Type *,   \
+                                          _F _f) {                             \
+    return true QBUEM_FOR_EACH(QBUEM_JSON_DETAIL_DIRECT_TYPE, __VA_ARGS__);    \
+  }                                                                            \
+  template <QBUEM_DETAIL_UNPAREN TParams, typename _R>                         \
+  const char *qbuem_json_read_direct_(_R &_r, const char *p,                   \
+                                      QBUEM_DETAIL_UNPAREN Type &obj) {        \
+    QBUEM_JSON_DETAIL_DIRECT_BODY(__VA_ARGS__)                                 \
+  }                                                                            \
   template <QBUEM_DETAIL_UNPAREN TParams>                                      \
   inline void nexus_pulse_h(uint64_t _h, ::std::string_view _key,             \
                             const char *&p, const char *end,                  \
@@ -11534,6 +11678,29 @@ template <typename T> void from_json_direct_value_(const char *&p, const char *e
       if (nexus_strict_mode()) nexus_type_error("array", p, end);
       else skip_direct(p, end);
     }
+  } else if constexpr (JsonDetailSet<T> || JsonDetailFixedArr<T>) {
+    [[maybe_unused]] NexusDepthGuardFor<typename T::value_type> _g;
+    detail::ws(p, end);
+    if (p < end && *p == '[') {
+      ++p;
+      detail::ws(p, end);
+      if constexpr (JsonDetailSet<T>) out.clear();
+      [[maybe_unused]] size_t i = 0;
+      while (p < end && *p != ']') {
+        const char *before = p;
+        typename T::value_type item{};
+        from_json_direct(p, end, item);
+        if constexpr (JsonDetailSet<T>) out.insert(std::move(item));
+        else if (i < std::tuple_size_v<T>) out[i++] = std::move(item);
+        detail::ws(p, end);
+        if (p < end && *p == ',') { ++p; detail::ws(p, end); }
+        if (p == before) break; // guarantee forward progress
+      }
+      if (p < end) ++p;
+    } else {
+      if (nexus_strict_mode()) nexus_type_error("array", p, end);
+      else skip_direct(p, end);
+    }
   } else if constexpr (ReflectableAggregate<T>) {
     // Macro-free nested aggregate: recurse via the same streaming fill (its keys
     // route through nexus_reflect_pulse_). Placed AFTER the container branches so
@@ -11609,6 +11776,515 @@ template <typename T> inline void NexusScanner::fill(T &obj) {
 
 } // namespace json::detail
 
+// ============================================================================
+// DirectReader: strict, tape-free typed reader behind read / fuse / fuse_strict
+// ============================================================================
+//
+// Accepts only well-formed RFC 8259 input whose values fit the C++ types; then its
+// result is what the relaxed paths would produce. For anything else it reports
+// failure and the caller starts over on those paths, which own the lenient
+// behaviour and the diagnostics.
+//
+// Every function takes the position and returns the new one (nullptr = rejected),
+// so the position stays in a register.
+namespace json::detail {
+
+enum class DirectMode {
+  Read,  // duplicate fields: the first one wins, as in the DOM
+  Fuse,  // duplicate fields: the last one wins
+  Strict // as Fuse, and null is an error unless the field is a std::optional
+};
+
+struct DirectTypeProbe_ {
+  template <typename U> constexpr bool operator()(std::type_identity<U>) const {
+    return true;
+  }
+};
+template <typename T>
+concept HasDirectFields = requires(const T *t) {
+  qbuem_json_direct_types_(t, DirectTypeProbe_{});
+};
+template <typename T>
+concept JsonDetailContainer = JsonDetailSeq<T> || JsonDetailSet<T> || JsonDetailMap<T> ||
+                              JsonDetailFixedArr<T> || JsonDetailTuple<T>;
+
+// True if DirectReader covers T and everything inside it. A type with a
+// hand-written hook must go through that hook. |Seen| stops recursive types.
+template <typename T, typename... Seen> consteval bool direct_ok_() {
+  if constexpr ((std::is_same_v<T, Seen> || ...)) {
+    return true;
+  } else if constexpr (std::is_same_v<T, std::nullptr_t> || std::is_arithmetic_v<T> ||
+                       std::is_enum_v<T> || std::is_same_v<T, std::string>) {
+    return true;
+  } else if constexpr (JsonDetailOptional<T>) {
+    return direct_ok_<typename T::value_type, Seen...>();
+  } else if constexpr (JsonDetailContainer<T>) {
+    if constexpr (HasNexusPulse<T> || HasFromQbuemJson<T>) return false;
+    else if constexpr (JsonDetailMap<T>)
+      return direct_ok_<typename T::mapped_type, Seen...>();
+    else if constexpr (JsonDetailTuple<T>)
+      return []<size_t... I>(std::index_sequence<I...>) {
+        return (direct_ok_<std::tuple_element_t<I, T>, Seen...>() && ...);
+      }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    else
+      return direct_ok_<typename T::value_type, Seen...>();
+  } else if constexpr (HasDirectFields<T>) {
+    return qbuem_json_direct_types_(
+        static_cast<const T *>(nullptr), []<typename U>(std::type_identity<U>) {
+          return direct_ok_<U, T, Seen...>();
+        });
+  } else if constexpr (HasNexusPulse<T> || HasFromQbuemJson<T>) {
+    return false;
+  } else if constexpr (ReflectableAggregate<T>) {
+    if constexpr (refl::field_count<T>() == 0 || refl::field_count<T>() > 64) return false;
+    else
+      return []<size_t... I>(std::index_sequence<I...>) {
+        using P = decltype(refl::field_ptrs(std::declval<T &>()));
+        return (direct_ok_<std::remove_pointer_t<std::tuple_element_t<I, P>>, T,
+                           Seen...>() && ...);
+      }(std::make_index_sequence<refl::field_count<T>()>{});
+  } else {
+    return false;
+  }
+}
+
+template <DirectMode M> class DirectReader : StrictScan {
+  uint32_t depth_ = 0;
+  std::string key_; // decoded form of a key written with escapes
+
+  // Containers may end on the last byte of the input; below the root something
+  // must follow. |p| is the byte after the closing bracket.
+  QBUEM_INLINE const char *closed(const char *p) noexcept {
+    --depth_;
+    return p;
+  }
+
+public:
+  template <typename T> bool run(std::string_view json, T &out) {
+    if constexpr (JsonDetailContainer<T> || HasDirectFields<T> ||
+                  ReflectableAggregate<T>) {
+      const char *p = open(json);
+      return p != nullptr && nested(p, out) == lim_;
+    } else {
+      return false; // scalar root
+    }
+  }
+
+  // ── Interface of the generated field readers ──────────────────────────────
+  QBUEM_INLINE const char *space(const char *p) const noexcept {
+    ws(p);
+    return p;
+  }
+  // |quoted| is the literal "key": with quotes and colon.
+  template <size_t N>
+  QBUEM_INLINE bool key_is(const char *p, const char (&quoted)[N]) const noexcept {
+    return static_cast<size_t>(lim_ - p) >= N && std::memcmp(p, quoted, N - 1) == 0;
+  }
+  QBUEM_INLINE const char *close_object(const char *p) const noexcept {
+    return *p == '}' ? p + 1 : nullptr;
+  }
+  // Key, colon and surrounding space.
+  QBUEM_INLINE const char *key(const char *p, std::string_view &out) {
+    if (QBUEM_UNLIKELY(*p != '"')) return nullptr;
+    const char *s = p + 1;
+    p = plain(s);
+    if (QBUEM_LIKELY(p < lim_ && *p == '"')) {
+      out = std::string_view(s, static_cast<size_t>(p - s));
+      ++p;
+    } else {
+      if (!(p = string(s, key_))) return nullptr;
+      out = key_;
+    }
+    ws(p);
+    if (QBUEM_UNLIKELY(*p != ':')) return nullptr;
+    return space(p + 1);
+  }
+  QBUEM_INLINE bool first(uint64_t &seen, unsigned i) const noexcept {
+    if constexpr (M == DirectMode::Strict) return true;
+    const bool again = (seen >> i & 1) != 0;
+    seen |= uint64_t(1) << i;
+    return !again;
+  }
+  // The value of a struct member registered with QBUEM_JSON_FIELDS.
+  template <typename T> QBUEM_INLINE const char *field(const char *p, T &out) {
+    ws(p);
+    if constexpr (!JsonDetailOptional<T> && !std::is_same_v<T, std::nullptr_t>) {
+      if (QBUEM_UNLIKELY(*p == 'n')) { // null leaves the member alone
+        // The relaxed scanner throws for a nested struct; leave that to it.
+        constexpr bool kStruct = !JsonDetailContainer<T> &&
+                                 (HasDirectFields<T> || ReflectableAggregate<T>);
+        if constexpr (M == DirectMode::Strict || (M == DirectMode::Fuse && kStruct))
+          return nullptr;
+        return literal(p);
+      }
+    }
+    return value(p, out);
+  }
+  const char *skip(const char *p) noexcept {
+    if (*p == '"') {
+      p = string_end(p + 1);
+      return p ? p + 1 : nullptr;
+    }
+    if (*p == '-' || is_digit(*p)) {
+      bool integer;
+      return number_end(p, integer);
+    }
+    if (*p != '{' && *p != '[') return literal(p);
+    const bool object = *p == '{';
+    const char close = object ? '}' : ']';
+    if (++depth_ > kMaxDepth) return nullptr;
+    ws(++p);
+    if (*p != close) {
+      for (;;) {
+        if (object) {
+          if (*p != '"' || !(p = string_end(p + 1))) return nullptr;
+          ws(++p);
+          if (*p != ':') return nullptr;
+          ws(++p);
+        }
+        if (!(p = skip(p))) return nullptr;
+        ws(p);
+        if (*p != ',') break;
+        ws(++p);
+      }
+      if (*p != close) return nullptr;
+    }
+    p = closed(p + 1);
+    return p < lim_ ? p : nullptr;
+  }
+
+private:
+  QBUEM_INLINE const char *literal(const char *p) const noexcept {
+    const uint32_t n = literal_len(p);
+    return n ? p + n : nullptr;
+  }
+
+  // p is just past the opening quote; returns the byte after the closing one.
+  QBUEM_NOINLINE const char *string(const char *p, std::string &out) {
+    const char *s = p;
+    p = plain(p);
+    if (QBUEM_UNLIKELY(p >= lim_)) return nullptr;
+    if (QBUEM_LIKELY(*p == '"')) {
+      out.assign(s, static_cast<size_t>(p - s));
+      return p + 1;
+    }
+    out.assign(s, static_cast<size_t>(p - s));
+    // Escapes and multibyte characters: check, decode and copy in one pass.
+    // |buf| always has room for one more step (at most 8 bytes).
+    char buf[512];
+    char *d = buf;
+    for (;;) {
+      if (QBUEM_UNLIKELY(d > buf + sizeof(buf) - 16)) {
+        out.append(buf, static_cast<size_t>(d - buf));
+        d = buf;
+      }
+      if (QBUEM_LIKELY(lim_ - p >= 8)) { // copy up to the next special byte
+        uint64_t w;
+        std::memcpy(&w, p, 8);
+        std::memcpy(d, &w, 8);
+        constexpr uint64_t k01 = 0x0101010101010101ULL, k80 = 0x8080808080808080ULL;
+        const uint64_t q = w ^ (k01 * '"'), b = w ^ (k01 * '\\');
+        const uint64_t hit =
+            ((w - k01 * 0x20) | (q - k01) | (b - k01) | w) & k80;
+        // Borrows and the missing "& ~w" only blur bytes above the first hit, and
+        // bytes of 0xA0 and up, which are special anyway.
+        const int n = hit ? static_cast<int>(QBUEM_CTZ(hit) >> 3) : 8;
+        p += n;
+        d += n;
+        if (n == 8) continue;
+      } else if (p >= lim_) {
+        return nullptr;
+      } else if (!is_special(*p)) {
+        *d++ = *p++;
+        continue;
+      }
+      if (*p == '"') {
+        out.append(buf, static_cast<size_t>(d - buf));
+        return p + 1;
+      }
+      const char *e = special(p); // validates
+      if (QBUEM_UNLIKELY(e == nullptr)) return nullptr;
+      if (*p != '\\') { // a run of multibyte characters
+        out.append(buf, static_cast<size_t>(d - buf));
+        out.append(p, static_cast<size_t>(e - p));
+        d = buf;
+        p = e;
+        continue;
+      }
+      if (p[1] != 'u') {
+        static constexpr auto kDecoded = [] {
+          std::array<char, 256> t{};
+          t['"'] = '"'; t['\\'] = '\\'; t['/'] = '/'; t['b'] = '\b';
+          t['f'] = '\f'; t['n'] = '\n'; t['r'] = '\r'; t['t'] = '\t';
+          return t;
+        }();
+        *d++ = kDecoded[static_cast<unsigned char>(p[1])];
+        p = e;
+        continue;
+      }
+      unsigned cp = hex4(p + 2);
+      p = e;
+      if (cp >= 0xD800 && cp <= 0xDFFF) { // see json_unescape_to for U+FFFD
+        unsigned lo = 0;
+        if (cp <= 0xDBFF && p[0] == '\\' && p[1] == 'u' && (e = special(p)))
+          lo = hex4(p + 2);
+        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+          cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+          p = e;
+        } else {
+          cp = 0xFFFD;
+        }
+      }
+      d = put_utf8(d, cp);
+    }
+  }
+  static unsigned hex4(const char *p) noexcept { // digits already validated
+    unsigned v = 0;
+    for (int i = 0; i < 4; ++i) {
+      const unsigned c = static_cast<unsigned char>(p[i]);
+      v = v << 4 | (c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+    }
+    return v;
+  }
+  static char *put_utf8(char *d, unsigned cp) noexcept {
+    if (cp < 0x80) {
+      *d++ = static_cast<char>(cp);
+      return d;
+    }
+    if (cp < 0x800) {
+      *d++ = static_cast<char>(0xC0 | cp >> 6);
+    } else {
+      if (cp < 0x10000) {
+        *d++ = static_cast<char>(0xE0 | cp >> 12);
+      } else {
+        *d++ = static_cast<char>(0xF0 | cp >> 18);
+        *d++ = static_cast<char>(0x80 | (cp >> 12 & 0x3F));
+      }
+      *d++ = static_cast<char>(0x80 | (cp >> 6 & 0x3F));
+    }
+    *d++ = static_cast<char>(0x80 | (cp & 0x3F));
+    return d;
+  }
+
+  template <typename T>
+  QBUEM_INLINE const char *integer(const char *p, T &out) const noexcept {
+    const bool neg = std::is_signed_v<T> && *p == '-';
+    p += neg;
+    const char *const s = p;
+    uint64_t v = 0;
+    while (is_digit(*p)) v = v * 10 + static_cast<unsigned char>(*p++ - '0');
+    const ptrdiff_t n = p - s;
+    if (QBUEM_UNLIKELY(n == 0 || (n > 1 && *s == '0') || *p == '.' ||
+                       (*p | 0x20) == 'e'))
+      return nullptr;
+    if (QBUEM_UNLIKELY(n > 18)) { // v may have wrapped
+      T t{};
+      const auto [end, ec] = std::from_chars(s - neg, p, t);
+      if (ec != std::errc{}) return nullptr;
+      out = t;
+      return p;
+    }
+    if (QBUEM_UNLIKELY(v > static_cast<uint64_t>(std::numeric_limits<T>::max()) + neg))
+      return nullptr;
+    out = static_cast<T>(neg ? -static_cast<int64_t>(v) : static_cast<int64_t>(v));
+    return p;
+  }
+
+  template <typename T>
+  QBUEM_INLINE const char *real(const char *p, T &out) const noexcept {
+    // parse_f64 is lenient, so check the places where the grammar is narrower.
+    const char *q = p + (*p == '-');
+    if (QBUEM_UNLIKELY(!is_digit(*q) || (*q == '0' && is_digit(q[1])))) return nullptr;
+    while (is_digit(*++q)) {}
+    if (QBUEM_UNLIKELY(*q == '.' && !is_digit(q[1]))) return nullptr;
+    const char *stop = p;
+    out = static_cast<T>(qj_nc::parse_f64(p, lim_, &stop));
+    return QBUEM_LIKELY(is_digit(stop[-1])) ? stop : nullptr;
+  }
+
+  // Any value that is not the root. Expects p at its first byte.
+  template <typename T> QBUEM_INLINE const char *value(const char *p, T &out) {
+    if constexpr (std::is_same_v<T, std::nullptr_t>) {
+      return skip(p);
+    } else if constexpr (std::is_same_v<T, bool>) {
+      const uint32_t n = literal_len(p);
+      if (QBUEM_UNLIKELY(n == 0 || *p == 'n')) return nullptr;
+      out = *p == 't';
+      return p + n;
+    } else if constexpr (JsonDetailStringEnum<T>) {
+      std::string name;
+      if (*p != '"' || !(p = string(p + 1, name))) return nullptr;
+      T e{};
+      if (qbuem_enum_from_string(name, e)) out = e;
+      else if constexpr (M == DirectMode::Strict) return nullptr;
+      return p;
+    } else if constexpr (std::is_enum_v<T>) {
+      std::underlying_type_t<T> u{};
+      p = value(p, u);
+      if (p) out = static_cast<T>(u);
+      return p;
+    } else if constexpr (std::is_floating_point_v<T>) {
+      return real(p, out);
+    } else if constexpr (std::is_integral_v<T>) {
+      return integer(p, out);
+    } else if constexpr (std::is_same_v<T, std::string>) {
+      return QBUEM_LIKELY(*p == '"') ? string(p + 1, out) : nullptr;
+    } else if constexpr (JsonDetailOptional<T>) {
+      if (*p == 'n') {
+        out.reset();
+        return literal(p);
+      }
+      return value(p, out.emplace());
+    } else {
+      p = nested(p, out);
+      return QBUEM_LIKELY(p < lim_) ? p : nullptr; // nullptr stays nullptr
+    }
+  }
+
+  // [ element, ... ]: |each|(p) reads one element.
+  template <typename Fn>
+  QBUEM_INLINE const char *elements(const char *p, Fn &&each) {
+    for (;;) {
+      if (QBUEM_UNLIKELY(!(p = each(p)))) return nullptr;
+      ws(p);
+      if (*p != ',') break;
+      ws(++p);
+    }
+    return QBUEM_LIKELY(*p == ']') ? closed(p + 1) : nullptr;
+  }
+
+  template <typename T> const char *nested(const char *p, T &out) {
+    constexpr bool kObject = !JsonDetailContainer<T> || JsonDetailMap<T>;
+    if (QBUEM_UNLIKELY(*p != (kObject ? '{' : '[') || ++depth_ > kMaxDepth))
+      return nullptr;
+    ws(++p);
+    if constexpr (requires { out.clear(); } && JsonDetailContainer<T>) out.clear();
+    if constexpr (kObject) {
+      if (QBUEM_UNLIKELY(*p == '}')) return closed(p + 1);
+      if constexpr (JsonDetailMap<T>) {
+        for (;;) {
+          std::string k;
+          if (*p != '"' || !(p = string(p + 1, k))) return nullptr;
+          ws(p);
+          if (*p != ':') return nullptr;
+          ws(++p);
+          typename T::mapped_type v{};
+          if (!(p = value(p, v))) return nullptr;
+          out.emplace(std::move(k), std::move(v)); // first duplicate wins
+          ws(p);
+          if (*p != ',') break;
+          ws(++p);
+        }
+        p = close_object(p);
+      } else if constexpr (HasDirectFields<T>) {
+        p = qbuem_json_read_direct_(*this, p, out);
+      } else {
+        p = reflected(p, out);
+      }
+      --depth_;
+      return p;
+    } else {
+      if constexpr (JsonDetailTuple<T>) {
+        if (*p == ']') return std::tuple_size_v<T> == 0 ? closed(p + 1) : nullptr;
+        const bool ok = std::apply(
+            [&](auto &...args) {
+              size_t left = sizeof...(args);
+              return ((p = value(p, args), p && (ws(p), --left == 0 || *p == ',') &&
+                                               (left == 0 || (ws(++p), true))) &&
+                      ...);
+            },
+            out);
+        return ok && *p == ']' ? closed(p + 1) : nullptr;
+      } else if (*p == ']') {
+        return closed(p + 1);
+      } else if constexpr (JsonDetailSeq<T>) {
+        if constexpr (sizeof(typename T::value_type) <= 128 &&
+                      requires { out.capacity(); out.reserve(size_t{4}); }) {
+          if (out.capacity() == 0) out.reserve(4); // skip the 1 -> 2 -> 4 steps
+        }
+        return elements(p, [&](const char *q) {
+          if constexpr (requires { requires std::is_same_v<decltype(out.emplace_back()),
+                                                           typename T::value_type &>; }) {
+            return value(q, out.emplace_back());
+          } else { // e.g. std::vector<bool>
+            typename T::value_type item{};
+            q = value(q, item);
+            out.push_back(std::move(item));
+            return q;
+          }
+        });
+      } else if constexpr (JsonDetailSet<T>) {
+        return elements(p, [&](const char *q) {
+          typename T::value_type item{};
+          q = value(q, item);
+          if (q) out.insert(std::move(item));
+          return q;
+        });
+      } else {
+        size_t i = 0;
+        return elements(p, [&](const char *q) {
+          return i < std::tuple_size_v<T> ? value(q, out[i++]) : skip(q);
+        });
+      }
+    }
+  }
+
+  // Macro-free aggregates: the same two steps as QBUEM_JSON_DETAIL_DIRECT_BODY.
+  template <typename T> const char *reflected(const char *p, T &obj) {
+    const auto ptrs = refl::field_ptrs(obj);
+    uint64_t seen = 0;
+    enum { kNext, kDone } state = kNext;
+    auto member = [&](const char *q, auto &f) {
+      // The DOM path reports null here; leave that to it.
+      if constexpr (M == DirectMode::Read) return value(space(q), f);
+      else return field(q, f);
+    };
+    auto next = [&](const char *q) {
+      if (!q) return q;
+      ws(q);
+      if (*q == ',') return space(q + 1);
+      state = kDone;
+      return close_object(q);
+    };
+    return [&]<size_t... I>(std::index_sequence<I...>) -> const char * {
+      auto step = [&]<size_t J>(std::integral_constant<size_t, J>) {
+        static constexpr auto quoted = quoted_name_<T, J>();
+        if (key_is(p, quoted.text)) {
+          p = next(member(p + sizeof(quoted.text) - 1, *std::get<J>(ptrs)));
+          seen |= uint64_t(1) << J;
+        }
+        return p != nullptr && state == kNext;
+      };
+      if (!(step(std::integral_constant<size_t, I>{}) && ...)) return p;
+      for (;;) {
+        std::string_view k;
+        if (!(p = key(p, k))) return nullptr;
+        const uint64_t h = fast_key_hash(k);
+        const bool known =
+            ((h == fast_key_hash_ce_sv(refl::field_name<T, I>()) &&
+              k == refl::field_name<T, I>() &&
+              (p = first(seen, I) ? member(p, *std::get<I>(ptrs)) : nullptr, true)) ||
+             ...);
+        p = next(known ? p : skip(p));
+        if (!p || state == kDone) return p;
+      }
+    }(std::make_index_sequence<refl::field_count<T>()>{});
+  }
+  template <size_t N> struct Quoted_ {
+    char text[N + 4] = {};
+  };
+  template <typename T, size_t I> static consteval auto quoted_name_() {
+    constexpr std::string_view n = refl::field_name<T, I>();
+    Quoted_<n.size()> q;
+    q.text[0] = '"';
+    for (size_t i = 0; i < n.size(); ++i) q.text[i + 1] = n[i];
+    q.text[n.size() + 1] = '"';
+    q.text[n.size() + 2] = ':';
+    return q;
+  }
+};
+} // namespace json::detail
+
 // read / write / fuse helpers
 namespace json::detail {
 // A document for the duration of one read<T>(), reused per thread so that small
@@ -11657,6 +12333,11 @@ public:
 } // namespace json::detail
 
 template <typename T> [[nodiscard]] T read(::std::string_view json) {
+  if constexpr (json::detail::direct_ok_<T>()) {
+    T obj{};
+    if (json::detail::DirectReader<json::detail::DirectMode::Read>().run(json, obj))
+      [[likely]] return obj;
+  }
   json::detail::ReadDocument doc;
   T obj{};
   {
@@ -11686,7 +12367,17 @@ template <typename T> [[nodiscard]] T read_strict(::std::string_view json) {
   return obj;
 }
 
+template <typename T> [[nodiscard]] T fuse_strict(::std::string_view json);
+
 template <typename T> [[nodiscard]] T fuse(::std::string_view json) {
+#ifdef QBUEM_NEXUS_STRICT
+  return fuse_strict<T>(json);
+#endif
+  if constexpr (json::detail::direct_ok_<T>()) {
+    T obj{};
+    if (json::detail::DirectReader<json::detail::DirectMode::Fuse>().run(json, obj))
+      [[likely]] return obj;
+  }
   T obj{};
   json::detail::NexusScanner scanner{json.data(), json.data() + json.size(), json.data()};
   scanner.fill(obj);
@@ -11700,16 +12391,21 @@ template <typename T> [[nodiscard]] T fuse(::std::string_view json) {
 ///
 ///   "Nexus: expected <type>, got <type> at byte offset <N>"
 ///
-/// This is implemented via a thread-local flag so that the same compiled
-/// from_json_direct code is used by both fuse() and fuse_strict() — no
-/// recompilation required.  The flag is always cleared before the call
-/// returns (including on exception), so it is safe to use from multiple
-/// threads simultaneously.
+/// Malformed JSON (RFC 8259) and numbers that do not fit their field are errors
+/// too. Valid input is read by the same single-pass engine as fuse(), at the same
+/// speed; only rejected input is scanned again to produce the message. Safe to use
+/// from multiple threads simultaneously.
 ///
 /// Typical usage: use fuse_strict() during development / unit tests, then
 /// switch to fuse() once the schema is validated.
 /// See docs/guide/nexus-diagnostics.md for a full guide.
 template <typename T> [[nodiscard]] T fuse_strict(::std::string_view json) {
+  if constexpr (json::detail::direct_ok_<T>()) {
+    T obj{};
+    if (json::detail::DirectReader<json::detail::DirectMode::Strict>().run(json, obj))
+      [[likely]] return obj;
+  }
+  // Rejected: the scanner below names the first type mismatch.
   json::detail::nexus_strict_mode() = true;
   try {
     T obj{};
@@ -11721,6 +12417,10 @@ template <typename T> [[nodiscard]] T fuse_strict(::std::string_view json) {
     if (scanner.p != scanner.end)
       json::detail::nexus_type_error("end-of-input", scanner.p, scanner.end,
                                      json.data());
+    // It is lenient about syntax and number ranges, so settle those here.
+    rfc8259::validate(json);
+    if constexpr (json::detail::direct_ok_<T>())
+      throw ::std::runtime_error("Nexus: a number does not fit its field");
     json::detail::nexus_strict_mode() = false;
     return obj;
   } catch (...) {

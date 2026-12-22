@@ -75,9 +75,10 @@ Order a = qbuem::fuse<Order>(json);
 Order b = qbuem::fuse_strict<Order>(json);
 ```
 
-`fuse_strict` sets a thread-local flag before the call and clears it afterwards
-(including on exception), so it is safe to use from multiple threads
-simultaneously.  There is zero overhead on the `fuse<T>()` path.
+`fuse_strict` also rejects malformed JSON (RFC 8259) and numbers that do not fit
+their field.  Valid input takes the same single-pass engine as `fuse<T>()` and costs
+the same; only rejected input is scanned a second time to produce the message.  It is
+safe to use from multiple threads simultaneously.
 
 ### Option B — `QBUEM_NEXUS_STRICT` compile-time macro
 
@@ -379,7 +380,9 @@ Key differences:
 | `std::optional<T>` field receives `null` | Sets to `std::nullopt`; no error (both modes) |
 | `std::optional<T>` field receives wrong non-null type — strict | Throws with type labels and byte offset |
 | Integer overflow / bad digits — `fuse<T>()` | Silent; field is `0` or partial |
-| Integer overflow / bad digits — `fuse_strict<T>()` | Throws `"Nexus: integer parse failed …"` |
+| Integer overflow / fraction in an integer field — `fuse_strict<T>()` | Throws `std::runtime_error` |
+| Malformed JSON (truncated, trailing comma, bad escape …) — `fuse<T>()` | Best effort; keeps what was read |
+| Malformed JSON — `fuse_strict<T>()` | Throws `qbuem::parse_error` with the position, or a type error found first |
 | Unknown JSON field | Always skipped (both modes) |
 | `Value::as<T>()` DOM type mismatch | Always throws |
 | `Value::try_as<T>()` DOM type mismatch | Returns `std::nullopt` |
