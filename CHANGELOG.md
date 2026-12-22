@@ -27,8 +27,15 @@ Windows/MSVC is intentionally unsupported by design.
   AArch64 the relaxed `parse` tries it first, so valid input gets the same speed.
 - Skipping a container is O(1): its start node stores the span. Iteration no longer
   creates a ref-counted temporary per step.
-- `fuse<T>`: integers and escaped strings are read in one pass, sequence elements are
-  parsed in place.
+- `fuse<T>` tries fields in declaration order with a constant comparison before the
+  hash dispatch, reads integers and short strings inline, and parses sequence elements
+  in place. `read<T>` resumes the member search where the last one ended and reuses a
+  per-thread document. A 1.7 KB order on an M1 Pro: `fuse` 3.2 -> 2.1 us, `read`
+  5.9 -> 3.0 us, `write` 1.40 -> 0.86 us.
+- DOM traversal is up to 3x faster. **Note:** the loop variable of `items()` /
+  `elements()` no longer holds a reference to the document. Copying, moving or
+  assigning it does, so stored elements are safe as before; only a value bound directly
+  to `*it` must not outlive the document.
 
 ### Fixed
 - **Doubles are correctly rounded.** Decimals at or next to the midpoint of two

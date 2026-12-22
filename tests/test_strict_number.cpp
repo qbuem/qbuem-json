@@ -102,3 +102,21 @@ TEST(StrictParser, SkipsContainersLargerThanTheStoredSpan) {
     EXPECT_EQ(root["big"].size(), 70000u);
   }
 }
+
+TEST(NumberRounding, WholeWordPathMatchesStrtodForEveryShape) {
+  // 1..5 integer digits, 1..20 fraction digits, with and without bytes to spare.
+  const std::string digits = "98765432109876543210";
+  for (size_t i = 1; i <= 5; ++i)
+    for (size_t f = 1; f <= 20; ++f)
+      for (const char *sign : {"", "-"})
+        for (const char *exp : {"", "e2", "E-7"}) {
+          const std::string lit =
+              sign + digits.substr(0, i) + "." + digits.substr(20 - f) + exp;
+          for (const char *tail : {"]", "                              ]"}) {
+            const std::string json = "[" + lit + tail;
+            qbuem::Document doc;
+            EXPECT_EQ(qbuem::parse(doc, json)[0].as<double>(),
+                      std::strtod(lit.c_str(), nullptr)) << json;
+          }
+        }
+}

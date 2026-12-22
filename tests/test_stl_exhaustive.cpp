@@ -976,3 +976,126 @@ TEST(LargeStructADL, MissingFieldsKeepDefaults) {
   EXPECT_FALSE(e.is_snapshot);
   EXPECT_EQ(e.trader_id, "");
 }
+
+// ── Fast paths of the typed mapping ──────────────────────────────────────────
+struct FastPath {
+  int64_t id = 0;
+  std::string name;
+  double price = 0;
+  std::vector<std::string> tags;
+  std::optional<int> opt;
+};
+QBUEM_JSON_FIELDS(FastPath, id, name, price, tags, opt)
+
+static void expect_fast_path(const FastPath &v, const std::string &json) {
+  EXPECT_EQ(v.id, 7) << json;
+  EXPECT_EQ(v.name, "n") << json;
+  EXPECT_EQ(v.price, 1.25) << json;
+  EXPECT_EQ(v.tags, (std::vector<std::string>{"a", "b"})) << json;
+  EXPECT_EQ(v.opt, std::optional<int>(3)) << json;
+}
+
+TEST(FieldOrder, EveryPermutationSpacingAndUnknownKey) {
+  std::vector<std::string> f = {R"("id":7)", R"("name":"n")", R"("opt":3)",
+                                R"("price":1.25)", R"("tags":["a","b"])"};
+  std::sort(f.begin(), f.end());
+  do {
+    for (const char *sep : {",", ", ", ",\n  ", R"(,"x":{"id":[1,"}"]},)"}) {
+      std::string json = "{";
+      for (size_t i = 0; i < f.size(); ++i) json += (i ? sep : "") + f[i];
+      json += "}";
+      expect_fast_path(qbuem::fuse<FastPath>(json), json);
+      expect_fast_path(qbuem::read<FastPath>(json), json);
+    }
+  } while (std::next_permutation(f.begin(), f.end()));
+}
+
+TEST(FieldOrder, MissingAndDuplicateFields) {
+  const std::string missing = R"({"id":7,"price":1.25})";
+  for (const FastPath &v : {qbuem::fuse<FastPath>(missing), qbuem::read<FastPath>(missing)}) {
+    EXPECT_EQ(v.id, 7);
+    EXPECT_EQ(v.price, 1.25);
+    EXPECT_TRUE(v.name.empty() && v.tags.empty() && !v.opt);
+  }
+  // Documented: the DOM keeps the first duplicate, fuse the last one.
+  const std::string dup = R"({"id":1,"name":"a","id":2,"name":"b"})";
+  EXPECT_EQ(qbuem::read<FastPath>(dup).id, 1);
+  EXPECT_EQ(qbuem::read<FastPath>(dup).name, "a");
+  EXPECT_EQ(qbuem::fuse<FastPath>(dup).id, 2);
+  EXPECT_EQ(qbuem::fuse<FastPath>(dup).name, "b");
+}
+
+TEST(StringWrite, EveryLengthAndSpecialPosition) {
+  // Short strings are copied and checked in overlapping blocks; compare each one
+  // with the reference escaping, across the 1024-byte writer buffer boundary.
+  for (size_t len = 0; len <= 70; ++len) {
+    for (size_t at = 0; at <= len; ++at) {
+      for (const char special : {'"', '\\', '\n', '\x01', '\x1f'}) {
+        std::string s(len, 'x'), want(len, 'x');
+        if (at < len) {
+          s[at] = special;
+          const std::string esc = special == '"'    ? "\\\""
+                                  : special == '\\' ? "\\\\"
+                                  : special == '\n' ? "\\n"
+                                  : special == 1    ? "\\u0001"
+                                                    : "\\u001f";
+          want.replace(at, 1, esc);
+        }
+        const FastPath v{7, s, 1.25, {std::string(900 + len, 'p'), s}, 3};
+        const std::string json = qbuem::write(v);
+        ASSERT_NE(json.find("\"name\":\"" + want + "\""), std::string::npos) << json;
+        ASSERT_NE(json.find(",\"" + want + "\"]"), std::string::npos) << json;
+        ASSERT_EQ(qbuem::fuse<FastPath>(json).name, s);
+      }
+    }
+  }
+}
+
+// read<T> reuses a per-thread document; nested reads and escaping Values must not
+// disturb each other.
+struct Nested {
+  int64_t inner = 0;
+  qbuem::Value kept;
+};
+inline void from_qbuem_json(const qbuem::Value &v, Nested &out) {
+  const std::string text = R"({"id":7,"name":"n","price":1.25,"tags":["a","b"],"opt":3})";
+  expect_fast_path(qbuem::read<FastPath>(text), text); // nested read
+  out.inner = v["n"].as<int64_t>();
+  out.kept = v["list"];
+}
+TEST(ReadDocument, NestedReadsAndEscapingValues) {
+  const std::string json = R"({"n":42,"list":[1,2,3]})";
+  const Nested a = qbuem::read<Nested>(json);
+  const std::string other = R"({"n":43,"list":[9]})";
+  const Nested b = qbuem::read<Nested>(other);
+  EXPECT_EQ(a.inner, 42);
+  EXPECT_EQ(b.inner, 43);
+  EXPECT_EQ(a.kept.dump(), "[1,2,3]");
+  EXPECT_EQ(b.kept.dump(), "[9]");
+}
+
+TEST(ReadDocument, UsableAfterAnException) {
+  EXPECT_THROW((void)qbuem::read<FastPath>("{\"id\":"), std::exception);
+  EXPECT_THROW((void)qbuem::read<FastPath>("{\"id\":\"str\"}"), std::exception);
+  EXPECT_EQ(qbuem::read<FastPath>("{\"id\":5}").id, 5);
+}
+
+TEST(BorrowedValues, StoredElementsKeepTheDocumentAlive) {
+  const std::string json = R"({"a":[10,20,30],"b":{"k":"v"}})";
+  std::vector<qbuem::Value> kept;
+  qbuem::Value assigned;
+  std::map<std::string, qbuem::Value> members;
+  {
+    qbuem::Document doc;
+    const qbuem::Value root = qbuem::parse(doc, json);
+    for (auto x : root["a"].elements()) kept.push_back(x);            // copy
+    for (auto x : root["a"].elements()) kept.push_back(std::move(x)); // move
+    for (const auto &x : root["a"].elements()) assigned = x;          // assign
+    for (auto [k, v] : root.items()) members.emplace(k, v);
+  }
+  ASSERT_EQ(kept.size(), 6u);
+  EXPECT_EQ(kept[1].as<int>(), 20);
+  EXPECT_EQ(kept[5].as<int>(), 30);
+  EXPECT_EQ(assigned.as<int>(), 30);
+  EXPECT_EQ(members["b"]["k"].as<std::string>(), "v");
+}

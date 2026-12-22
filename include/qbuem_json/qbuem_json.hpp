@@ -2396,6 +2396,53 @@ inline double parse_f64(const char *orig, const char *end,
     bool     dropped = false;
     auto digit = [&](const char *q) { return q < end && (unsigned char)(*q - '0') <= 9; };
 
+    // Common shape: up to 3 integer digits, '.', up to 16 fraction digits, nothing
+    // else, with 24 readable bytes. Digit counts come from bit masks, because the
+    // loops below would mispredict on lengths that vary from number to number.
+    if (end - p >= 24) {
+        auto load = [](const char *q) {
+            uint64_t v;
+            std::memcpy(&v, q, 8);
+            return v ^ 0x3030303030303030ULL;
+        };
+        auto count = [](uint64_t v) { // leading digits in the word, 0..8
+            const uint64_t non = ((v + 0x0606060606060606ULL) | v) & 0xF0F0F0F0F0F0F0F0ULL;
+            return non ? (int)(QBUEM_CTZ(non) >> 3) : 8;
+        };
+        auto value = [](uint64_t v, int k) -> uint64_t { // first k digits, k >= 1
+            v <<= 8 * (8 - k);
+            v = v * 10 + (v >> 8);
+            return (uint32_t)((((v & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
+                               (((v >> 16) & 0x000000FF000000FFULL) *
+                                0x0000271000000001ULL)) >> 32);
+        };
+        static constexpr uint64_t kPow10[9] = {1, 10, 100, 1000, 10000, 100000,
+                                               1000000, 10000000, 100000000};
+        const uint64_t iw = load(p);
+        const int      in = count(iw);
+        if (in >= 1 && in <= 3 && p[in] == '.') {
+            const char *f  = p + in + 1;
+            const uint64_t w1 = load(f), w2 = load(f + 8);
+            const int n1 = count(w1);
+            const int n2 = n1 == 8 ? count(w2) : 0;
+            const char *stop_at = f + n1 + n2;
+            const unsigned char c = (unsigned char)*stop_at;
+            if (n1 >= 1 && (unsigned char)(c - '0') > 9 && (c | 0x20) != 'e') {
+                // At most 3 + 16 digits: fits 64 bits, never drops one.
+                uint64_t m = value(iw, in) * kPow10[n1] + value(w1, n1);
+                if (n2) m = m * kPow10[n2] + value(w2, n2);
+                uint64_t bits = 0;
+                if (m == 0 || eisel_lemire_bits(m, -(n1 + n2), bits)) {
+                    if (stop) *stop = stop_at;
+                    bits |= (uint64_t)neg << 63;
+                    double out;
+                    std::memcpy(&out, &bits, sizeof out);
+                    return out;
+                }
+            }
+        }
+    }
+
     while (digit(p) && *p == '0') ++p;
     const char *run = p;
     for (; digit(p) && p - run < 19; ++p) mant = mant * 10 + (unsigned char)(*p - '0');
@@ -2473,6 +2520,19 @@ inline double parse_f64(const char *orig, const char *end,
 // into 0).  This is the safe, production-grade conversion contract.
 template <typename T>
 inline T to_integral_checked(const char *beg, const char *end) {
+  { // up to 18 digits cannot overflow; anything unusual takes the checked path
+    const char *p = beg;
+    const bool neg = std::is_signed_v<T> && p < end && *p == '-';
+    p += neg;
+    const size_t n = static_cast<size_t>(end - p);
+    if (n - 1 < 18) {
+      uint64_t v = 0;
+      while (p < end && static_cast<unsigned char>(*p - '0') <= 9)
+        v = v * 10 + static_cast<unsigned char>(*p++ - '0');
+      if (p == end && v <= static_cast<uint64_t>(std::numeric_limits<T>::max()))
+        return neg ? static_cast<T>(-static_cast<int64_t>(v)) : static_cast<T>(v);
+    }
+  }
   if constexpr (std::is_unsigned_v<T>) {
     uint64_t v = 0;
     auto [ptr, ec] = std::from_chars(beg, end, v);
@@ -2615,49 +2675,72 @@ class Value {
 
 public:
   Value() = default;
-  Value(DocumentState *state, uint32_t idx) : doc_(state), idx_(idx) {
-    if (doc_)
-      doc_->ref();
+  Value(DocumentState *state, uint32_t idx) noexcept : doc_(state), idx_(idx) {
+    acquire_();
   }
-  Value(DocumentView handle, uint32_t idx) : doc_(handle.state()), idx_(idx) {
-    if (doc_)
-      doc_->ref();
+  Value(DocumentView handle, uint32_t idx) noexcept
+      : doc_(handle.state()), idx_(idx) {
+    acquire_();
   }
-  ~Value() {
-    if (doc_)
-      doc_->deref();
-  }
-  Value(const Value &o) : doc_(o.doc_), idx_(o.idx_) {
-    if (doc_)
-      doc_->ref();
-  }
-  Value &operator=(const Value &o) {
+  // Non-owning handle, used for the loop variable of items() / elements(): the
+  // atomic reference count costs more than reading the value. Copying or moving
+  // it yields an owning Value, so storing an element keeps the document alive as
+  // usual; only the loop variable itself relies on the document being iterated.
+  struct Borrow {};
+  Value(Borrow, DocumentState *state, uint32_t idx) noexcept
+      : doc_(state), idx_(idx) {}
+  QBUEM_INLINE ~Value() { release_(); }
+  Value(const Value &o) noexcept : doc_(o.doc_), idx_(o.idx_) { acquire_(); }
+  Value(Value &&o) noexcept : doc_(o.doc_), idx_(o.idx_) { take_(o); }
+  Value &operator=(const Value &o) noexcept {
     if (this != &o) {
-      if (doc_)
-        doc_->deref();
-      doc_ = o.doc_;
-      idx_ = o.idx_;
-      if (doc_)
-        doc_->ref();
+      Value keep(o); // acquire first: o may live in the document released here
+      swap_(keep);
     }
     return *this;
   }
-  Value(Value &&o) noexcept : doc_(o.doc_), idx_(o.idx_) { o.doc_ = nullptr; }
   Value &operator=(Value &&o) noexcept {
     if (this != &o) {
-      if (doc_)
-        doc_->deref();
-      doc_ = o.doc_;
-      idx_ = o.idx_;
-      o.doc_ = nullptr;
+      Value taken(std::move(o));
+      swap_(taken);
     }
     return *this;
   }
 
+private:
+  bool owns_ = false; // fills padding: sizeof(Value) stays 16
+
+  void acquire_() noexcept {
+    if (doc_) {
+      doc_->ref();
+      owns_ = true;
+    }
+  }
+  void release_() noexcept {
+    if (owns_)
+      release_owned_();
+  }
+  QBUEM_NOINLINE void release_owned_() noexcept { doc_->deref(); }
+  void take_(Value &o) noexcept {
+    if (o.owns_) {
+      owns_ = true;
+      o.owns_ = false;
+    } else {
+      acquire_();
+    }
+    o.doc_ = nullptr;
+  }
+  void swap_(Value &o) noexcept {
+    std::swap(doc_, o.doc_);
+    std::swap(idx_, o.idx_);
+    std::swap(owns_, o.owns_);
+  }
+
+public:
   // ── Internal: effective type after mutations ──────────────────────────────
 
 private:
-  TapeNodeType effective_type_() const noexcept {
+  QBUEM_INLINE TapeNodeType effective_type_() const noexcept {
     if (QBUEM_UNLIKELY(!doc_))
       return TapeNodeType::Null;
     if (QBUEM_UNLIKELY(!doc_->deleted_.empty() && doc_->deleted_.count(idx_)))
@@ -2677,46 +2760,46 @@ public:
   /// A default-constructed or missing Value returns false.
   bool is_valid() const noexcept { return doc_ != nullptr; }
 
-  bool is_null() const noexcept {
+  QBUEM_INLINE bool is_null() const noexcept {
     if (!doc_)
       return false;
     return effective_type_() == TapeNodeType::Null;
   }
-  bool is_bool() const noexcept {
+  QBUEM_INLINE bool is_bool() const noexcept {
     if (!doc_)
       return false;
     const auto t = effective_type_();
     return t == TapeNodeType::BooleanTrue || t == TapeNodeType::BooleanFalse;
   }
-  bool is_int() const noexcept {
+  QBUEM_INLINE bool is_int() const noexcept {
     if (!doc_)
       return false;
     return effective_type_() == TapeNodeType::Integer;
   }
-  bool is_double() const noexcept {
+  QBUEM_INLINE bool is_double() const noexcept {
     if (!doc_)
       return false;
     const auto t = effective_type_();
     return t == TapeNodeType::Double || t == TapeNodeType::NumberRaw;
   }
-  bool is_number() const noexcept {
+  QBUEM_INLINE bool is_number() const noexcept {
     if (!doc_)
       return false;
     const auto t = effective_type_();
     return t == TapeNodeType::Integer || t == TapeNodeType::Double ||
            t == TapeNodeType::NumberRaw;
   }
-  bool is_string() const noexcept {
+  QBUEM_INLINE bool is_string() const noexcept {
     if (!doc_)
       return false;
     return effective_type_() == TapeNodeType::StringRaw;
   }
-  bool is_object() const noexcept {
+  QBUEM_INLINE bool is_object() const noexcept {
     if (!doc_)
       return false;
     return effective_type_() == TapeNodeType::ObjectStart;
   }
-  bool is_array() const noexcept {
+  QBUEM_INLINE bool is_array() const noexcept {
     if (!doc_)
       return false;
     return effective_type_() == TapeNodeType::ArrayStart;
@@ -2984,6 +3067,37 @@ public:
     return {};
   }
 
+  // Internal (detail::FieldCursor): calls fn(value) for |key| if present, with a
+  // borrowed handle. |next| is the resume point, see there.
+  template <typename Fn>
+  void with_member_(std::string_view key, uint32_t &next, Fn &fn) const {
+    if (!doc_)
+      return;
+    if (QBUEM_UNLIKELY(!doc_->deleted_.empty() || !doc_->additions_.empty() ||
+                       !doc_->mutations_.empty())) {
+      if (auto v = find(key))
+        fn(*v);
+      return;
+    }
+    const TapeNode *base = doc_->tape.base;
+    if (base[idx_].type() != TapeNodeType::ObjectStart)
+      return;
+    if (next == 0)
+      next = idx_ + 1;
+    const uint32_t size = static_cast<uint32_t>(doc_->tape.size());
+    for (uint32_t i = next; i < size && base[i].type() != TapeNodeType::ObjectEnd;) {
+      const uint32_t after = skip_value_(i + 1);
+      if (base[i].length() == key.size() &&
+          std::memcmp(doc_->source.data() + base[i].offset, key.data(), key.size()) == 0) {
+        if (i == next)
+          next = after;
+        fn(Value(Borrow{}, doc_, i + 1));
+        return;
+      }
+      i = after;
+    }
+  }
+
   // find() — returns optional<Value>; respects deleted keys.
   std::optional<Value> find(std::string_view key) const noexcept {
     if (!is_object())
@@ -3086,49 +3200,13 @@ public:
   //   bool, int64_t (+ all integral types via cast), double (+ float),
   //   std::string, std::string_view
 
-  template <typename T> T as() const {
-    if (!doc_ || (!doc_->deleted_.empty() && doc_->deleted_.count(idx_)))
-      throw std::runtime_error(
-          "qbuem::Value::as: value is missing, invalid, or deleted");
-
-    // Check mutation overlay first — O(1) unordered_map lookup, only paid
-    // when mutations_ is non-empty (guarded by QBUEM_UNLIKELY branch).
-    if (QBUEM_UNLIKELY(!doc_->mutations_.empty())) {
-      auto mit = doc_->mutations_.find(idx_);
-      if (mit != doc_->mutations_.end()) {
-        const MutationEntry &m = mit->second;
-        if constexpr (std::is_same_v<T, bool>) {
-          if (m.type == TapeNodeType::BooleanTrue)
-            return true;
-          if (m.type == TapeNodeType::BooleanFalse)
-            return false;
-          throw std::runtime_error("qbuem::Value::as<bool>: not a boolean");
-        } else if constexpr (std::is_integral_v<T>) {
-          if (m.type != TapeNodeType::Integer)
-            throw std::runtime_error(
-                "qbuem::Value::as<integral>: not an integer");
-          return detail::to_integral_checked<T>(
-              m.data.data(), m.data.data() + m.data.size());
-        } else if constexpr (std::is_floating_point_v<T>) {
-          if (m.type != TapeNodeType::Double && m.type != TapeNodeType::Integer)
-            throw std::runtime_error("qbuem::Value::as<float>: not a number");
-          const char *beg = m.data.data();
-          const char *end = beg + m.data.size();
-          double val = detail::qj_nc::parse_f64(beg, end);
-          return static_cast<T>(val);
-        } else if constexpr (std::is_same_v<T, std::string_view>) {
-          if (m.type != TapeNodeType::StringRaw)
-            throw std::runtime_error(
-                "qbuem::Value::as<string_view>: not a string");
-          return std::string_view(m.data);
-        } else if constexpr (std::is_same_v<T, std::string>) {
-          if (m.type != TapeNodeType::StringRaw)
-            throw std::runtime_error("qbuem::Value::as<string>: not a string");
-          return m.data;
-        }
-      }
+  template <typename T> QBUEM_INLINE T as() const {
+    if (QBUEM_UNLIKELY(!doc_ || !doc_->deleted_.empty() ||
+                       !doc_->mutations_.empty())) {
+      T out{};
+      if (as_overlay_(out))
+        return out;
     }
-
     // No mutation — read from tape (original fast path)
     if constexpr (std::is_same_v<T, bool>) {
       const auto t = doc_->tape[idx_].type();
@@ -3152,7 +3230,8 @@ public:
         throw std::runtime_error("qbuem::Value::as<float>: not a number");
       const TapeNode &nd = doc_->tape[idx_];
       const char *beg = doc_->source.data() + nd.offset;
-      const char *end = beg + nd.length();
+      // The literal delimits itself; the source end allows whole-word loads.
+      const char *end = doc_->source.data() + doc_->source.size();
       double val = detail::qj_nc::parse_f64(beg, end);
       return static_cast<T>(val);
     } else if constexpr (std::is_same_v<T, std::string_view>) {
@@ -3172,6 +3251,54 @@ public:
     }
   }
 
+private:
+  // as<T>() for a missing value or a document with pending edits. Returns false
+  // if this value itself is unedited, i.e. the tape still holds it.
+  template <typename T> QBUEM_NOINLINE bool as_overlay_(T &out) const {
+    if (!doc_ || (!doc_->deleted_.empty() && doc_->deleted_.count(idx_)))
+      throw std::runtime_error(
+          "qbuem::Value::as: value is missing, invalid, or deleted");
+    // Check mutation overlay first — O(1) unordered_map lookup, only paid
+    // when mutations_ is non-empty (guarded by QBUEM_UNLIKELY branch).
+    if (QBUEM_UNLIKELY(!doc_->mutations_.empty())) {
+      auto mit = doc_->mutations_.find(idx_);
+      if (mit != doc_->mutations_.end()) {
+        const MutationEntry &m = mit->second;
+        if constexpr (std::is_same_v<T, bool>) {
+          if (m.type == TapeNodeType::BooleanTrue)
+            { out = true; return true; }
+          if (m.type == TapeNodeType::BooleanFalse)
+            { out = false; return true; }
+          throw std::runtime_error("qbuem::Value::as<bool>: not a boolean");
+        } else if constexpr (std::is_integral_v<T>) {
+          if (m.type != TapeNodeType::Integer)
+            throw std::runtime_error(
+                "qbuem::Value::as<integral>: not an integer");
+          { out = detail::to_integral_checked<T>(
+              m.data.data(), m.data.data() + m.data.size()); return true; }
+        } else if constexpr (std::is_floating_point_v<T>) {
+          if (m.type != TapeNodeType::Double && m.type != TapeNodeType::Integer)
+            throw std::runtime_error("qbuem::Value::as<float>: not a number");
+          const char *beg = m.data.data();
+          const char *end = beg + m.data.size();
+          double val = detail::qj_nc::parse_f64(beg, end);
+          { out = static_cast<T>(val); return true; }
+        } else if constexpr (std::is_same_v<T, std::string_view>) {
+          if (m.type != TapeNodeType::StringRaw)
+            throw std::runtime_error(
+                "qbuem::Value::as<string_view>: not a string");
+          { out = std::string_view(m.data); return true; }
+        } else if constexpr (std::is_same_v<T, std::string>) {
+          if (m.type != TapeNodeType::StringRaw)
+            throw std::runtime_error("qbuem::Value::as<string>: not a string");
+          { out = m.data; return true; }
+        }
+      }
+    }
+    return false;
+  }
+
+public:
   // decoded(): the logical string value with JSON escape sequences DECODED
   // (\" \\ \/ \b \f \n \r \t and \uXXXX, including surrogate pairs → UTF-8).
   // Unlike as<std::string>() (which returns the raw on-the-wire slice), this
@@ -3915,7 +4042,7 @@ public:
   // Shared skip helper — delegates to the canonical skip_value_() instance
   // method. Static so iterator classes (defined before their parent Value
   // closes) can call it.
-  static uint32_t skip_val_s_(DocumentState *doc, uint32_t i) noexcept {
+  static QBUEM_INLINE uint32_t skip_val_s_(DocumentState *doc, uint32_t i) noexcept {
     if (QBUEM_UNLIKELY(!doc))
       return i;
     const uint32_t tsz = static_cast<uint32_t>(doc->tape.size());
@@ -3929,6 +4056,14 @@ public:
       return i + 1;
     if (const uint32_t span = base[i].length(); QBUEM_LIKELY(span != 0))
       return i + span;
+    return skip_large_(base, tsz, i);
+  }
+  // A container of more than 65535 nodes: hop over its children.
+  static QBUEM_NOINLINE uint32_t skip_large_(const TapeNode *base, uint32_t tsz,
+                                             uint32_t i) noexcept {
+    auto is_open = [](TapeNodeType t) {
+      return t == TapeNodeType::ObjectStart || t == TapeNodeType::ArrayStart;
+    };
     int depth = 1;
     ++i;
     while (depth > 0 && QBUEM_LIKELY(i < tsz)) {
@@ -3959,32 +4094,36 @@ public:
         nullptr;
     size_t add_idx_ = ::std::numeric_limits<size_t>::max(); // max = done
 
-    void skip_deleted_() noexcept {
-      // An invalid Value (doc_ == nullptr) iterates as empty — .items() on a
-      // non-object or absent value must not deref a null doc.
-      if (QBUEM_UNLIKELY(!doc_)) {
-        key_idx_ = UINT32_MAX;
-        return;
+    // Settles on a live key at or after i; UINT32_MAX when the tape part is done.
+    // An invalid Value (null doc) iterates as empty.
+    static QBUEM_INLINE uint32_t settle_(DocumentState *doc, uint32_t i) noexcept {
+      if (QBUEM_UNLIKELY(!doc || i >= doc->tape.size()) ||
+          doc->tape[i].type() == TapeNodeType::ObjectEnd)
+        return UINT32_MAX;
+      if (QBUEM_LIKELY(doc->deleted_.empty()))
+        return i;
+      return settle_deleted_(doc, i);
+    }
+    static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
+                                                   uint32_t i) noexcept {
+      while (i < doc->tape.size() &&
+             doc->tape[i].type() != TapeNodeType::ObjectEnd) {
+        if (!doc->deleted_.count(i))
+          return i;
+        i = skip_val_s_(doc, i + 1); // skip deleted key + value
       }
-      const size_t tape_sz = doc_->tape.size();
-      while (key_idx_ != UINT32_MAX) {
-        // Bounds guard: malformed tape may lack an ObjectEnd sentinel.
-        if (QBUEM_UNLIKELY(key_idx_ >= tape_sz)) {
-          key_idx_ = UINT32_MAX;
-          break;
-        }
-        const auto t = doc_->tape[key_idx_].type();
-        if (t == TapeNodeType::ObjectEnd) {
-          key_idx_ = UINT32_MAX;
-          break;
-        }
-        if (doc_->deleted_.empty() || !doc_->deleted_.count(key_idx_))
-          return;
-        key_idx_ = skip_val_s_(doc_, key_idx_ + 1); // skip deleted key+value
-      }
+      return UINT32_MAX;
+    }
+    QBUEM_INLINE void move_to_(uint32_t i) noexcept {
+      key_idx_ = settle_(doc_, i);
       // Tape exhausted — transition to additions if available
-      if (key_idx_ == UINT32_MAX && adds_ != nullptr)
+      if (key_idx_ == UINT32_MAX && QBUEM_UNLIKELY(adds_ != nullptr))
         add_idx_ = 0;
+    }
+    static QBUEM_NOINLINE std::pair<std::string_view, Value>
+    addition_(DocumentState *doc,
+              const ::std::pair<::std::string, ::std::string> &p) {
+      return {std::string_view(p.first), Value(doc->get_synthetic(p.second), 0)};
     }
 
   public:
@@ -3995,34 +4134,33 @@ public:
     using iterator_category = std::forward_iterator_tag;
 
     // End sentinel: key_idx_=UINT32_MAX, add_idx_=SIZE_MAX
-    ObjectIterator() noexcept
+    QBUEM_INLINE ObjectIterator() noexcept
         : doc_(nullptr), key_idx_(UINT32_MAX), adds_(nullptr),
           add_idx_(::std::numeric_limits<size_t>::max()) {}
-    ObjectIterator(DocumentState *doc, uint32_t key_idx,
+    QBUEM_INLINE ObjectIterator(DocumentState *doc, uint32_t key_idx,
                    const ::std::vector<::std::pair<::std::string,
                                                    ::std::string>> *adds) noexcept
         : doc_(doc), key_idx_(key_idx), adds_(adds),
           add_idx_(::std::numeric_limits<size_t>::max()) {
-      skip_deleted_();
+      move_to_(key_idx);
     }
 
     // Returns {key_string_view, Value} — Value is constructed on demand
-    std::pair<std::string_view, Value> operator*() const noexcept {
+    QBUEM_INLINE std::pair<std::string_view, Value> operator*() const noexcept {
       if (key_idx_ != UINT32_MAX) {
         // Tape entry
         const TapeNode &kn = doc_->tape[key_idx_];
-        return {std::string_view(doc_->source.data() + kn.offset, kn.length()),
-                Value(doc_, key_idx_ + 1)};
+        return {std::piecewise_construct,
+                std::forward_as_tuple(doc_->source.data() + kn.offset,
+                                      static_cast<size_t>(kn.length())),
+                std::forward_as_tuple(Value::Borrow{}, doc_, key_idx_ + 1)};
       }
       // Addition entry: parse value via synthetic document
-      const auto &p = (*adds_)[add_idx_];
-      DocumentState *synth = doc_->get_synthetic(p.second);
-      return {std::string_view(p.first), Value(synth, 0)};
+      return addition_(doc_, (*adds_)[add_idx_]);
     }
-    ObjectIterator &operator++() noexcept {
+    QBUEM_INLINE ObjectIterator &operator++() noexcept {
       if (key_idx_ != UINT32_MAX) {
-        key_idx_ = skip_val_s_(doc_, key_idx_ + 1); // skip value
-        skip_deleted_();
+        move_to_(skip_val_s_(doc_, key_idx_ + 1)); // skip value
       } else if (adds_ != nullptr &&
                  add_idx_ != ::std::numeric_limits<size_t>::max()) {
         ++add_idx_;
@@ -4073,30 +4211,24 @@ public:
   class ArrayIterator {
     DocumentState *doc_;
     uint32_t elem_idx_; // UINT32_MAX = end
-    void skip_deleted_() noexcept {
-      // An invalid Value (doc_ == nullptr) iterates as empty — e.g. .elements()
-      // on a non-array or absent value, such as a malformed object key with no
-      // value (`{"k"}`).  Without this the constructor would deref a null doc.
-      if (QBUEM_UNLIKELY(!doc_)) {
-        elem_idx_ = UINT32_MAX;
-        return;
+    // See ObjectIterator::settle_.
+    static QBUEM_INLINE uint32_t settle_(DocumentState *doc, uint32_t i) noexcept {
+      if (QBUEM_UNLIKELY(!doc || i >= doc->tape.size()) ||
+          doc->tape[i].type() == TapeNodeType::ArrayEnd)
+        return UINT32_MAX;
+      if (QBUEM_LIKELY(doc->deleted_.empty()))
+        return i;
+      return settle_deleted_(doc, i);
+    }
+    static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
+                                                   uint32_t i) noexcept {
+      while (i < doc->tape.size() &&
+             doc->tape[i].type() != TapeNodeType::ArrayEnd) {
+        if (!doc->deleted_.count(i))
+          return i;
+        i = skip_val_s_(doc, i);
       }
-      const size_t tape_sz = doc_->tape.size();
-      while (elem_idx_ != UINT32_MAX) {
-        // Bounds guard: malformed tape may lack an ArrayEnd sentinel.
-        if (QBUEM_UNLIKELY(elem_idx_ >= tape_sz)) {
-          elem_idx_ = UINT32_MAX;
-          return;
-        }
-        const auto t = doc_->tape[elem_idx_].type();
-        if (t == TapeNodeType::ArrayEnd) {
-          elem_idx_ = UINT32_MAX;
-          return;
-        }
-        if (doc_->deleted_.empty() || !doc_->deleted_.count(elem_idx_))
-          return;
-        elem_idx_ = skip_val_s_(doc_, elem_idx_);
-      }
+      return UINT32_MAX;
     }
 
   public:
@@ -4104,16 +4236,15 @@ public:
     using value_type = Value;
     using iterator_category = std::forward_iterator_tag;
 
-    ArrayIterator() noexcept : doc_(nullptr), elem_idx_(UINT32_MAX) {}
-    ArrayIterator(DocumentState *doc, uint32_t elem_idx) noexcept
-        : doc_(doc), elem_idx_(elem_idx) {
-      skip_deleted_();
-    }
+    QBUEM_INLINE ArrayIterator() noexcept : doc_(nullptr), elem_idx_(UINT32_MAX) {}
+    QBUEM_INLINE ArrayIterator(DocumentState *doc, uint32_t elem_idx) noexcept
+        : doc_(doc), elem_idx_(settle_(doc, elem_idx)) {}
 
-    Value operator*() const noexcept { return Value(doc_, elem_idx_); }
-    ArrayIterator &operator++() noexcept {
-      elem_idx_ = skip_val_s_(doc_, elem_idx_);
-      skip_deleted_();
+    QBUEM_INLINE Value operator*() const noexcept {
+      return Value(Value::Borrow{}, doc_, elem_idx_);
+    }
+    QBUEM_INLINE ArrayIterator &operator++() noexcept {
+      elem_idx_ = settle_(doc_, skip_val_s_(doc_, elem_idx_));
       return *this;
     }
     ArrayIterator operator++(int) noexcept {
@@ -8983,6 +9114,13 @@ concept HasNexusPulseH = requires(uint64_t h, ::std::string_view key,
   nexus_pulse_h(h, key, p, end, t);
 };
 
+// Generated next to nexus_pulse_h: reads the fields that arrive in declaration
+// order; NexusScanner::fill handles whatever is left.
+template <typename T>
+concept HasNexusOrdered = requires(const char *&p, const char *end, T &t) {
+  nexus_fill_ordered_(p, end, t);
+};
+
 // ── Enum support ─────────────────────────────────────────────────────────────
 // Any `enum`/`enum class` serializes out of the box as its underlying integer.
 // Opt into a string representation with QBUEM_JSON_ENUM(E, A, B, ...): it
@@ -9246,10 +9384,16 @@ template <typename T> void from_json(const Value &v, T &out) {
     out = std::move(inner);
   } else if constexpr (JsonDetailSeq<T>) {
     out.clear();
+    if constexpr (requires { out.reserve(size_t{1}); }) out.reserve(v.size());
     for (const auto &elem : v.elements()) {
-      typename T::value_type item{};
-      from_json(elem, item);
-      out.push_back(std::move(item));
+      if constexpr (requires { requires std::is_same_v<decltype(out.emplace_back()),
+                                                       typename T::value_type &>; }) {
+        from_json(elem, out.emplace_back());
+      } else {
+        typename T::value_type item{};
+        from_json(elem, item);
+        out.push_back(std::move(item));
+      }
     }
   } else if constexpr (JsonDetailSet<T>) {
     out.clear();
@@ -9485,6 +9629,55 @@ struct FastWriter {
     if (!s.empty()) s.back() = c;   // after flush, last byte is in s
   }
 
+  // Room for n (<= kBuf) more bytes; pass the new end to commit().
+  QBUEM_INLINE char *room(size_t n) noexcept {
+    if (__builtin_expect(pos_ + n > kBuf, 0)) flush();
+    return stack_ + pos_;
+  }
+  QBUEM_INLINE void commit(const char *new_end) noexcept {
+    pos_ = static_cast<size_t>(new_end - stack_);
+  }
+  // Writes "in" with its quotes if it is short and needs no escaping. The bytes
+  // are copied and checked together, in overlapping blocks (no per-byte loop).
+  QBUEM_INLINE bool plain_string(const char *in, size_t n) noexcept {
+    if (n > 64) return false;
+    char *d = room(n + 2);
+    auto bad = [](uint64_t w) {
+      return swar_has_less(w, 0x20) | swar_has_byte(w, '"') | swar_has_byte(w, '\\');
+    };
+    char *o = d + 1;
+    uint64_t hit = 0;
+    if (n >= 8) {
+      uint64_t w;
+      for (size_t i = 0; i + 8 < n; i += 8) {
+        std::memcpy(&w, in + i, 8);
+        std::memcpy(o + i, &w, 8);
+        hit |= bad(w);
+      }
+      std::memcpy(&w, in + n - 8, 8);
+      std::memcpy(o + n - 8, &w, 8);
+      hit |= bad(w);
+    } else if (n >= 4) {
+      uint32_t a, b;
+      std::memcpy(&a, in, 4);
+      std::memcpy(&b, in + n - 4, 4);
+      std::memcpy(o, &a, 4);
+      std::memcpy(o + n - 4, &b, 4);
+      hit = bad(a | static_cast<uint64_t>(b) << 32);
+    } else {
+      for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        o[i] = in[i];
+        hit |= c < 0x20 || c == '"' || c == '\\';
+      }
+    }
+    if (hit) return false; // nothing committed
+    d[0] = '"';
+    o[n] = '"';
+    pos_ += n + 2;
+    return true;
+  }
+
   void flush() noexcept { s.append(stack_, pos_); pos_ = 0; }
   void flush_then_put(char c) noexcept { flush(); stack_[pos_++] = c; }
   void flush_then_write(const char *src, size_t n) noexcept {
@@ -9528,7 +9721,9 @@ template <typename W, typename T> void append_json(W &out, const T &in) {
     else
       append_json(out, static_cast<std::underlying_type_t<T>>(in));
   } else if constexpr (std::is_integral_v<T>) {
-    char buf[24];
+    char local[24];
+    char *buf = local;
+    if constexpr (std::is_same_v<W, FastWriter>) buf = out.room(sizeof local);
     char *ep;
     if constexpr (std::is_same_v<std::remove_cvref_t<T>, bool>) {
       // bool is_integral but handled above — unreachable
@@ -9540,14 +9735,20 @@ template <typename W, typename T> void append_json(W &out, const T &in) {
       if constexpr (sizeof(T) <= 4) ep = qj_nc::to_chars(buf, static_cast<int32_t>(in));
       else                          ep = qj_nc::to_chars(buf, static_cast<int64_t>(in));
     }
-    json_write(out, buf, static_cast<size_t>(ep - buf));
+    if constexpr (std::is_same_v<W, FastWriter>) out.commit(ep);
+    else json_write(out, buf, static_cast<size_t>(ep - buf));
   } else if constexpr (std::is_floating_point_v<T>) {
-    char buf[40];
+    char local[40];
+    char *buf = local;
+    if constexpr (std::is_same_v<W, FastWriter>) buf = out.room(sizeof local);
     // qj_nc::to_chars handles NaN/Inf → "null" internally
     char *ep = qj_nc::to_chars(buf, static_cast<double>(in));
-    json_write(out, buf, static_cast<size_t>(ep - buf));
+    if constexpr (std::is_same_v<W, FastWriter>) out.commit(ep);
+    else json_write(out, buf, static_cast<size_t>(ep - buf));
   } else if constexpr (std::is_same_v<T, std::string> ||
                        std::is_same_v<T, std::string_view>) {
+    if constexpr (std::is_same_v<W, FastWriter>)
+      if (out.plain_string(in.data(), in.size())) return;
     json_put(out, '"');
     const char *s = in.data(), *e = s + in.size();
     while (s < e) {
@@ -10200,6 +10401,33 @@ QBUEM_INLINE bool cbor_key_matches(std::string_view key, const char (&name)[M]) 
 
 // ── Per-field helpers for QBUEM_JSON_FIELDS
 
+// Finds members for from_qbuem_json. Fields usually arrive in declaration order,
+// so each search starts after the last member matched in sequence. Every key
+// before that point belongs to another field, hence the first of any duplicate
+// keys still wins, as with Value::find.
+class FieldCursor {
+  const Value &obj_;
+
+public:
+  uint32_t next = 0; // tape index of the first unmatched key, 0 = start
+  explicit FieldCursor(const Value &obj) noexcept : obj_(obj) {}
+  template <typename Fn> void with(std::string_view key, Fn &&fn) {
+    obj_.with_member_(key, next, fn);
+  }
+};
+
+template <typename T>
+inline void from_json_field(FieldCursor &cursor, std::string_view key, T &field) {
+  cursor.with(key, [&](const Value &v) {
+    if constexpr (is_specialization_of<T, std::optional>::value) {
+      from_json(v, field);
+    } else {
+      if (!v.is_null())
+        from_json(v, field);
+    }
+  });
+}
+
 template <typename T>
 inline void from_json_field(const Value &obj, const char *key, T &field) {
   auto opt = obj.find(key);
@@ -10317,7 +10545,7 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
 // ============================================================================
 
 #define QBUEM_JSON_DETAIL_READ(f)                                              \
-  ::qbuem::json::detail::from_json_field(v, QBUEM_FIELD_KEY(f),                \
+  ::qbuem::json::detail::from_json_field(_bj_c, QBUEM_FIELD_KEY(f),            \
                                          obj.QBUEM_FIELD_CPP(f));
 #define QBUEM_JSON_DETAIL_WRITE(f)                                             \
   ::qbuem::json::detail::to_json_field(v, QBUEM_FIELD_KEY(f),                  \
@@ -10332,6 +10560,17 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
     else                                                                       \
       ::qbuem::json::detail::skip_direct(p, end);                              \
     break;
+
+// One step of the declared-order fast path: "key": compared as a constant, then
+// the value. A field that is absent just falls through to the next one.
+#define QBUEM_JSON_DETAIL_ORDERED(f)                                           \
+  {                                                                            \
+    static constexpr char _bj_k[] = "\"" QBUEM_FIELD_KEY(f) "\":";             \
+    if (::qbuem::json::detail::ordered_key_(p, end, _bj_k)) {                  \
+      ::qbuem::json::detail::from_json_direct(p, end, obj.QBUEM_FIELD_CPP(f)); \
+      if (!::qbuem::json::detail::ordered_next_(p, end)) return;               \
+    }                                                                          \
+  }
 
 // QBUEM_JSON_DETAIL_APPEND_FW — FastWriter path: zero std::string overhead
 #define QBUEM_JSON_DETAIL_APPEND_FW(f)                                         \
@@ -10392,6 +10631,9 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
       break;                                                                   \
     }                                                                          \
   }                                                                            \
+  inline void nexus_fill_ordered_(const char *&p, const char *end, Type &obj) {\
+    QBUEM_FOR_EACH(QBUEM_JSON_DETAIL_ORDERED, __VA_ARGS__)                     \
+  }                                                                            \
   /* Backward-compat wrapper: hashes the key then dispatches via nexus_pulse_h */\
   inline void nexus_pulse(::std::string_view key, const char *&p,              \
                           const char *end, Type &obj) {                        \
@@ -10399,6 +10641,7 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
                   obj);                                                        \
   }                                                                            \
   inline void from_qbuem_json(const ::qbuem::json::Value &v, Type &obj) {      \
+    ::qbuem::json::detail::FieldCursor _bj_c(v);                               \
     QBUEM_FOR_EACH(QBUEM_JSON_DETAIL_READ, __VA_ARGS__)                        \
   }                                                                            \
   inline void to_qbuem_json(::qbuem::json::Value &v, const Type &obj) {        \
@@ -10493,6 +10736,11 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
     }                                                                          \
   }                                                                            \
   template <QBUEM_DETAIL_UNPAREN TParams>                                      \
+  inline void nexus_fill_ordered_(const char *&p, const char *end,             \
+                                  QBUEM_DETAIL_UNPAREN Type &obj) {            \
+    QBUEM_FOR_EACH(QBUEM_JSON_DETAIL_ORDERED, __VA_ARGS__)                     \
+  }                                                                            \
+  template <QBUEM_DETAIL_UNPAREN TParams>                                      \
   inline void nexus_pulse(::std::string_view key, const char *&p,              \
                           const char *end, QBUEM_DETAIL_UNPAREN Type &obj) {   \
     nexus_pulse_h(::qbuem::json::detail::fast_key_hash(key), key, p, end,      \
@@ -10501,6 +10749,7 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
   template <QBUEM_DETAIL_UNPAREN TParams>                                      \
   inline void from_qbuem_json(const ::qbuem::json::Value &v,                   \
                               QBUEM_DETAIL_UNPAREN Type &obj) {                \
+    ::qbuem::json::detail::FieldCursor _bj_c(v);                               \
     QBUEM_FOR_EACH(QBUEM_JSON_DETAIL_READ, __VA_ARGS__)                        \
   }                                                                            \
   template <QBUEM_DETAIL_UNPAREN TParams>                                      \
@@ -10744,6 +10993,26 @@ QBUEM_INLINE bool key_matches_hash_(std::string_view key, const char (&name)[N])
   if (key.size() != len) return false;
   if constexpr (len <= 8) return true;
   else return std::memcmp(key.data(), name, len) == 0;
+}
+
+// |quoted| is the literal "key": including quotes and colon. On a match p moves
+// past it; otherwise p is unchanged (apart from whitespace) and the generic key
+// reader takes over, so spacing or escapes in keys only cost the fast path.
+template <size_t N>
+QBUEM_INLINE bool ordered_key_(const char *&p, const char *end,
+                               const char (&quoted)[N]) noexcept {
+  constexpr size_t len = N - 1;
+  if (p < end && (unsigned char)*p <= 32) ws(p, end);
+  if (static_cast<size_t>(end - p) < len || std::memcmp(p, quoted, len) != 0)
+    return false;
+  p += len;
+  return true;
+}
+QBUEM_INLINE bool ordered_next_(const char *&p, const char *end) noexcept {
+  if (p < end && (unsigned char)*p <= 32) ws(p, end);
+  if (p >= end || *p != ',') return false;
+  ++p;
+  return true;
 }
 
 struct NexusScanner {
@@ -11100,6 +11369,17 @@ template <typename T> void from_json_direct_value_(const char *&p, const char *e
     detail::ws(p, end);
     if (p < end && *p == '"') {
       const char *start = ++p;
+      // Short strings: branch byte by byte (see StrictParser::plain for why).
+      if (end - p >= 16) {
+        for (int i = 0; i < 16; ++i) {
+          if (p[i] == '"') {
+            out.assign(start, static_cast<size_t>(i));
+            p += i + 1;
+            return;
+          }
+          if (p[i] == '\\') break;
+        }
+      }
       // Fast scan: find first '"' or '\'
       const char *safe = p;
 #if defined(QBUEM_ARCH_X86_64)
@@ -11227,6 +11507,11 @@ template <typename T> void from_json_direct_value_(const char *&p, const char *e
     while (p < end && (unsigned char)*p <= 32) ++p;
     if (p < end && *p == '[') {
       ++p; while (p < end && (unsigned char)*p <= 32) ++p;
+      // Skip the 1 -> 2 -> 4 growth steps of small elements.
+      if constexpr (sizeof(typename T::value_type) <= 128 &&
+                    requires { out.capacity(); out.reserve(size_t{4}); }) {
+        if (p < end && *p != ']' && out.capacity() == 0) out.reserve(4);
+      }
       while (p < end && *p != ']') {
         const char *before = p;
         if constexpr (requires { requires std::is_same_v<decltype(out.emplace_back()),
@@ -11295,6 +11580,7 @@ template <typename T> inline void NexusScanner::fill(T &obj) {
   }
   ++p;
   if (p < end && *p == '}') [[unlikely]] { ++p; return; } // empty object
+  if constexpr (HasNexusOrdered<T>) nexus_fill_ordered_(p, end, obj);
   ws();
   while (p < end && *p != '}') {
     if constexpr (HasNexusPulseH<T>) {
@@ -11324,11 +11610,59 @@ template <typename T> inline void NexusScanner::fill(T &obj) {
 } // namespace json::detail
 
 // read / write / fuse helpers
+namespace json::detail {
+// A document for the duration of one read<T>(), reused per thread so that small
+// messages do not pay for its allocations. Nested reads (from a from_qbuem_json
+// hook) get their own; a document that is large, or that a Value still refers
+// to, is not kept.
+class ReadDocument {
+  struct Slot {
+    DocumentView doc;
+    bool busy = false;
+  };
+  static Slot &slot() {
+    thread_local Slot s;
+    return s;
+  }
+  static constexpr size_t kMaxKeptNodes = 128 * 1024; // 1 MiB of tape
+  Slot *slot_;
+  std::optional<DocumentView> own_;
+
+public:
+  ReadDocument() : slot_(&slot()) {
+    if (slot_->busy) {
+      slot_ = nullptr;
+      own_.emplace();
+    } else {
+      slot_->busy = true;
+      if (!slot_->doc) slot_->doc = DocumentView{};
+    }
+  }
+  ReadDocument(const ReadDocument &) = delete;
+  ReadDocument &operator=(const ReadDocument &) = delete;
+  ~ReadDocument() {
+    if (!slot_) return;
+    DocumentState *st = slot_->doc.state();
+    if (st->ref_count.load(std::memory_order_acquire) != 1 ||
+        static_cast<size_t>(st->tape.cap - st->tape.base) > kMaxKeptNodes ||
+        !st->synthetic_docs_.empty()) {
+      DocumentView gone(std::move(slot_->doc));
+    } else {
+      st->source = {}; // never keep a view of the caller's buffer
+    }
+    slot_->busy = false;
+  }
+  DocumentView &get() noexcept { return slot_ ? slot_->doc : *own_; }
+};
+} // namespace json::detail
+
 template <typename T> [[nodiscard]] T read(::std::string_view json) {
-  Document doc;
-  Value root = json::parse_reuse(doc, json);
+  json::detail::ReadDocument doc;
   T obj{};
-  ::qbuem::json::detail::from_json(root, obj);
+  {
+    const Value root = json::parse_reuse(doc.get(), json);
+    ::qbuem::json::detail::from_json(root, obj);
+  }
   return obj;
 }
 
