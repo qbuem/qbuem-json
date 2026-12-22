@@ -101,7 +101,8 @@ TEST(Utf8Wide, EveryWidthAgreesWithTheBytewiseCheck) {
       }
       ASSERT_EQ(look(nullptr, exact.data(), exact.size()) == Plain::Ok, valid);
     };
-    check(long_text<true, true>, long_text<false, false>);
+    check([](char *d, const char *p, size_t n) { return long_text<true, true>(d, p, n); },
+          [](char *d, const char *p, size_t n) { return long_text<false, false>(d, p, n); });
 #if defined(QBUEM_ARCH_X86_64)
     if (__builtin_cpu_supports("ssse3")) check(text_v16_<true, true>, text_v16_<false, false>);
     if (wide_level() >= 1) check(text_avx2_<true, true>, text_avx2_<false, false>);

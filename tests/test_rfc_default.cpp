@@ -94,7 +94,9 @@ void compare_utf8(const std::string &text) {
   const bool engine = qbuem::json::detail::DirectReader<
       qbuem::json::detail::DirectMode::Read>().run(json, out);
   ASSERT_EQ(engine, want);
-  if (want) ASSERT_EQ(out.at(0), text);
+  if (want) {
+    ASSERT_EQ(out.at(0), text);
+  }
   qbuem::Document doc;
   ASSERT_EQ(qbuem::json::StrictParser(
                 (doc = qbuem::Document(std::string_view(json)), doc.state()
@@ -191,7 +193,9 @@ TEST(DoubleWriter, ShortestTextThatReadsBack) {
       std::snprintf(buf, sizeof buf, "%.*e", precision - 1, d);
       if (std::strtod(buf, nullptr) == d) break;
     }
-    if (d != 0) ASSERT_LE(digits_of(text), static_cast<size_t>(precision)) << text;
+    if (d != 0) {
+      ASSERT_LE(digits_of(text), static_cast<size_t>(precision)) << text;
+    }
   };
   for (double d : {0.0, -0.0, 1.0, 0.1, 0.0001, 0.00005, 1e-5, 123456.7891, 1e15, 1e16, 1e21,
                    1e22, 9007199254740991.0, 9007199254740992.0, 9007199254740994.0, 5e-324,
@@ -237,5 +241,26 @@ TEST(StringWriter, GrowsAtEveryBoundary) {
       ASSERT_EQ(qbuem::read<std::vector<std::string>>(want), v) << n + extra;
       const std::vector<int> ints((n + extra) / 4 + 1, 12345);
       ASSERT_EQ(qbuem::read<std::vector<int>>(qbuem::write(ints)), ints);
+    }
+}
+
+// The relaxed parser accepts containers that do not match; iterating over what comes out
+// has to stay inside the tape. (Run with ASan; found by fuzz_dom.)
+TEST(Relaxed, IterationStaysInsideMismatchedContainers) {
+  for (const std::string json :
+       {"[}", "{]", "[1}", "[[}", "[1", "[", "{", "{\"a\"", "{\"a\"}", "{\"a\":", "{\"a\":1", "[1,",
+        "[[1}]", "{\"a\":[}", "[{]", "[[[[", "{\"a\":{\"b\""})
+    for (const size_t pad : {size_t{0}, size_t{1}, size_t{61}, size_t{62}, size_t{63}, size_t{64}}) {
+      const std::string text = json + std::string(pad, ' ');
+      qbuem::Document doc;
+      try {
+        const qbuem::Value root = qbuem::parse_relaxed(doc, text);
+        size_t n = 0;
+        for (const auto &e : root.elements()) n += e.is_number() + e.size();
+        for (const auto &[k, v] : root.items()) n += k.size() + v.size();
+        EXPECT_LE(n, text.size() * 4);
+        (void)root.dump();
+      } catch (const std::exception &) {
+      }
     }
 }

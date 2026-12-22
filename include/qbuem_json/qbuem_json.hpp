@@ -691,7 +691,7 @@ struct TapeArena {
       return;
     }
     std::free(base);
-    base = static_cast<TapeNode *>(std::malloc(n * sizeof(TapeNode)));
+    base = static_cast<TapeNode *>(std::malloc((n + 2) * sizeof(TapeNode))); // + close()
     if (!base)
       throw std::bad_alloc();
     head = base;
@@ -699,6 +699,13 @@ struct TapeArena {
   }
 
   QBUEM_INLINE void reset() noexcept { head = base; }
+
+  // Two end nodes behind the last one, which size() does not count. The relaxed parser
+  // accepts "[}"; an iterator stops here at the latest and needs no check of its own.
+  QBUEM_INLINE void close() noexcept {
+    head[0].meta = head[1].meta = TapeNode::pack(TapeNodeType::ArrayEnd, 0, 0);
+    head[0].offset = head[1].offset = 0;
+  }
 
   QBUEM_INLINE size_t size() const noexcept {
     return static_cast<size_t>(head - base);
@@ -2261,6 +2268,22 @@ using std::int32_t; using std::int64_t;
       return (d | ((c - d * 10) << 8)) + 0x3030303030303030ULL;
    }
 
+   // For val = sig * 2^-n: 10^e * 2^(62-n), with e chosen so that sig * 2^-n * 10^e has 15
+   // or 16 digits; 10^e; 10^(16-e), or 1; min(e, 16) and what e has beyond that.
+   struct F64Scale { uint64_t mul, pow, pad; uint8_t places, zeros; };
+   inline constexpr auto kF64Scale = [] {
+      std::array<F64Scale, 67> t{};
+      for (int n = 1; n <= 66; ++n) {
+         const int e = -((-n * 315653) >> 20) - 1; // 0..19
+         uint64_t pow = 1, pad = 1;
+         for (int i = 0; i < e; ++i) pow *= 10;
+         for (int i = e; i < 16; ++i) pad *= 10;
+         t[size_t(n)] = {n <= 62 ? pow << (62 - n) : pow >> (n - 62), pow, pad,
+                         uint8_t(e < 16 ? e : 16), uint8_t(e < 16 ? 0 : e - 16)};
+      }
+      return t;
+   }();
+
    // The usual magnitudes, with the text to_chars below would give; nullptr for the
    // rest. |val| is not negative. Writes up to 34 bytes.
    inline char* f64_to_chars_common(char* buf, double val) noexcept
@@ -2291,102 +2314,56 @@ using std::int32_t; using std::int64_t;
       // 2^-14 .. 2^52: no exponent in the text, and a normal number.
       if (exp_raw < 1023 - 14 || exp_raw >= 1023 + 52 || sig_raw == 0) return nullptr;
 
-      // The interval that rounds to |val| is symmetric here (sig_raw != 0), and scaled by
-      // 10^-k it is 1 to 10 wide. So the shortest text is the multiple of ten inside it,
-      // or else the nearest integer. No branches: which one it is cannot be predicted.
+      // val = sig_bin * 2^-n with n in 1..66. Scaled by 10^e it has 15 or 16 digits in
+      // front of the point. e is at most 19, so one multiplication gives the product
+      // exactly: |whole| + frac / 2^64. (Splitting off the last digit like this is an
+      // idea of zmij, https://github.com/vitaut/zmij; so is the test below.)
+      const F64Scale& k = kF64Scale[size_t(1075 - exp_raw)];
       const uint64_t sig_bin = sig_raw | (1ULL << 52);
-      const int32_t exp_bin = exp_raw - 1075;
-      const int32_t k = (exp_bin * 315653) >> 20;
-      const int32_t h = exp_bin + ((-k * 217707) >> 16) + 1; // 1..4
-      uint64_t pow10[2]; // exact in this range
-      pow10_table_get_sig_128(-k, pow10);
-      const uint64_t cp = sig_bin << h;
-      uint64_t x, x_lo, s, frac; // s + frac / 2^64, less than 2^-63 too low
-      u128_mul(cp, pow10[1], &x, &x_lo);
-      u128_mul_add(cp, pow10[0], x, &s, &frac);
-      const uint64_t sp = s / 10;
-      // In units of 2^-60: distance from 10 * sp, and half the width of the interval.
-      const uint64_t t = ((s - sp * 10) << 60) | (frac >> 4);
-      const uint64_t half = pow10[0] >> (5 - h);
-      constexpr uint64_t kTen = 10ULL << 60;
-      const bool low = t < half, high = t + half > kTen;
-      // Too close to call, ties included: the exact way decides.
-      if ((t - half + 4 <= 8) | (t + half - kTen + 4 <= 8) | (frac - (1ULL << 63) + 4 <= 8))
-         [[unlikely]] return nullptr;
-      const uint64_t ten = 0 - uint64_t(low | high);
-      const uint64_t nearest = s + (frac >> 63);
-      uint64_t sig = nearest ^ ((nearest ^ (sp * 10 + (high ? 10 : 0))) & ten);
-
-      // 17 digits d.dddddddddddddddd, the value being sig * 10^k.
-      const bool has16 = sig < 10000000000000000ULL;
-      sig *= has16 ? 10 : 1;
-      const int32_t dot = 17 + k - has16; // digits in front of the dot
-      if (sig < 10000000000000000ULL || dot > 16) return nullptr;
+      uint64_t whole, frac;
+      u128_mul(sig_bin << 2, k.mul, &whole, &frac);
+      // Everything nearer than half a unit in the last place reads as |val|, and exactly
+      // half does if sig_bin is even. An integer in there is the shortest text; if there is
+      // none, the nearest text with one more digit is. No branches: it cannot be predicted.
+      const uint64_t half = k.mul << 1, odd = sig_bin & 1;
+      const bool up = frac > 0 - half - !odd, down = frac < half + !odd;
+      uint64_t last, rest;
+      u128_mul(frac, 10, &last, &rest);
+      last += rest + (last & 1) > (1ULL << 63) || rest + (last & 1) < rest;
+      last = (up | down) ? 0 : last;
+      whole += up;
+      // The integer part, then sixteen digits, then the last one.
+      const uint64_t in = uint64_t(int64_t(val));
+      char* dot = buf;
+      if (in < 10) *dot++ = char('0' + in);
+      else dot = to_chars(buf, in);
+      std::memcpy(dot, ".000", 4);
+      const uint64_t digits = (whole - in * k.pow) * k.pad;
+      const uint32_t top = uint32_t(digits / 100000000);
+      const uint32_t low = uint32_t(digits - uint64_t(top) * 100000000);
+      char* const text = dot + 1 + k.zeros;
+      const int32_t places = k.places;
 #if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
-      const uint64_t head = sig / 100000000; // the first nine digits
-      const uint32_t first = uint32_t(head / 100000000);
-      const uint8x16_t text = sixteen_digits(uint32_t(head - uint64_t(first) * 100000000),
-                                             uint32_t(sig - head * 100000000));
+      const uint8x16_t t = sixteen_digits(top, low);
+      vst1q_u8(reinterpret_cast<uint8_t*>(text), t);
       const uint64_t used = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
-                                vreinterpretq_u16_u8(vcgtq_u8(text, vdupq_n_u8('0'))), 4)), 0);
-      const int32_t digits = 17 - int32_t(QBUEM_CLZ(used) >> 2);
-      if (dot <= 0) {
-         std::memcpy(buf, "0.000000", 8);
-         buf += 2 - dot;
-         *buf = char('0' + first);
-         vst1q_u8(reinterpret_cast<uint8_t*>(buf + 1), text);
-         return buf + digits;
-      }
-      static constexpr uint8_t kFrom[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10,
-                                            11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-                                            22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
-      const uint8x16_t tail = vqtbl1q_u8(text, vld1q_u8(kFrom + (dot - 1)));
-      buf[0] = char('0' + first);
-      vst1q_u8(reinterpret_cast<uint8_t*>(buf + 1), text);
-      buf[dot] = '.';
-      vst1q_u8(reinterpret_cast<uint8_t*>(buf + dot + 1), tail);
-      return digits <= dot ? buf + dot : buf + digits + 1;
+                                vreinterpretq_u16_u8(vcgtq_u8(t, vdupq_n_u8('0'))), 4)), 0);
+      const int32_t count = 16 - int32_t(QBUEM_CLZ(used | 1) >> 2);
+#elif defined(QBUEM_ARCH_X86_64)
+      const __m128i t = sixteen_digits(top, low);
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(text), t);
+      const uint32_t used = uint32_t(_mm_movemask_epi8(_mm_cmpgt_epi8(t, _mm_set1_epi8('0'))));
+      const int32_t count = 64 - int32_t(QBUEM_CLZ(uint64_t(used) | 1));
 #else
-      const uint64_t first = sig / 10000000000000000ULL;
-      const uint64_t rest = sig - first * 10000000000000000ULL;
-      const uint32_t top = uint32_t(rest / 100000000);
-#if defined(QBUEM_HAS_SIXTEEN_DIGITS) && defined(__clang__) // slower with GCC 14
-      const auto text = sixteen_digits(top, uint32_t(rest - uint64_t(top) * 100000000));
-      const uint64_t w1 = first_eight(text), w2 = last_eight(text);
-#else
-      const uint64_t w1 = eight_digits(top);
-      const uint64_t w2 = eight_digits(uint32_t(rest - uint64_t(top) * 100000000));
-#endif
       constexpr uint64_t kZeros = 0x3030303030303030ULL;
-      const int32_t digits = w2 != kZeros ? 17 - (QBUEM_CLZ(w2 ^ kZeros) >> 3)
-                             : w1 != kZeros ? 9 - (QBUEM_CLZ(w1 ^ kZeros) >> 3)
-                                            : 1;
-      if (dot <= 0) {
-         std::memcpy(buf, "0.000000", 8);
-         buf += 2 - dot;
-         *buf = char('0' + first);
-         std::memcpy(buf + 1, &w1, 8);
-         std::memcpy(buf + 9, &w2, 8);
-         return buf + digits;
-      }
-      buf[0] = char('0' + first);
-      std::memcpy(buf + 1, &w1, 8);
-      std::memcpy(buf + 9, &w2, 8);
-      const int32_t shift = 8 * (dot - 1); // 0..120: drop the digits before the dot
-      uint64_t t1 = w1, t2 = w2;
-      if (shift >= 64) {
-         t1 = w2 >> (shift - 64);
-         t2 = 0;
-      }
-      else if (shift > 0) {
-         t1 = (w1 >> shift) | (w2 << (64 - shift));
-         t2 = w2 >> shift;
-      }
-      buf[dot] = '.';
-      std::memcpy(buf + dot + 1, &t1, 8);
-      std::memcpy(buf + dot + 9, &t2, 8);
-      return digits <= dot ? buf + dot : buf + digits + 1;
+      const uint64_t w1 = eight_digits(top), w2 = eight_digits(low);
+      std::memcpy(text, &w1, 8);
+      std::memcpy(text + 8, &w2, 8);
+      const int32_t count = w2 != kZeros ? 16 - int32_t(QBUEM_CLZ(w2 ^ kZeros) >> 3)
+                                         : 8 - int32_t(QBUEM_CLZ((w1 ^ kZeros) | 1) >> 3);
 #endif
+      text[places] = char('0' + last);
+      return text + (last ? places + 1 : count);
    }
 
    template <std::floating_point T>
@@ -3095,6 +3072,13 @@ struct V16 {
   }
   QBUEM_INLINE bool any_high() const noexcept { return vmaxvq_u8(v) >= 0x80; }
   QBUEM_INLINE bool any() const noexcept { return vmaxvq_u8(v) != 0; }
+  // A bit (every kStopBits) for each quote, backslash, control or non-ASCII byte.
+  static constexpr int kStopBits = 4;
+  QBUEM_INLINE uint64_t stops() const noexcept {
+    const uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
+                                  vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(0x20)));
+    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+  }
   // Index of the first 0xFF where all bytes are 0 or 0xFF; 16 if there is none.
   QBUEM_INLINE int first() const noexcept {
     return static_cast<int>(QBUEM_CTZ(vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
@@ -3138,6 +3122,13 @@ struct V16 {
   QBUEM_INLINE bool any_high() const noexcept { return _mm_movemask_epi8(v) != 0; }
   QBUEM_INLINE bool any() const noexcept {
     return _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())) != 0xFFFF;
+  }
+  static constexpr int kStopBits = 1;
+  QBUEM_INLINE uint64_t stops() const noexcept {
+    return static_cast<uint32_t>(_mm_movemask_epi8(
+        _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')),
+                                  _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))),
+                     _mm_cmplt_epi8(v, _mm_set1_epi8(0x20)))));
   }
   QBUEM_INLINE int first() const noexcept {
     return static_cast<int>(QBUEM_CTZ(static_cast<unsigned>(_mm_movemask_epi8(v)) | 0x10000u));
@@ -5043,8 +5034,14 @@ public:
       return i + span;
     return skip_large_(base, tsz, i);
   }
-  // The same for the value at i of a parsed container, which its end node follows:
-  // nothing to check, and no branch on the kind of the value.
+  // Either kind: the relaxed parser lets "[}" through. See TapeArena::close().
+  static QBUEM_INLINE bool is_end_(TapeNode nd) noexcept {
+    constexpr uint32_t kEnd = static_cast<uint32_t>(TapeNodeType::ArrayEnd);
+    static_assert(static_cast<uint32_t>(TapeNodeType::ObjectEnd) == kEnd + 2);
+    return (((nd.meta >> 28) - kEnd) & ~2u) == 0;
+  }
+  // The same for the value at i of a parsed container: nothing to check, because an end
+  // node follows, and no branch on the kind of the value.
   static QBUEM_INLINE uint32_t after_(DocumentState *doc, uint32_t i) noexcept {
     const TapeNode *base = doc->tape.base;
     const TapeNode nd = base[i];
@@ -5121,7 +5118,7 @@ public:
         return UINT32_MAX;
       if (QBUEM_UNLIKELY(doc->edited_))
         return settle_deleted_(doc, i);
-      return doc->tape[i].type() == TapeNodeType::ObjectEnd ? UINT32_MAX : i;
+      return is_end_(doc->tape[i]) ? UINT32_MAX : i;
     }
     [[gnu::pure]] static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
                                                    uint32_t i) noexcept {
@@ -5246,7 +5243,7 @@ public:
         return UINT32_MAX;
       if (QBUEM_UNLIKELY(doc->edited_))
         return settle_deleted_(doc, i);
-      return doc->tape[i].type() == TapeNodeType::ArrayEnd ? UINT32_MAX : i;
+      return is_end_(doc->tape[i]) ? UINT32_MAX : i;
     }
     [[gnu::pure]] static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
                                                    uint32_t i) noexcept {
@@ -7758,6 +7755,7 @@ public:
     char c = skip_to_action();
     if (QBUEM_UNLIKELY(c == 0)) {
       doc_->tape.head = tape_head_; // sync
+      doc_->tape.close();
       return false;
     }
 
@@ -8426,6 +8424,7 @@ public:
 
     done:
       doc_->tape.head = tape_head_;
+      doc_->tape.close();
       if (!allow_trailing) {
         while (p_ < end_) {
           if (static_cast<unsigned char>(*p_) > 0x20)
@@ -8437,6 +8436,7 @@ public:
 
   fail:
     doc_->tape.head = tape_head_;
+    doc_->tape.close();
     return false;
   }
 
@@ -8460,6 +8460,7 @@ public:
 
     if (QBUEM_UNLIKELY(n == 0)) {
       doc_->tape.head = tape_head_;
+      doc_->tape.close();
       return false; // empty / all-whitespace JSON is invalid
     }
 
@@ -8657,11 +8658,13 @@ public:
     }
 
     doc_->tape.head = tape_head_;
+    doc_->tape.close();
     // Same empty-tape guard as parse(): require at least one value node.
     return depth_ == 0 && tape_head_ > doc_->tape.base;
 
   s2_fail:
     doc_->tape.head = tape_head_;
+    doc_->tape.close();
     // Record an approximate failure position for diagnostics (offset just past
     // the last successfully consumed atom).  Failure path only — no hot-loop
     // cost.  get_p() is otherwise unused on the staged path.
@@ -8813,7 +8816,14 @@ struct StrictScan {
   // or lim_. The signed compare covers "< 0x20" and ">= 0x80" at once.
   QBUEM_INLINE const char *plain(const char *p) const noexcept {
     if (QBUEM_LIKELY(p + 16 <= lim_)) {
+#if QBUEM_HAS_V16
+      // One bit test for each byte: the branches are still predicted, and nothing after
+      // them waits for the mask.
+      const uint64_t stop = detail::V16::load(p).stops();
+#define QBUEM_STEP_(i) if (stop & (1ULL << ((i) * detail::V16::kStopBits))) return p + (i);
+#else
 #define QBUEM_STEP_(i) if (QBUEM_UNLIKELY(is_special(p[i]))) return p + (i);
+#endif
       QBUEM_STEP_(0) QBUEM_STEP_(1) QBUEM_STEP_(2) QBUEM_STEP_(3)
       QBUEM_STEP_(4) QBUEM_STEP_(5) QBUEM_STEP_(6) QBUEM_STEP_(7)
       QBUEM_STEP_(8) QBUEM_STEP_(9) QBUEM_STEP_(10) QBUEM_STEP_(11)
@@ -8821,27 +8831,11 @@ struct StrictScan {
 #undef QBUEM_STEP_
       p += 16;
     }
-#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
-    while (QBUEM_LIKELY(p + 16 <= lim_)) {
-      const uint8x16_t v = vld1q_u8(reinterpret_cast<const uint8_t *>(p));
-      const uint8x16_t m = vorrq_u8(
-          vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
-          vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(0x20)));
-      if (vmaxvq_u32(vreinterpretq_u32_u8(m)) != 0)
-        break;
-      p += 16;
-    }
-#elif defined(QBUEM_ARCH_X86_64)
-    while (QBUEM_LIKELY(p + 16 <= lim_)) {
-      const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
-      const __m128i m = _mm_or_si128(
-          _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')),
-                       _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))),
-          _mm_cmplt_epi8(v, _mm_set1_epi8(0x20)));
-      if (_mm_movemask_epi8(m) != 0)
-        break;
-      p += 16;
-    }
+#if QBUEM_HAS_V16
+    // Where a longer string ends is hard to predict: compute it.
+    for (; QBUEM_LIKELY(p + 16 <= lim_); p += 16)
+      if (const uint64_t stop = detail::V16::load(p).stops())
+        return p + (QBUEM_CTZ(stop) / detail::V16::kStopBits);
 #endif
     while (p < lim_ && !is_special(*p))
       ++p;
@@ -9160,6 +9154,7 @@ public:
     set_container_span(base, start_[depth], static_cast<uint32_t>(t - base));
     if (depth == 0) {
       doc_->tape.head = t;
+      doc_->tape.close();
       return p == lim_;
     }
     if (QBUEM_UNLIKELY(p >= lim_))
