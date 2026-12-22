@@ -10,7 +10,7 @@ set(RAPIDJSON_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     rapidjson
     GIT_REPOSITORY https://github.com/Tencent/rapidjson.git
-    GIT_TAG master
+    GIT_TAG 24b5e7a8b27f42fa16b96fc70aade9106cf7102f # as in compare/
 )
 FetchContent_MakeAvailable(rapidjson)
 
@@ -18,7 +18,7 @@ FetchContent_MakeAvailable(rapidjson)
 FetchContent_Declare(
     simdjson
     GIT_REPOSITORY https://github.com/simdjson/simdjson.git
-    GIT_TAG v3.10.1
+    GIT_TAG v5.5.0
 )
 FetchContent_MakeAvailable(simdjson)
 
@@ -26,7 +26,7 @@ FetchContent_MakeAvailable(simdjson)
 FetchContent_Declare(
     yyjson
     GIT_REPOSITORY https://github.com/ibireme/yyjson.git
-    GIT_TAG 0.10.0
+    GIT_TAG 0.13.0
 )
 set(YYJSON_DISABLE_SIMD OFF CACHE BOOL "Disable SIMD in yyjson" FORCE)
 FetchContent_MakeAvailable(yyjson)
@@ -53,7 +53,7 @@ if(QBUEM_BUILD_GLAZE)
     FetchContent_Declare(
         glaze
         GIT_REPOSITORY https://github.com/stephenberry/glaze.git
-        GIT_TAG v2.9.5
+        GIT_TAG v9.1.0
     )
     FetchContent_MakeAvailable(glaze)
 endif()

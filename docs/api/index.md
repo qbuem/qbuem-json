@@ -260,19 +260,18 @@ std::string_view sv = root["tag"].as<std::string_view>();
 // Throws std::runtime_error on type mismatch or missing key
 ```
 
-### `.decoded()` — Unescaped Logical String
+### `.decoded(buffer)` — Text Without a Copy
 
-`as<std::string>()` / `as<std::string_view>()` return the **raw** on-the-wire
-bytes (escapes **not** decoded — the `string_view` form is zero-copy). `decoded()`
-returns the logical value with `\" \\ \/ \b \f \n \r \t` and `\uXXXX` resolved
-(surrogate pairs → UTF-8; lone surrogates → U+FFFD, so the result is **always
-valid UTF-8**).
+`as<std::string>()` is the decoded text; `as<std::string_view>()` is the string as it
+is written in the document. `decoded(buffer)` returns a view of the text: into the
+document if there are no escapes, else into `buffer`. `decoded()` returns a `std::string`.
 
 ```cpp
-auto v = qbuem::parse(doc, R"({"p":"C:\\tmp","e":"😀"})");
-std::string_view raw = v["p"].as<std::string_view>(); // C:\\tmp  (raw, zero-copy)
-std::string      log = v["p"].decoded();              // C:\tmp   (unescaped)
-std::string      em  = v["e"].decoded();              // 😀
+auto v = qbuem::parse(doc, R"({"p":"C:\\tmp"})");
+std::string_view raw  = v["p"].as<std::string_view>(); // C:\\tmp
+std::string      text = v["p"].as<std::string>();      // C:\tmp
+std::string      buffer;
+std::string_view view = v["p"].decoded(buffer);        // C:\tmp
 ```
 
 ### Implicit Conversion — `operator T()`

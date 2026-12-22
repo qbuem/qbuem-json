@@ -228,10 +228,10 @@
  * for the rfc8259 validator / Nexus skip path. Deeper input is rejected — this
  * prevents stack-buffer-overflow / native-stack exhaustion on adversarial
  * deeply-nested input. All engines reject the same over-deep inputs.
- *    - `as<std::string>()` / `as<std::string_view>()` return the RAW on-the-wire
- * slice — escape sequences (\n, \uXXXX, …) are NOT decoded (zero-copy view into
- * the source). Use `decoded()` for the logical value.
- *    - The typed mapping (`read<T>()`, `fuse<T>()` and variants) DOES decode:
+ *    - `as<std::string>()` is the decoded text. `as<std::string_view>()` is the RAW
+ * on-the-wire slice — escape sequences (\n, \uXXXX, …) are NOT decoded (zero-copy
+ * view into the source); `decoded(buffer)` is a view of the decoded text.
+ *    - The typed mapping (`read<T>()`, `fuse<T>()` and variants) decodes, too:
  * std::string members, map keys and string enums hold the logical value, so
  * `write(read<T>(json))` round-trips. Define QBUEM_JSON_RAW_STRINGS for the whole
  * program to get the raw slice there too, as in 1.16 and earlier.
@@ -802,6 +802,18 @@ struct DocumentState {
   DocumentState() = default;
   explicit DocumentState(::std::string_view json) : source(json) {}
 
+  // Whether the source has a backslash at all, looked up when a key is not found
+  // byte for byte. 0: not known yet, 1: no, 2: yes.
+  mutable ::std::atomic<uint8_t> escapes_{0};
+  bool has_escapes_() const noexcept {
+    uint8_t known = escapes_.load(::std::memory_order_relaxed);
+    if (known == 0) {
+      known = !source.empty() && ::std::memchr(source.data(), '\\', source.size()) ? 2 : 1;
+      escapes_.store(known, ::std::memory_order_relaxed);
+    }
+    return known == 2;
+  }
+
   void ref() { ref_count.fetch_add(1, ::std::memory_order_relaxed); }
   void deref() {
     // Only the last owner has to see the others' writes; a release-only decrement
@@ -1203,7 +1215,7 @@ using std::int32_t; using std::int64_t;
    }
 #endif
 
-#if defined(QBUEM_HAS_SIXTEEN_DIGITS)
+#if defined(QBUEM_HAS_SIXTEEN_DIGITS) && defined(__APPLE__)
    inline constexpr uint64_t kPow10U64[] = {
       0,           10,           100,           1000,           10000,           100000,
       1000000,     10000000,     100000000,     1000000000,     10000000000,     100000000000,
@@ -1226,6 +1238,8 @@ using std::int32_t; using std::int64_t;
 
    // Any integer. Up to 16 digits are made at once and the leading zeros shifted out, so
    // numbers of mixed lengths cost no mispredicted branches. Writes 21 bytes at most.
+   // For Apple cores only (1.4x faster there): Ice Lake and Neoverse N2 were slower with
+   // it than with the scalar way below.
    QBUEM_INLINE char* put_u64_(char* buf, uint64_t val) noexcept
    {
       if (val < 10000) return put_short_(buf, uint32_t(val));
@@ -1260,7 +1274,7 @@ using std::int32_t; using std::int64_t;
       requires(std::same_as<std::remove_cvref_t<T>, uint64_t>)
    auto* to_chars(auto* buf, T val) noexcept
    {
-#if defined(QBUEM_HAS_SIXTEEN_DIGITS)
+#if defined(QBUEM_HAS_SIXTEEN_DIGITS) && defined(__APPLE__)
       if constexpr (std::is_same_v<decltype(buf), char*>) return put_u64_(buf, val);
 #endif
       if (val < 100000000) { /* 1-8 digits */
@@ -3695,11 +3709,13 @@ public:
         return Value(doc_, i + 1);
       i = skip_value_(i + 1);
     }
+    if (QBUEM_UNLIKELY(doc_->has_escapes_()))
+      if (const uint32_t at = escaped_key_(key)) return Value(doc_, at + 1);
     if (QBUEM_UNLIKELY(!doc_->additions_.empty())) {
       auto ait = doc_->additions_.find(idx_);
       if (ait != doc_->additions_.end()) {
         for (const auto &p : ait->second) {
-          if (p.first == key) {
+          if (is_key_(p.first, key)) {
             DocumentState *synth = doc_->get_synthetic(p.second);
             return Value(synth, 0);
           }
@@ -3757,6 +3773,29 @@ public:
     return {};
   }
 
+private:
+  // Whether |raw|, a key as it stands in the document, means |key|. The raw spelling is
+  // accepted too: it is what items() and keys() hand out.
+  static bool is_key_(std::string_view raw, std::string_view key) {
+    if (raw == key) return true;
+    return !raw.empty() && std::memchr(raw.data(), '\\', raw.size()) &&
+           detail::json_unescape(raw) == key;
+  }
+  // The tape index of a member whose key is |key| but written with escapes; 0 if none.
+  QBUEM_NOINLINE uint32_t escaped_key_(std::string_view key) const noexcept {
+    const TapeNode *const base = doc_->tape.base;
+    const auto size = static_cast<uint32_t>(doc_->tape.size());
+    for (uint32_t i = idx_ + 1; i < size && base[i].type() != TapeNodeType::ObjectEnd;
+         i = skip_value_(i + 1)) {
+      const std::string_view raw(doc_->source.data() + base[i].offset, base[i].length());
+      if (raw.size() > key.size() && is_key_(raw, key) &&
+          (doc_->deleted_.empty() || !doc_->deleted_.count(i)))
+        return i;
+    }
+    return 0;
+  }
+
+public:
   // Internal (detail::FieldCursor): calls fn(value) for |key| if present, with a
   // borrowed handle. |next| is the resume point, see there.
   template <typename Fn>
@@ -3786,6 +3825,8 @@ public:
       }
       i = after;
     }
+    if (QBUEM_UNLIKELY(doc_->has_escapes_()))
+      if (const uint32_t at = escaped_key_(key)) fn(Value(Borrow{}, doc_, at + 1));
   }
 
   // find() — returns optional<Value>; respects deleted keys.
@@ -3809,12 +3850,14 @@ public:
         return Value(doc_, i + 1);
       i = skip_value_(i + 1);
     }
+    if (QBUEM_UNLIKELY(doc_->has_escapes_()))
+      if (const uint32_t at = escaped_key_(key)) return Value(doc_, at + 1);
     // Key not found in tape, check additions_
     if (QBUEM_UNLIKELY(!doc_->additions_.empty())) {
       auto ait = doc_->additions_.find(idx_);
       if (ait != doc_->additions_.end()) {
         for (const auto &p : ait->second) {
-          if (p.first == key) {
+          if (is_key_(p.first, key)) {
             DocumentState *synth = doc_->get_synthetic(p.second);
             return Value(synth, 0);
           }
@@ -3935,9 +3978,9 @@ public:
       const TapeNode &nd = doc_->tape[idx_];
       return std::string_view(doc_->source.data() + nd.offset, nd.length());
     } else if constexpr (std::is_same_v<T, std::string>) {
-      // Like as<string_view>, RAW (un-decoded) bytes — just owned.  Use
-      // decoded() for the unescaped logical value.
-      return std::string(as<std::string_view>());
+      std::string out; // the text; as written with QBUEM_JSON_RAW_STRINGS
+      detail::assign_decoded(out, as<std::string_view>());
+      return out;
     } else {
       static_assert(sizeof(T) == 0, "qbuem::Value::as<T>: unsupported type");
     }
@@ -3993,11 +4036,12 @@ private:
 public:
   // decoded(): the logical string value with JSON escape sequences DECODED
   // (\" \\ \/ \b \f \n \r \t and \uXXXX, including surrogate pairs → UTF-8).
-  // Unlike as<std::string>() (which returns the raw on-the-wire slice), this
-  // returns what the JSON string actually denotes.  Throws if the value is not
-  // a string.  O(n), allocates.
+  // Like as<std::string>(), but not affected by QBUEM_JSON_RAW_STRINGS.
+  // Throws if the value is not a string.  O(n), allocates.
   [[nodiscard]] std::string decoded() const {
     std::string_view raw = as<std::string_view>();
+    if (raw.data() != doc_->source.data() + doc_->tape[idx_].offset)
+      return std::string(raw); // set by the program: plain text already
     return detail::json_unescape(raw);
   }
 
@@ -4006,8 +4050,11 @@ public:
   // The view is good as long as the document and the buffer stay as they are.
   [[nodiscard]] std::string_view decoded(std::string &buffer) const {
     const std::string_view raw = as<std::string_view>();
-    if (raw.empty() || !std::memchr(raw.data(), '\\', raw.size())) return raw;
-    detail::assign_decoded(buffer, raw);
+    if (raw.empty() || !std::memchr(raw.data(), '\\', raw.size()) ||
+        raw.data() != doc_->source.data() + doc_->tape[idx_].offset)
+      return raw;
+    buffer.clear();
+    detail::json_unescape_to(buffer, raw);
     return buffer;
   }
 
@@ -4600,26 +4647,24 @@ public:
   bool erase(std::string_view key) {
     if (!is_object())
       return false;
+    const auto size = static_cast<uint32_t>(doc_->tape.size());
     uint32_t i = idx_ + 1;
-    const size_t ntape = doc_->tape.size();
-    while (i < ntape) {
-      const auto t = doc_->tape[i].type();
-      if (t == TapeNodeType::ObjectEnd)
-        return false;
+    for (; i < size && doc_->tape[i].type() != TapeNodeType::ObjectEnd;
+         i = skip_value_(i + 1)) {
       const TapeNode &kn = doc_->tape[i];
-      const char *kdata = doc_->source.data() + kn.offset;
-      if (kn.length() == key.size() &&
-          std::memcmp(kdata, key.data(), key.size()) == 0) {
-        doc_->edit_().deleted_.insert(i);
-        uint32_t val_end = skip_value_(i + 1);
-        for (uint32_t k = i + 1; k < val_end; ++k)
-          doc_->edit_().deleted_.insert(k);
-        doc_->last_dump_size_ = 0;
-        return true;
-      }
-      i = skip_value_(i + 1);
+      if (std::string_view(doc_->source.data() + kn.offset, kn.length()) == key &&
+          !doc_->deleted_.count(i))
+        break;
     }
-    return false;
+    if (i >= size || doc_->tape[i].type() == TapeNodeType::ObjectEnd)
+      i = doc_->has_escapes_() ? escaped_key_(key) : 0;
+    if (i == 0)
+      return erase_from_additions_(key);
+    const uint32_t end = skip_value_(i + 1);
+    for (uint32_t k = i; k < end; ++k)
+      doc_->edit_().deleted_.insert(k);
+    doc_->last_dump_size_ = 0;
+    return true;
   }
   bool erase(const char *key) { return erase(std::string_view(key)); }
 
@@ -4665,13 +4710,13 @@ public:
   // push_back(T)         — array append (type-safe)
   // push_back_json(sv)   — raw JSON append
 
-  // insert_json: store a pre-serialized JSON value (raw, no quoting)
+  // insert_json: store a pre-serialized JSON value (raw, no quoting). The key is
+  // plain text; it is escaped as needed.
   void insert_json(std::string_view key, std::string_view raw_json) {
     if (!is_object())
       return;
-    doc_->additions_[idx_].emplace_back(std::string(key),
-                                        std::string(raw_json));
-    doc_->last_dump_size_ = 0;
+    std::string raw = scalar_to_json_(key);
+    insert_raw_(std::string_view(raw).substr(1, raw.size() - 2), raw_json);
   }
   // insert(key, string) — inserts a JSON string (auto-quoted)
   void insert(std::string_view key, std::string_view str_val) {
@@ -5348,28 +5393,10 @@ public:
                                          ? path.substr(pos)
                                          : path.substr(pos, slash - pos);
 
-      // Decode RFC 6901 escapes (~0 → '~', ~1 → '/') only when '~' present
-      if (token.find('~') != std::string_view::npos) {
-        std::string decoded;
-        decoded.reserve(token.size());
-        for (size_t i = 0; i < token.size(); ++i) {
-          if (token[i] == '~' && i + 1 < token.size()) {
-            if (token[i + 1] == '1') {
-              decoded += '/';
-              ++i;
-            } else if (token[i + 1] == '0') {
-              decoded += '~';
-              ++i;
-            } else
-              decoded += token[i];
-          } else {
-            decoded += token[i];
-          }
-        }
-        cur = at_step_(cur, std::string_view(decoded));
-      } else {
+      if (token.find('~') != std::string_view::npos)
+        cur = at_step_(cur, pointer_token_(token));
+      else
         cur = at_step_(cur, token);
-      }
       pos = (slash == std::string_view::npos) ? path.size() + 1 : slash + 1;
     }
     return cur;
@@ -5418,9 +5445,9 @@ public:
     if (!is_object() || !other.is_object())
       return;
     for (const auto &[k, v] : other.items()) {
-      erase(k);                 // mark existing tape key as deleted
-      erase_from_additions_(k); // remove any previously inserted duplicate
-      insert(k, v);             // append new key-value
+      const std::string key = detail::json_unescape(k);
+      while (erase(key)) {} // every duplicate, inserted ones too
+      insert_raw_(k, v.dump());
     }
   }
 
@@ -5452,6 +5479,22 @@ public:
 private:
   // ── Private helpers ────────────────────────────────────────────────────────
 
+  // The text of a JSON Pointer token: ~1 is '/', ~0 is '~'.
+  static std::string pointer_token_(std::string_view token) {
+    std::string out;
+    out.reserve(token.size());
+    for (size_t i = 0; i < token.size(); ++i) {
+      const char next = token[i] == '~' && i + 1 < token.size() ? token[i + 1] : '\0';
+      if (next == '0' || next == '1') {
+        out += next == '1' ? '/' : '~';
+        ++i;
+      } else {
+        out += token[i];
+      }
+    }
+    return out;
+  }
+
   // at_step_: advance one JSON Pointer token from cur.
   // Array: token must be a non-negative decimal integer index.
   // Object: token is the key string.
@@ -5476,36 +5519,44 @@ private:
 
   // erase_from_additions_: remove all addition entries with the given key.
   // Called by merge() / merge_patch() before re-inserting a key.
-  void erase_from_additions_(std::string_view key) {
+  bool erase_from_additions_(std::string_view key) {
     auto ait = doc_->additions_.find(idx_);
     if (ait == doc_->additions_.end())
-      return;
+      return false;
     auto &vec = ait->second;
-    std::erase_if(vec, [&](const std::pair<std::string, std::string> &p) {
-      return std::string_view(p.first) == key;
-    });
+    const size_t erased = std::erase_if(
+        vec, [&](const auto &p) { return is_key_(p.first, key); });
     if (vec.empty())
       doc_->additions_.erase(ait);
     doc_->last_dump_size_ = 0;
+    return erased != 0;
   }
 
+  // Both parts as they are to be written.
+  void insert_raw_(std::string_view raw_key, std::string_view raw_json) {
+    doc_->additions_[idx_].emplace_back(std::string(raw_key), std::string(raw_json));
+    doc_->last_dump_size_ = 0;
+  }
+
+  static std::string merged_(const std::string &target, const Value &patch);
   // merge_patch_impl_: recursive RFC 7396 patch application.
   void merge_patch_impl_(const Value &patch) {
     if (!is_object() || !patch.is_object())
       return;
     for (const auto &[k, v] : patch.items()) {
+      const std::string key = detail::json_unescape(k);
       if (v.is_null()) {
-        erase(k);
-        erase_from_additions_(k);
+        while (erase(key)) {}
       } else {
-        Value existing = (*this)[k];
-        if (v.is_object() && existing.is_object()) {
+        Value existing = (*this)[key];
+        if (v.is_object() && existing.is_object() && existing.doc_ == doc_) {
           existing.merge_patch_impl_(v); // recursive
         } else {
-          erase(k);
-          erase_from_additions_(k);
-          insert(k,
-                 v); // Insert serialized value to ensure cross-document safety
+          const std::string text =
+              v.is_object() ? merged_(existing.is_object() ? existing.dump() : "{}", v)
+                            : v.dump();
+          while (erase(key)) {}
+          insert_raw_(k, text); // text, so that it does not depend on the patch
         }
       }
     }
@@ -8385,6 +8436,7 @@ inline Value parse_partial(DocumentView &handle, std::string_view json, size_t* 
   if constexpr (!kRelaxed)
     if (!rfc8259::value_end_(json)) return {};
   doc->source = json;
+  doc->escapes_.store(0, ::std::memory_order_relaxed);
   doc->edited_ = false;
   doc->mutations_.clear(); doc->deleted_.clear(); doc->additions_.clear(); doc->array_insertions_.clear();
   const size_t needed = json.size() + 64;
@@ -8875,6 +8927,7 @@ inline void reset_document(DocumentState *doc, std::string_view json) {
   if (QBUEM_UNLIKELY(json.size() > kMaxInputSize))
     throw std::runtime_error("qbuem: input exceeds 4 GiB (32-bit offset limit)");
   doc->source = json;
+  doc->escapes_.store(0, ::std::memory_order_relaxed);
   // Clear mutation / deletion / addition overlays from any prior parse.
   // These maps reference tape indices that are invalidated when the tape is
   // reset; stale entries would corrupt dump_changes_() on the next call.
@@ -8948,6 +9001,12 @@ inline Value parse_reuse(DocumentView &handle, std::string_view json) {
 Value parse_reuse(DocumentView &, const ::std::string &&) = delete;
 
 // ── Value::merge_patch() out-of-line (needs parse_reuse) ────────────────────
+inline std::string Value::merged_(const std::string &target, const Value &patch) {
+  DocumentView doc;
+  Value root = parse_reuse(doc, target);
+  root.merge_patch_impl_(patch);
+  return root.dump();
+}
 inline void Value::merge_patch(std::string_view patch_json) {
   if (!is_object())
     return;
@@ -9002,12 +9061,12 @@ inline bool Value::patch(const Value &patch_array) {
       }
       const size_t last_slash = path.find_last_of('/');
       std::string parent_path(path.substr(0, last_slash));
-      std::string key(path.substr(last_slash + 1));
+      std::string key = pointer_token_(path.substr(last_slash + 1));
       Value parent = at(parent_path);
       if (!parent)
         return rollback();
       if (parent.is_object()) {
-        parent.erase(key);
+        while (parent.erase(key)) {}
         parent.insert(key, val);
       } else if (parent.is_array()) {
         if (key == "-") {
@@ -9027,7 +9086,7 @@ inline bool Value::patch(const Value &patch_array) {
         return rollback();
       const size_t last_slash = path.find_last_of('/');
       std::string parent_path(path.substr(0, last_slash));
-      std::string key(path.substr(last_slash + 1));
+      std::string key = pointer_token_(path.substr(last_slash + 1));
       Value parent = at(parent_path);
       if (!parent || !parent.erase(key))
         return rollback();
@@ -9042,7 +9101,7 @@ inline bool Value::patch(const Value &patch_array) {
       }
       const size_t last_slash = path.find_last_of('/');
       std::string parent_path(path.substr(0, last_slash));
-      std::string key(path.substr(last_slash + 1));
+      std::string key = pointer_token_(path.substr(last_slash + 1));
       Value parent = at(parent_path);
       if (parent.is_object()) {
         if (!parent.erase(key))
@@ -9066,7 +9125,7 @@ inline bool Value::patch(const Value &patch_array) {
       // Remove from
       const size_t f_slash = from.find_last_of('/');
       Value f_parent = at(from.substr(0, f_slash));
-      std::string f_key(from.substr(f_slash + 1));
+      std::string f_key = pointer_token_(from.substr(f_slash + 1));
       if (f_parent.is_object()) {
         if (!f_parent.erase(f_key))
           return rollback();
@@ -9083,10 +9142,11 @@ inline bool Value::patch(const Value &patch_array) {
       // Re-use 'add' logic manually or create helper
       const size_t t_slash = path.find_last_of('/');
       Value t_parent = at(path.substr(0, t_slash));
-      std::string t_key(path.substr(t_slash + 1));
-      if (t_parent.is_object())
+      std::string t_key = pointer_token_(path.substr(t_slash + 1));
+      if (t_parent.is_object()) {
+        while (t_parent.erase(t_key)) {}
         t_parent.insert(t_key, v_new);
-      else if (t_parent.is_array()) {
+      } else if (t_parent.is_array()) {
         if (t_key == "-")
           t_parent.push_back(v_new);
         else {
@@ -9106,10 +9166,11 @@ inline bool Value::patch(const Value &patch_array) {
       Value v_new = parse_relaxed(temp_doc, json);
       const size_t t_slash = path.find_last_of('/');
       Value t_parent = at(path.substr(0, t_slash));
-      std::string t_key(path.substr(t_slash + 1));
-      if (t_parent.is_object())
+      std::string t_key = pointer_token_(path.substr(t_slash + 1));
+      if (t_parent.is_object()) {
+        while (t_parent.erase(t_key)) {}
         t_parent.insert(t_key, v_new);
-      else if (t_parent.is_array()) {
+      } else if (t_parent.is_array()) {
         if (t_key == "-")
           t_parent.push_back(v_new);
         else {
@@ -10187,7 +10248,6 @@ template <typename T> void from_json(const Value &v, T &out) {
     out = v.as<T>();
   } else if constexpr (std::is_same_v<T, std::string>) {
     // The typed mapping yields the logical value, so write(read(x)) round-trips.
-    // (as<std::string>() stays the raw slice by contract.)
     assign_decoded(out, v.as<std::string_view>());
   } else if constexpr (JsonDetailOptional<T>) {
     if (!v.is_valid() || v.is_null()) {

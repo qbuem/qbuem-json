@@ -55,7 +55,6 @@ jobs:
           CPU=$(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' || true)
           [ -n "$CPU" ] || CPU=$(sysctl -n machdep.cpu.brand_string)
           { echo "## ${{ matrix.name }}"; echo; echo "CPU: $CPU"; } > result.md
-          $CXX -std=c++20 -O3 $([ ${{ matrix.arch }} = native ] && echo -march=native) -Iinclude benchmarks/compare/itoa_probe.cpp $LDFLAGS -o probe && ./probe >> result.md # temporary
           ./build/compare >> result.md
           cat result.md
           cat result.md >> "$GITHUB_STEP_SUMMARY"

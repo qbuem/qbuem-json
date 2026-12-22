@@ -116,31 +116,33 @@ std::string_view sv = root["tag"].as<std::string_view>();
 
 ### `decoded()` vs raw strings
 
-`as<std::string>()` and `as<std::string_view>()` return the **raw on-the-wire
-bytes** of the string — escape sequences are **not** decoded. This is deliberate:
-the `string_view` form is a zero-copy slice into the document. When you need the
-**logical** value with escapes resolved, call **`decoded()`**:
+`as<std::string>()` is the text, with escapes decoded. `as<std::string_view>()` cannot
+do that: it is a zero-copy slice of the document, so it shows the string **as it is
+written there**. `decoded(buffer)` gives a view of the text and copies only if the
+string has escapes:
 
 ```cpp
-auto root = qbuem::parse(doc, R"({"path": "C:\\tmp\\a.txt", "emoji": "😀"})");
+auto root = qbuem::parse(doc, R"({"path": "C:\\tmp\\a.txt"})");
 
-std::string_view raw = root["path"].as<std::string_view>(); // C:\\tmp\\a.txt  (raw, zero-copy)
-std::string      log = root["path"].decoded();              // C:\tmp\a.txt   (unescaped)
-std::string      em  = root["emoji"].decoded();             // 😀  (surrogate pair → UTF-8)
+std::string      text = root["path"].as<std::string>();      // C:\tmp\a.txt
+std::string_view raw  = root["path"].as<std::string_view>(); // C:\\tmp\\a.txt
+std::string      buffer;                                     // reuse it in a loop
+std::string_view view = root["path"].decoded(buffer);        // C:\tmp\a.txt
 ```
 
-`decoded()` processes `\" \\ \/ \b \f \n \r \t` and `\uXXXX` (combining surrogate
-pairs into astral code points). A lone/unpaired surrogate becomes **U+FFFD**, so
-`decoded()` output is **always valid UTF-8**.
+> [!WARNING]
+> `std::string(root["path"])` picks the `string_view` conversion and copies the raw
+> spelling. Write `as<std::string>()` or `std::string s = root["path"];`.
+
+All of `\" \\ \/ \b \f \n \r \t` and `\uXXXX` are decoded, surrogate pairs included. A lone
+surrogate becomes **U+FFFD**, so the text is **always valid UTF-8**.
+
+Keys are looked up by meaning: `root["a"]` also finds a member written `"\u0061"`.
+`items()` and `keys()` hand out keys as they are written.
 
 The **typed mapping** always gives you the logical value: `std::string` members,
 map keys and string enums filled by `qbuem::read<T>()` / `qbuem::fuse<T>()` are
 decoded, so `qbuem::write(qbuem::read<T>(json))` round-trips.
-
-> [!TIP]
-> Use the raw `as<std::string_view>()` for zero-copy comparisons and forwarding;
-> use `decoded()` whenever the bytes are shown to a user, written to a non-JSON
-> sink, or compared against a decoded value.
 
 ### Implicit Conversion (Ergonomic Shorthand)
 

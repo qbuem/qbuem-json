@@ -613,7 +613,7 @@ TEST(StringDecode, UnicodeEscapes) {
 TEST(StringDecode, DomAccessorsStayRaw) {
   Document doc;
   auto v = parse(doc, R"({"k":"a\nb"})");
-  EXPECT_EQ(v["k"].as<std::string>(), "a\\nb");
+  EXPECT_EQ(v["k"].as<std::string>(), "a\nb");
   EXPECT_EQ(v["k"].decoded(), "a\nb");
 }
 

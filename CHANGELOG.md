@@ -62,10 +62,19 @@ Windows/MSVC is intentionally unsupported by design.
   iterator, so `for (const auto &[k, v] : obj.items())` costs no reference count. With
   `auto` by value, or when an element is copied out, it still keeps the document alive.
   Together with a cheaper step this is about 4x faster than 1.16.
-- Integers of mixed lengths are written about 1.4x faster, without a lookup table.
+- Integers of mixed lengths are written about 1.4x faster on Apple silicon.
 - `decoded(std::string &buffer)` returns a view and copies only if there are escapes.
 
 ### Fixed
+- **DOM keys are compared by meaning** (RFC 8259 section 8.3): `root["a"]` finds a member
+  written `"\u0061"`. The spelling in the document is still accepted as well.
+- `insert()` / `insert_json()` wrote a key with a quote, backslash or control character
+  as it was, which made `dump()` invalid JSON. Keys are plain text and escaped now.
+- `erase()` did not remove an inserted member; `decoded()` decoded a string set by the
+  program a second time.
+- `Value::patch()` took `~0` / `~1` in the last path segment literally and `move` / `copy`
+  left the old member in place. `merge_patch()` kept `null` members of a new object
+  (RFC 7396) and lost changes to an object inserted before.
 - The relaxed parser stored a key without a value (`{"a"}`, `{"a":}`) as a bare key:
   `dump()` wrote invalid JSON and iteration could run past the object. Such input is
   still accepted and the value now reads as `null`.
@@ -81,9 +90,9 @@ Windows/MSVC is intentionally unsupported by design.
   keys and string enums used to receive the raw wire bytes (`\n`, `\"`, `\uXXXX`
   undecoded), so `write(read<T>(json))` escaped them a second time and corrupted
   the data a little more on every cycle. **Behaviour change:** code that called its
-  own unescape on such a member must drop it, or define `QBUEM_JSON_RAW_STRINGS`. The DOM accessors
-  `as<std::string>()` / `as<std::string_view>()` are unchanged (raw by contract;
-  use `decoded()`). Strings without a backslash keep the plain-copy fast path.
+  own unescape on such a member must drop it, or define `QBUEM_JSON_RAW_STRINGS`. In the DOM,
+  `as<std::string>()` (and `value()`, `|`, implicit conversion) decodes as well;
+  `as<std::string_view>()` stays the bytes in the document. Strings without a backslash keep the plain-copy fast path.
 - **Rust binding benchmark produced no numbers in CI.** `bindings/rust/build.rs`
   was matched by an over-broad `build*` `.gitignore` rule and had never been
   committed, so CI built the crate without its cxx-bridge build script — the C++

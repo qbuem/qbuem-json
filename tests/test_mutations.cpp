@@ -128,3 +128,65 @@ TEST(Mutations, UnsetRestoresOriginalValue) {
   root["n"].unset();
   EXPECT_EQ(root["n"].as<int>(), 10);
 }
+
+// ── Keys and strings with escapes ─────────────────────────────────────────────
+
+TEST(EscapedText, KeysAreFoundByTheirMeaning) { // RFC 8259 section 8.3
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, R"({"b":0,"\u0061":1,"x\ty":{"z":2},"a\/b":[7]})");
+  EXPECT_EQ(root["a"].as<int>(), 1);
+  EXPECT_TRUE(root.contains("a"));
+  EXPECT_EQ(root.find("a")->as<int>(), 1);
+  EXPECT_EQ(root["x\ty"]["z"].as<int>(), 2);
+  EXPECT_EQ(root.at("/a~1b/0").as<int>(), 7);
+  EXPECT_EQ(root.value("a", 5), 1);
+  EXPECT_FALSE(root["nope"].is_valid());
+  EXPECT_FALSE(root.contains("\\u0061x"));
+  for (const auto &[k, v] : root.items()) EXPECT_TRUE(root.contains(k)); // as written
+}
+
+TEST(EscapedText, StringsAreDecoded) {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, R"({"q":"say \"hi\"\n\u00e9"})");
+  const std::string want = "say \"hi\"\n\xc3\xa9";
+  EXPECT_EQ(root["q"].as<std::string>(), want);
+  const std::string implicit = root["q"]; // std::string(root["q"]) takes the string_view
+  EXPECT_EQ(implicit, want);
+  EXPECT_EQ(root["q"] | "none", want);
+  EXPECT_EQ(root.value("q", std::string("none")), want);
+  EXPECT_EQ(root["q"].as<std::string_view>(), R"(say \"hi\"\n\u00e9)");
+  root["q"] = std::string("back\\n"); // a backslash and an n, not a line break
+  std::string buffer;
+  EXPECT_EQ(root["q"].as<std::string>(), "back\\n");
+  EXPECT_EQ(root["q"].decoded(), "back\\n");
+  EXPECT_EQ(root["q"].decoded(buffer), "back\\n");
+}
+
+TEST(EscapedText, InsertedKeysAreEscaped) {
+  qbuem::Document doc, again;
+  auto root = qbuem::parse(doc, R"({"a":1})");
+  const std::string key = "t\"k\\\n";
+  root.insert(key, 5);
+  EXPECT_EQ(root[key].as<int>(), 5);
+  const std::string text = root.dump();
+  auto back = qbuem::parse(again, text);
+  EXPECT_EQ(back[key].as<int>(), 5);
+  EXPECT_TRUE(root.erase(key));
+  EXPECT_FALSE(root.erase(key));
+  EXPECT_EQ(root.dump(), R"({"a":1})");
+}
+
+TEST(EscapedText, PatchPathsAndMergePatch) {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, R"({"a/b":1,"c":2,"m~n":3})");
+  EXPECT_TRUE(root.patch(R"([{"op":"replace","path":"/a~1b","value":9},
+      {"op":"copy","from":"/a~1b","path":"/c"},{"op":"remove","path":"/m~0n"},
+      {"op":"add","path":"/z","value":1},{"op":"remove","path":"/z"}])"));
+  EXPECT_EQ(root.dump(), R"({"a/b":9,"c":9})");
+
+  qbuem::Document other;
+  auto target = qbuem::parse(other, R"({"\u0061":1,"o":{"x":1}})");
+  target.merge_patch(R"({"a":null,"new":{"k":null,"v":{"w":null}},"o":{"y":2}})");
+  target.merge_patch(R"({"new":{"t":3}})"); // an object that was inserted before
+  EXPECT_EQ(target.dump(), R"({"o":{"x":1,"y":2},"new":{"v":{},"t":3}})");
+}
