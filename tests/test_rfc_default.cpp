@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <qbuem_json/qbuem_json.hpp>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -71,4 +72,94 @@ TEST(RfcDefault, WellFormedTextIsUnchanged) {
     EXPECT_EQ(qbuem::write(s), '"' + s + '"');
     EXPECT_EQ(qbuem::read<std::string>(qbuem::write(s + "\n\"")), s + "\n\"");
   }
+}
+
+// ── The block-wise UTF-8 code against the byte-wise validator ─────────────────
+
+namespace {
+bool reference_ok(const std::string &text) { // byte-wise: rfc8259::validate
+  try { qbuem::rfc8259::validate('"' + text + '"'); return true; }
+  catch (const std::exception &) { return false; }
+}
+void compare_utf8(const std::string &text) {
+  const bool want = reference_ok(text);
+  if (std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 0x20; })) {
+    ASSERT_EQ(qbuem::json::detail::utf8_ok(text), want);
+    ASSERT_EQ(qbuem::json::detail::utf8_repaired(text) == text, want);
+  }
+  const std::string json = "[\"" + text + "\"]";
+  std::vector<std::string> out;
+  const bool engine = qbuem::json::detail::DirectReader<
+      qbuem::json::detail::DirectMode::Read>().run(json, out);
+  ASSERT_EQ(engine, want);
+  if (want) ASSERT_EQ(out.at(0), text);
+  qbuem::Document doc;
+  ASSERT_EQ(qbuem::json::StrictParser(
+                (doc = qbuem::Document(std::string_view(json)), doc.state()
+                 ? (qbuem::json::reset_document(doc.state(), json), doc.state())
+                 : nullptr)).parse(), want);
+}
+} // namespace
+
+TEST(Utf8Blocks, EveryLeadPairAtEveryAlignment) {
+  // All 2-byte combinations of non-ASCII bytes with edge-case followers.
+  const unsigned char edge[] = {0x41, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC2, 0xE1, 0xF1};
+  for (unsigned a = 0x80; a < 0x100; ++a)
+    for (unsigned char b : edge)
+      for (unsigned char c : edge)
+        for (unsigned char d : edge) {
+          const char seq[] = {(char)a, (char)b, (char)c, (char)d};
+          const size_t pad = (a * 7 + b * 5 + c * 3 + d) % 34;
+          compare_utf8(std::string(pad, 'x') + std::string(seq, 4));
+          compare_utf8(std::string(pad, 'x') + std::string(seq, 4) + "tail of plain text");
+          if (HasFatalFailure()) FAIL() << a << ' ' << +b << ' ' << +c << ' ' << +d;
+        }
+}
+
+TEST(Utf8Blocks, ControlBytesAroundMultibyteText) { // used to loop forever
+  for (const std::string mid : {"", "\xEA\xB0\x80", "\xEA\xB0\x80 plain text, long enough"})
+    for (int c = 0; c < 0x20; ++c)
+      for (size_t pad = 0; pad < 40; ++pad)
+        compare_utf8(mid + std::string(pad, 'x') + (char)c + mid + "tail of plain text");
+}
+
+TEST(Utf8Blocks, TruncatedAtEveryLength) {
+  const std::string text = "\xEA\xB0\x80\xF0\x9F\x98\x80\xC3\xA9z\xE2\x82\xAC";
+  std::string longer;
+  while (longer.size() < 200) longer += text;
+  for (size_t from = 0; from < 14; ++from)
+    for (size_t n = 0; n <= 150; ++n) compare_utf8(longer.substr(from, n));
+}
+
+TEST(StringWriter, MatchesByteWiseEscapingAtEveryLength) {
+  auto reference = [](const std::string &in) {
+    std::string out = "\"";
+    for (unsigned char c : in) {
+      char b[8];
+      if (c == '"' || c == '\\') { out += '\\'; out += (char)c; }
+      else if (c == '\n') out += "\\n";
+      else if (c == '\r') out += "\\r";
+      else if (c == '\t') out += "\\t";
+      else if (c < 0x20) { std::snprintf(b, sizeof b, "\\u%04x", c); out += b; }
+      else out += (char)c;
+    }
+    return out + '"';
+  };
+  uint32_t rnd = 1;
+  auto next = [&] { return rnd = rnd * 1664525 + 1013904223; };
+  for (size_t n = 0; n <= 1500; n += n < 300 ? 1 : 37)
+    for (int density : {0, 2, 20, 200}) {
+      std::string in;
+      while (in.size() < n) {
+        const uint32_t x = next() >> 8;
+        if (density && x % 200 < (uint32_t)density) in += (char)((x >> 9) % 3 ? (x >> 12) % 0x20 : "\"\\"[(x >> 12) % 2]);
+        else if (x % 11 == 0 && in.size() + 3 <= n) in += "\xED\x95\x9C";
+        else in += (char)('a' + x % 26);
+      }
+      const Reg r{1, in};
+      const std::string want = reference(in);
+      ASSERT_EQ(qbuem::write(in), want) << n;
+      ASSERT_EQ(qbuem::write(r), "{\"a\":1,\"s\":" + want + "}") << n;
+      ASSERT_EQ(qbuem::read<Reg>(qbuem::write(r)).s, in) << n;
+    }
 }

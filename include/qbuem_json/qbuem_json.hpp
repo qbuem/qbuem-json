@@ -2403,6 +2403,108 @@ QBUEM_COLD inline uint64_t round_exact(const char *digits, const char *end,
     return below + (c > 0 || (c == 0 && (below & 1)));
 }
 
+// The usual real number: 1..7 integer digits, '.', 1..16 fraction digits, 19 digits in
+// all. The caller has found its end; 16 bytes before |stop| and 8 from |p| must be
+// readable. Loading the fraction right-aligned leaves no step that depends on how many
+// digits there are. False: another shape, use parse_f64.
+QBUEM_INLINE bool parse_f64_known(const char *p, const char *stop, double &out) noexcept {
+    auto load = [](const char *q) {
+        uint64_t v;
+        std::memcpy(&v, q, 8);
+        return v;
+    };
+    auto eight = [](uint64_t v) -> uint64_t { // digit values, first digit lowest
+        v = v * 10 + (v >> 8);
+        return (uint32_t)((((v & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
+                           (((v >> 16) & 0x000000FF000000FFULL) *
+                            0x0000271000000001ULL)) >> 32);
+    };
+    // For f fraction digits: which bytes of the last sixteen belong to them, and 10^f.
+    struct Fraction { uint64_t hi, lo, pow; };
+    static constexpr auto kFraction = [] {
+        std::array<Fraction, 17> t{};
+        uint64_t pow = 1;
+        for (int f = 0; f <= 16; ++f, pow *= 10) {
+            auto last = [](int k) { return k == 0 ? 0 : ~0ULL << (8 * (8 - k)); };
+            t[(size_t)f] = {last(f > 8 ? f - 8 : 0), last(f > 8 ? 8 : f), pow};
+        }
+        return t;
+    }();
+    const uint64_t neg = *p == '-';
+    p += neg;
+    const uint64_t head = load(p), x = head ^ 0x2E2E2E2E2E2E2E2EULL;
+    const uint64_t dots = (x - 0x0101010101010101ULL) & ~x & 0x8080808080808080ULL;
+    if (QBUEM_UNLIKELY(dots == 0)) return false;
+    const int in = (int)(QBUEM_CTZ(dots) >> 3);
+    const int64_t fr = stop - p - in - 1;
+    if (QBUEM_UNLIKELY(in == 0 || fr < 1 || fr > 16 || in + fr > 19)) return false;
+    const Fraction &k = kFraction[(size_t)fr];
+    const uint64_t i = (head ^ 0x3030303030303030ULL) << (8 * (8 - in));
+    const uint64_t a = (load(stop - 16) ^ 0x3030303030303030ULL) & k.hi;
+    const uint64_t b = (load(stop - 8) ^ 0x3030303030303030ULL) & k.lo;
+    // Anything but a digit: an exponent, or junk the relaxed parser let through.
+    constexpr uint64_t k6 = 0x0606060606060606ULL;
+    if (QBUEM_UNLIKELY(((i | (i + k6) | a | (a + k6) | b | (b + k6)) &
+                        0xF0F0F0F0F0F0F0F0ULL) != 0))
+        return false;
+    const uint64_t m = eight(i) * k.pow + eight(a) * 100000000 + eight(b);
+    uint64_t bits = 0;
+    if (QBUEM_UNLIKELY(m != 0 && !eisel_lemire_bits(m, -(int32_t)fr, bits))) return false;
+    bits |= neg << 63;
+    std::memcpy(&out, &bits, sizeof out);
+    return true;
+}
+
+// Common shape: 1..3 integer digits without a leading zero, '.', up to 16 fraction
+// digits, nothing else, with 25 readable bytes. Returns its end, or nullptr for any other
+// shape. Digit counts come from bit masks, because loops would mispredict on lengths that
+// vary from number to number.
+QBUEM_INLINE const char *parse_f64_plain(const char *orig, const char *end,
+                                         double &out) noexcept {
+    if (QBUEM_UNLIKELY(end - orig < 25)) return nullptr;
+    auto load = [](const char *q) {
+        uint64_t v;
+        std::memcpy(&v, q, 8);
+        return v ^ 0x3030303030303030ULL;
+    };
+    auto count = [](uint64_t v) { // leading digits in the word, 0..8
+        const uint64_t non = ((v + 0x0606060606060606ULL) | v) & 0xF0F0F0F0F0F0F0F0ULL;
+        return non ? (int)(QBUEM_CTZ(non) >> 3) : 8;
+    };
+    const uint64_t neg = *orig == '-';
+    const char *const p = orig + neg;
+    const uint64_t iw = load(p);
+    const int      in = count(iw);
+    if (in < 1 || in > 3 || p[in] != '.' || (*p == '0' && in > 1)) return nullptr;
+    const char *f  = p + in + 1;
+    const uint64_t w1 = load(f);
+    const int n1 = count(w1);
+    const int n2 = n1 == 8 ? count(load(f + 8)) : 0;
+    const char *const stop = f + n1 + n2;
+    const unsigned char c = (unsigned char)*stop;
+    if (n1 == 0 || (unsigned char)(c - '0') <= 9 || (c | 0x20) == 'e') return nullptr;
+    if (stop - orig >= 16) // the loads of parse_f64_known stay inside the number
+        return parse_f64_known(orig, stop, out) ? stop : nullptr;
+
+    auto value = [](uint64_t v, int k) -> uint64_t { // first k digits, k >= 1
+        v <<= 8 * (8 - k);
+        v = v * 10 + (v >> 8);
+        return (uint32_t)((((v & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
+                           (((v >> 16) & 0x000000FF000000FFULL) *
+                            0x0000271000000001ULL)) >> 32);
+    };
+    static constexpr uint64_t kPow10[9] = {1, 10, 100, 1000, 10000, 100000,
+                                           1000000, 10000000, 100000000};
+    // At most 3 + 16 digits: fits 64 bits, never drops one.
+    uint64_t m = value(iw, in) * kPow10[n1] + value(w1, n1);
+    if (n2) m = m * kPow10[n2] + value(load(f + 8), n2);
+    uint64_t bits = 0;
+    if (QBUEM_UNLIKELY(m != 0 && !eisel_lemire_bits(m, -(n1 + n2), bits))) return nullptr;
+    bits |= neg << 63;
+    std::memcpy(&out, &bits, sizeof out);
+    return stop;
+}
+
 /**
  * Parse the JSON number [orig, end) to the nearest double. Never throws. Values
  * beyond the double range become ±infinity, values below it ±0.
@@ -2421,51 +2523,9 @@ inline double parse_f64(const char *orig, const char *end,
     bool     dropped = false;
     auto digit = [&](const char *q) { return q < end && (unsigned char)(*q - '0') <= 9; };
 
-    // Common shape: up to 3 integer digits, '.', up to 16 fraction digits, nothing
-    // else, with 24 readable bytes. Digit counts come from bit masks, because the
-    // loops below would mispredict on lengths that vary from number to number.
-    if (end - p >= 24) {
-        auto load = [](const char *q) {
-            uint64_t v;
-            std::memcpy(&v, q, 8);
-            return v ^ 0x3030303030303030ULL;
-        };
-        auto count = [](uint64_t v) { // leading digits in the word, 0..8
-            const uint64_t non = ((v + 0x0606060606060606ULL) | v) & 0xF0F0F0F0F0F0F0F0ULL;
-            return non ? (int)(QBUEM_CTZ(non) >> 3) : 8;
-        };
-        auto value = [](uint64_t v, int k) -> uint64_t { // first k digits, k >= 1
-            v <<= 8 * (8 - k);
-            v = v * 10 + (v >> 8);
-            return (uint32_t)((((v & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
-                               (((v >> 16) & 0x000000FF000000FFULL) *
-                                0x0000271000000001ULL)) >> 32);
-        };
-        static constexpr uint64_t kPow10[9] = {1, 10, 100, 1000, 10000, 100000,
-                                               1000000, 10000000, 100000000};
-        const uint64_t iw = load(p);
-        const int      in = count(iw);
-        if (in >= 1 && in <= 3 && p[in] == '.') {
-            const char *f  = p + in + 1;
-            const uint64_t w1 = load(f), w2 = load(f + 8);
-            const int n1 = count(w1);
-            const int n2 = n1 == 8 ? count(w2) : 0;
-            const char *stop_at = f + n1 + n2;
-            const unsigned char c = (unsigned char)*stop_at;
-            if (n1 >= 1 && (unsigned char)(c - '0') > 9 && (c | 0x20) != 'e') {
-                // At most 3 + 16 digits: fits 64 bits, never drops one.
-                uint64_t m = value(iw, in) * kPow10[n1] + value(w1, n1);
-                if (n2) m = m * kPow10[n2] + value(w2, n2);
-                uint64_t bits = 0;
-                if (m == 0 || eisel_lemire_bits(m, -(n1 + n2), bits)) {
-                    if (stop) *stop = stop_at;
-                    bits |= (uint64_t)neg << 63;
-                    double out;
-                    std::memcpy(&out, &bits, sizeof out);
-                    return out;
-                }
-            }
-        }
+    if (double out; const char *e = parse_f64_plain(orig, end, out)) {
+        if (stop) *stop = e;
+        return out;
     }
 
     while (digit(p) && *p == '0') ++p;
@@ -2604,8 +2664,73 @@ inline size_t utf8_len(const char *p, const char *e) noexcept {
   return (c == 0xF0 && d < 0x90) || (c == 0xF4 && d > 0x8F) || !cont(2) || !cont(3)
              ? 0 : 4;
 }
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+// Block-wise validation: Keiser and Lemire, "Validating UTF-8 In Less Than One
+// Instruction Per Byte" (https://arxiv.org/abs/2010.03090). Three nibble lookups
+// classify every pair of adjacent bytes; zero bytes after the text expose a sequence
+// that is cut off.
+struct Utf8Blocks {
+  uint8x16_t prev = vdupq_n_u8(0), error = vdupq_n_u8(0);
+  QBUEM_INLINE void add(uint8x16_t in) noexcept {
+    enum : uint8_t {
+      kShort = 1, kLong = 2, kOver3 = 4, kLarge = 8, kSurrogate = 16, kOver2 = 32,
+      kLarge1000 = 64, kOver4 = 64, kTwoConts = 128, kCarry = kShort | kLong | kTwoConts
+    };
+    static constexpr uint8_t kLead[16] = {
+        kLong, kLong, kLong, kLong, kLong, kLong, kLong, kLong,
+        kTwoConts, kTwoConts, kTwoConts, kTwoConts, kShort | kOver2, kShort,
+        kShort | kOver3 | kSurrogate, kShort | kLarge | kLarge1000 | kOver4};
+    static constexpr uint8_t kLeadLow[16] = {
+        kCarry | kOver3 | kOver2 | kOver4, kCarry | kOver2, kCarry, kCarry,
+        kCarry | kLarge, kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
+        kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
+        kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
+        kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
+        kCarry | kLarge | kLarge1000 | kSurrogate, kCarry | kLarge | kLarge1000,
+        kCarry | kLarge | kLarge1000};
+    static constexpr uint8_t kNext[16] = {
+        kShort, kShort, kShort, kShort, kShort, kShort, kShort, kShort,
+        kLong | kOver2 | kTwoConts | kOver3 | kLarge1000 | kOver4,
+        kLong | kOver2 | kTwoConts | kOver3 | kLarge,
+        kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
+        kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
+        kShort, kShort, kShort, kShort};
+    const uint8x16_t p1 = vextq_u8(prev, in, 15);
+    const uint8x16_t special = vandq_u8(
+        vandq_u8(vqtbl1q_u8(vld1q_u8(kLead), vshrq_n_u8(p1, 4)),
+                 vqtbl1q_u8(vld1q_u8(kLeadLow), vandq_u8(p1, vdupq_n_u8(0x0F)))),
+        vqtbl1q_u8(vld1q_u8(kNext), vshrq_n_u8(in, 4)));
+    // The third and fourth byte of a sequence must be continuations as well.
+    const uint8x16_t third = vqsubq_u8(vextq_u8(prev, in, 14), vdupq_n_u8(0xE0 - 0x80));
+    const uint8x16_t fourth = vqsubq_u8(vextq_u8(prev, in, 13), vdupq_n_u8(0xF0 - 0x80));
+    const uint8x16_t must = vandq_u8(vorrq_u8(third, fourth), vdupq_n_u8(0x80));
+    error = vorrq_u8(error, veorq_u8(must, special));
+    prev = in;
+  }
+  QBUEM_INLINE bool ok() const noexcept { return vmaxvq_u8(error) == 0; }
+};
+#endif
+
 QBUEM_NOINLINE inline bool utf8_ok(std::string_view s) noexcept {
   const char *p = s.data(), *e = p + s.size();
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+  if (e - p >= 16) {
+    auto load = [](const char *q) { return vld1q_u8(reinterpret_cast<const uint8_t *>(q)); };
+    // ASCII prefix, 64 bytes at a time.
+    while (e - p >= 64) {
+      const uint8x16_t any = vorrq_u8(vorrq_u8(load(p), load(p + 16)),
+                                      vorrq_u8(load(p + 32), load(p + 48)));
+      if (vmaxvq_u8(any) >= 0x80) break;
+      p += 64;
+    }
+    Utf8Blocks b;
+    for (; e - p >= 16; p += 16) b.add(load(p));
+    uint8_t tail[16] = {};
+    std::memcpy(tail, p, static_cast<size_t>(e - p));
+    b.add(vld1q_u8(tail));
+    return b.ok();
+  }
+#endif
   for (;;) {
     for (uint64_t w; e - p >= 8; p += 8) {
       std::memcpy(&w, p, 8);
@@ -3319,8 +3444,11 @@ public:
       const char *beg = doc_->source.data() + nd.offset;
       // The literal delimits itself; the source end allows whole-word loads.
       const char *end = doc_->source.data() + doc_->source.size();
-      double val = detail::qj_nc::parse_f64(beg, end);
-      return static_cast<T>(val);
+      double val;
+      if (QBUEM_LIKELY(nd.offset >= 16 && end - beg >= 16) &&
+          QBUEM_LIKELY(detail::qj_nc::parse_f64_known(beg, beg + nd.length(), val)))
+        return static_cast<T>(val);
+      return static_cast<T>(detail::qj_nc::parse_f64(beg, end));
     } else if constexpr (std::is_same_v<T, std::string_view>) {
       // NOTE: returns the RAW on-the-wire bytes between the quotes — escape
       // sequences (\n, \", \uXXXX, …) are NOT decoded (this is a zero-copy view
@@ -7984,6 +8112,37 @@ struct StrictScan {
   }
 
   // p is just past the opening quote; returns the closing quote or nullptr.
+  // From a multibyte character at p to the next '"', '\\' or control byte; nullptr if
+  // there is none at p or the text up to there is not UTF-8. May stop earlier near the end of the input.
+  QBUEM_NOINLINE const char *text_end(const char *p) const noexcept {
+    if (QBUEM_UNLIKELY(static_cast<unsigned char>(*p) < 0x80))
+      return nullptr; // a control byte: the caller must not come back to it
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+    static constexpr uint8_t kLane[16] = {0, 1, 2,  3,  4,  5,  6,  7,
+                                          8, 9, 10, 11, 12, 13, 14, 15};
+    const char *const s = p;
+    detail::Utf8Blocks b;
+    while (QBUEM_LIKELY(p + 16 <= lim_)) {
+      const uint8x16_t v = vld1q_u8(reinterpret_cast<const uint8_t *>(p));
+      const uint8x16_t m = vorrq_u8(
+          vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
+          vcltq_u8(v, vdupq_n_u8(0x20)));
+      const uint64_t hit = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
+                               vreinterpretq_u16_u8(m), 4)), 0);
+      if (hit != 0) {
+        const int n = static_cast<int>(QBUEM_CTZ(hit) >> 2);
+        // Zeros from the stop byte on end the text for the validator.
+        b.add(vandq_u8(v, vcltq_u8(vld1q_u8(kLane), vdupq_n_u8(static_cast<uint8_t>(n)))));
+        return b.ok() ? p + n : nullptr;
+      }
+      b.add(v);
+      p += 16;
+    }
+    p = s; // no stop byte in the last 16 bytes: the byte-wise way decides
+#endif
+    return special(p);
+  }
+
   QBUEM_INLINE const char *string_end(const char *p) const noexcept {
     for (;;) {
       p = plain(p);
@@ -7991,7 +8150,7 @@ struct StrictScan {
         return nullptr;
       if (QBUEM_LIKELY(*p == '"'))
         return p;
-      p = special(p);
+      p = *p == '\\' ? special(p) : text_end(p);
       if (QBUEM_UNLIKELY(p == nullptr))
         return nullptr;
     }
@@ -9817,6 +9976,129 @@ struct FastWriter {
     if (e) commit(e);
     return e != nullptr;
   }
+  // First byte in [p, e) that needs escaping, or e. |high| becomes true if a byte
+  // before that point may be non-ASCII.
+  static const char *plain_end(const char *p, const char *e, bool &high) noexcept {
+#if defined(QBUEM_HAS_NEON) || defined(QBUEM_ARCH_X86_64)
+#if defined(QBUEM_HAS_NEON)
+    auto load = [](const char *q) { return vld1q_u8(reinterpret_cast<const uint8_t *>(q)); };
+    auto bad = [](uint8x16_t v) {
+      return vorrq_u8(vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
+                      vcltq_u8(v, vdupq_n_u8(0x20)));
+    };
+    auto any = [](uint8x16_t v) { // the top bit of some byte is set
+      return (vgetq_lane_u64(vreinterpretq_u64_u8(v), 0) |
+              vgetq_lane_u64(vreinterpretq_u64_u8(v), 1)) & 0x8080808080808080ULL;
+    };
+    auto both = [](uint8x16_t a, uint8x16_t b) { return vorrq_u8(a, b); };
+#else
+    auto load = [](const char *q) { return _mm_loadu_si128(reinterpret_cast<const __m128i *>(q)); };
+    auto bad = [](__m128i v) { // unsigned v < 0x20 is min(v, 0x1F) == v
+      return _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')),
+                                       _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))),
+                          _mm_cmpeq_epi8(_mm_min_epu8(v, _mm_set1_epi8(0x1F)), v));
+    };
+    auto any = [](__m128i v) { return _mm_movemask_epi8(v); };
+    auto both = [](__m128i a, __m128i b) { return _mm_or_si128(a, b); };
+#endif
+    for (; e - p >= 64; p += 64) {
+      const auto a = load(p), b = load(p + 16), c = load(p + 32), d = load(p + 48);
+      if (any(both(both(bad(a), bad(b)), both(bad(c), bad(d))))) break;
+      high |= any(both(both(a, b), both(c, d))) != 0;
+    }
+    for (; e - p >= 16; p += 16) {
+      const auto a = load(p);
+      if (any(bad(a))) break;
+      high |= any(a) != 0;
+    }
+#endif
+    for (; p < e; ++p) {
+      const unsigned char c = static_cast<unsigned char>(*p);
+      if (c < 0x20 || c == '"' || c == '\\') break;
+      high |= c >= 0x80;
+    }
+    return p;
+  }
+  // Escapes [s, stop) to d and returns the end; |e| bounds what may be read. Writes up to
+  // six bytes per input byte, and eight past that. |seen| collects the bytes copied.
+  static QBUEM_INLINE char *escape(char *d, const char *s, const char *stop, const char *e,
+                                   uint64_t &seen) noexcept {
+    struct Escape { char text[7]; uint8_t len; };
+    static constexpr auto kEscape = [] {
+      std::array<Escape, 0x5D> t{};
+      constexpr char hex[] = "0123456789abcdef";
+      for (int c = 0; c < 0x20; ++c)
+        t[(size_t)c] = {{'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]}, 6};
+      t['"'] = {{'\\', '"'}, 2};
+      t['\\'] = {{'\\', '\\'}, 2};
+      t['\n'] = {{'\\', 'n'}, 2};
+      t['\r'] = {{'\\', 'r'}, 2};
+      t['\t'] = {{'\\', 't'}, 2};
+      return t;
+    }();
+    while (e - s >= 8 && s < stop) { // copy eight, keep those before the first to escape
+      uint64_t w;
+      std::memcpy(&w, s, 8);
+      std::memcpy(d, &w, 8);
+      seen |= w;
+      const uint64_t hit =
+          swar_has_less(w, 0x20) | swar_has_byte(w, '"') | swar_has_byte(w, '\\');
+      if (hit == 0) {
+        s += 8;
+        d += 8;
+        continue;
+      }
+      const size_t k = static_cast<size_t>(QBUEM_CTZ(hit) >> 3);
+      const Escape &x = kEscape[static_cast<unsigned char>(s[k])];
+      std::memcpy(d + k, x.text, 6);
+      d += k + x.len;
+      s += k + 1;
+    }
+    for (; s < stop; ++s) {
+      const unsigned char c = static_cast<unsigned char>(*s);
+      seen |= c;
+      if (c < 0x20 || c == '"' || c == '\\') {
+        std::memcpy(d, kEscape[c].text, 6);
+        d += kEscape[c].len;
+      } else {
+        *d++ = static_cast<char>(c);
+      }
+    }
+    return d;
+  }
+  // Writes "in" with its quotes: any length, escapes and malformed UTF-8 included.
+  QBUEM_NOINLINE void any_string(const char *in, size_t n) {
+    constexpr size_t kIn = 128;
+    constexpr uint64_t kHigh = 0x8080808080808080ULL;
+    const char *s = in, *const e = in + n;
+    uint64_t seen = 0;
+    if (n <= kIn) {
+      char *const d = room(6 * kIn + 16);
+      char *end = escape(d + 1, s, e, e, seen);
+      if (kRelaxed || !(seen & kHigh) || utf8_ok({in, n})) {
+        *d = *end = '"';
+        commit(end + 1);
+        return;
+      }
+    } else {
+      bool high = false;
+      s = plain_end(s, e, high);
+      if (kRelaxed || !(high || s != e) || utf8_ok({in, n})) {
+        put('"');
+        write(in, static_cast<size_t>(s - in));
+        while (s < e) {
+          const char *const stop = static_cast<size_t>(e - s) > kIn ? s + kIn : e;
+          commit(escape(room(6 * (kIn + 8) + 8), s, stop, stop, seen));
+          s = stop;
+        }
+        put('"');
+        return;
+      }
+    }
+    const std::string fixed = utf8_repaired({in, n});
+    any_string(fixed.data(), fixed.size());
+  }
+
   // Writes the quoted string at d and returns its end, or nullptr if it needs
   // escaping or is not UTF-8. n <= 64.
   static QBUEM_INLINE char *copy_plain(char *d, const char *in, size_t n) noexcept {
@@ -9965,67 +10247,12 @@ template <typename W, typename T> void append_json(W &out, const T &in) {
     else json_write(out, buf, static_cast<size_t>(ep - buf));
   } else if constexpr (std::is_same_v<T, std::string> ||
                        std::is_same_v<T, std::string_view>) {
-    if constexpr (std::is_same_v<W, FastWriter>)
-      if (out.plain_string(in.data(), in.size())) return;
-    if (!kRelaxed && !utf8_ok(in)) return append_json(out, utf8_repaired(in));
-    json_put(out, '"');
-    const char *s = in.data(), *e = s + in.size();
-    while (s < e) {
-      const char *safe = s;
-      // SIMD fast scan: 16 bytes/iter (SSE2 on x86-64, NEON on ARM64)
-#if defined(QBUEM_ARCH_X86_64)
-      while (safe + 16 <= e) {
-        __m128i v  = _mm_loadu_si128(reinterpret_cast<const __m128i *>(safe));
-        int mask   = _mm_movemask_epi8(_mm_or_si128(
-            _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')),
-                         _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))),
-            _mm_cmplt_epi8(v, _mm_set1_epi8('\x20'))));
-        if (!mask) { safe += 16; continue; }
-        safe += __builtin_ctz(mask); break;
-      }
-#elif defined(QBUEM_HAS_NEON)
-      while (safe + 16 <= e) {
-        uint8x16_t v    = vld1q_u8(reinterpret_cast<const uint8_t *>(safe));
-        uint8x16_t need = vorrq_u8(
-            vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')),
-                     vceqq_u8(v, vdupq_n_u8('\\'))),
-            vcltq_u8(v, vdupq_n_u8(0x20)));
-        uint64_t lo = vgetq_lane_u64(vreinterpretq_u64_u8(need), 0);
-        uint64_t hi = vgetq_lane_u64(vreinterpretq_u64_u8(need), 1);
-        if (!(lo | hi)) { safe += 16; continue; }
-        safe += lo ? (__builtin_ctzll(lo) >> 3) : (8 + (__builtin_ctzll(hi) >> 3));
-        break;
-      }
-#endif
-      // SWAR-8 for remaining bytes / fallback platforms
-      while (safe + 8 <= e) {
-        uint64_t w; std::memcpy(&w, safe, 8);
-        if ((swar_has_less(w, 0x20) | swar_has_byte(w, '"') |
-             swar_has_byte(w, '\\')) == 0) { safe += 8; continue; }
-        break;
-      }
-      while (safe < e) {
-        unsigned char c = static_cast<unsigned char>(*safe);
-        if (c < 0x20 || c == '"' || c == '\\') break;
-        ++safe;
-      }
-      if (safe > s) json_write(out, s, static_cast<size_t>(safe - s));
-      s = safe;
-      if (s < e) {
-        unsigned char c = static_cast<unsigned char>(*s++);
-        if (c == '"')       json_write(out, "\\\"", 2);
-        else if (c == '\\') json_write(out, "\\\\", 2);
-        else if (c == '\n') json_write(out, "\\n",  2);
-        else if (c == '\r') json_write(out, "\\r",  2);
-        else if (c == '\t') json_write(out, "\\t",  2);
-        else {
-          static constexpr char hex[] = "0123456789abcdef";
-          char esc[6] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]};
-          json_write(out, esc, 6);
-        }
-      }
+    if constexpr (std::is_same_v<W, FastWriter>) {
+      if (!out.plain_string(in.data(), in.size())) out.any_string(in.data(), in.size());
+    } else {
+      FastWriter w(out);
+      append_json(w, in);
     }
-    json_put(out, '"');
   } else if constexpr (std::is_same_v<T, const char *>) {
     append_json(out, std::string_view(in ? in : ""));
   } else if constexpr (JsonDetailOptional<T>) {
@@ -12142,6 +12369,8 @@ private:
     const char *s = p;
     p = plain(p);
     if (QBUEM_UNLIKELY(p >= lim_)) return nullptr;
+    if (QBUEM_UNLIKELY(static_cast<unsigned char>(*p) >= 0x80) && !(p = text_end(p)))
+      return nullptr;
     if (QBUEM_LIKELY(*p == '"')) {
       out.assign(s, static_cast<size_t>(p - s));
       return p + 1;
@@ -12180,7 +12409,7 @@ private:
         out.append(buf, static_cast<size_t>(d - buf));
         return p + 1;
       }
-      const char *e = special(p); // validates
+      const char *e = *p == '\\' ? special(p) : text_end(p); // validates
       if (QBUEM_UNLIKELY(e == nullptr)) return nullptr;
       if (*p != '\\') { // a run of multibyte characters
         out.append(buf, static_cast<size_t>(d - buf));
@@ -12270,6 +12499,11 @@ private:
 
   template <typename T>
   QBUEM_INLINE const char *real(const char *p, T &out) const noexcept {
+    double d;
+    if (const char *e = qj_nc::parse_f64_plain(p, lim_, d); QBUEM_LIKELY(e != nullptr)) {
+      out = static_cast<T>(d);
+      return e;
+    }
     // parse_f64 is lenient, so check the places where the grammar is narrower.
     const char *q = p + (*p == '-');
     if (QBUEM_UNLIKELY(!is_digit(*q) || (*q == '0' && is_digit(q[1])))) return nullptr;

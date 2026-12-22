@@ -73,6 +73,6 @@ add_fuzz_target(fuzz_reflect)    # Macro-free aggregate reflection: JSON read + 
 
 # The strict default stops malformed input at the door. These targets are after the
 # relaxed parser and scanner behind it (parse_relaxed and QBUEM_JSON_RELAXED builds).
-foreach(name fuzz_parse fuzz_dom fuzz_nexus fuzz_roundtrip fuzz_api_stress fuzz_patch)
+foreach(name fuzz_parse fuzz_dom fuzz_nexus fuzz_api_stress fuzz_patch)
     target_compile_definitions(${name} PRIVATE QBUEM_JSON_RELAXED)
 endforeach()
