@@ -230,7 +230,10 @@
  * deeply-nested input. All engines reject the same over-deep inputs.
  *    - `as<std::string>()` / `as<std::string_view>()` return the RAW on-the-wire
  * slice — escape sequences (\n, \uXXXX, …) are NOT decoded (zero-copy view into
- * the source). Decode yourself if you need the logical bytes.
+ * the source). Use `decoded()` for the logical value.
+ *    - The typed mapping (`read<T>()`, `fuse<T>()` and variants) DOES decode:
+ * std::string members, map keys and string enums hold the logical value, so
+ * `write(read<T>(json))` round-trips.
  * ============================================================================
  */
 
@@ -2515,7 +2518,8 @@ inline T to_integral_checked(const char *beg, const char *end) {
 // Decode a JSON string body (the raw bytes between the quotes) into its logical
 // value: processes \" \\ \/ \b \f \n \r \t and \uXXXX (with surrogate pairs ->
 // UTF-8).  Malformed/incomplete escapes are passed through literally (the input
-// may come from the relaxed parser).  Used by Value::decoded().
+// may come from the relaxed parser).  Used by Value::decoded() and by the typed
+// mapping (read / fuse), where an owning std::string holds the logical value.
 inline std::string json_unescape(std::string_view s) {
   std::string out;
   out.reserve(s.size());
@@ -2596,6 +2600,13 @@ inline std::string json_unescape(std::string_view s) {
     }
   }
   return out;
+}
+
+// Decode a raw JSON string body into |out|. Strings without a backslash (the
+// common case) are a plain copy into the existing buffer.
+inline void assign_decoded(std::string &out, std::string_view raw) {
+  if (raw.find('\\') == std::string_view::npos) out.assign(raw);
+  else out = json_unescape(raw);
 }
 
 } // namespace detail (qj_nc)
@@ -8751,14 +8762,18 @@ template <typename T> void from_json(const Value &v, T &out) {
   } else if constexpr (std::is_enum_v<T>) {
     if constexpr (JsonDetailStringEnum<T>) {
       T tmp{};
-      if (qbuem_enum_from_string(v.template as<std::string_view>(), tmp)) out = tmp;
+      std::string name;
+      assign_decoded(name, v.template as<std::string_view>());
+      if (qbuem_enum_from_string(name, tmp)) out = tmp;
     } else {
       out = static_cast<T>(v.template as<std::underlying_type_t<T>>());
     }
   } else if constexpr (JsonDetailArith<T>) {
     out = v.as<T>();
   } else if constexpr (std::is_same_v<T, std::string>) {
-    out = v.as<std::string>();
+    // The typed mapping yields the logical value, so write(read(x)) round-trips.
+    // (as<std::string>() stays the raw slice by contract.)
+    assign_decoded(out, v.as<std::string_view>());
   } else if constexpr (JsonDetailOptional<T>) {
     if (!v.is_valid() || v.is_null()) {
       out = std::nullopt;
@@ -8786,7 +8801,9 @@ template <typename T> void from_json(const Value &v, T &out) {
     for (const auto &[k, val] : v.items()) {
       typename T::mapped_type item{};
       from_json(val, item);
-      out.emplace(std::string(k), std::move(item));
+      std::string key;
+      assign_decoded(key, k);
+      out.emplace(std::move(key), std::move(item));
     }
   } else if constexpr (JsonDetailFixedArr<T>) {
     constexpr size_t N = std::tuple_size_v<T>;
@@ -10627,7 +10644,7 @@ template <typename T> void from_json_direct(const char *&p, const char *end, T &
             ++p;
           }
         }
-        out.assign(start, p - start);
+        out = json_unescape(std::string_view(start, static_cast<size_t>(p - start)));
         if (p < end) ++p;
       }
     } else {

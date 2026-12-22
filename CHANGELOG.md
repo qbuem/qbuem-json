@@ -20,6 +20,13 @@ Windows/MSVC is intentionally unsupported by design.
   aggregate, ≤32 fields. A `QBUEM_JSON_FIELDS` registration always wins when present.
 
 ### Fixed
+- **`read<T>` / `fuse<T>` now decode string escapes.** `std::string` members, map
+  keys and string enums used to receive the raw wire bytes (`\n`, `\"`, `\uXXXX`
+  undecoded), so `write(read<T>(json))` escaped them a second time and corrupted
+  the data a little more on every cycle. **Behaviour change:** code that called its
+  own unescape on such a member must drop it. The DOM accessors
+  `as<std::string>()` / `as<std::string_view>()` are unchanged (raw by contract;
+  use `decoded()`). Strings without a backslash keep the plain-copy fast path.
 - **Rust binding benchmark produced no numbers in CI.** `bindings/rust/build.rs`
   was matched by an over-broad `build*` `.gitignore` rule and had never been
   committed, so CI built the crate without its cxx-bridge build script — the C++

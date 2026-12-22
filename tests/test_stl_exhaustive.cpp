@@ -6,12 +6,9 @@
  *
  * Uses qbuem::write() / qbuem::read<T>() exclusively (public API).
  *
- * NOTE: qbuem::read<std::string>(json) returns the RAW JSON string byte content
- * without converting escape sequences. So "hello\\nworld" parsed as a string
- * gives back the string with a literal backslash-n, not a newline character.
- * String round-trips through write/read only preserve strings that don't
- * contain characters requiring JSON escape sequences (quotes, backslashes,
- * control chars). Tests are designed to reflect this real behavior.
+ * NOTE: the typed mapping (read / fuse) decodes JSON escape sequences, so every
+ * std::string round-trips through write/read. Only the DOM accessors
+ * as<std::string>() / as<std::string_view>() return the raw source bytes.
  */
 
 #include <qbuem_json/qbuem_json.hpp>
@@ -483,11 +480,8 @@ TEST(NumericEdge, UInt32Max) {
 }
 
 // ─── String: serialization-level checks (qbuem::write escaping)
-// ─────────────── Note: qbuem-json stores strings verbatim in parse tape.
-// qbuem::write(s) escapes s→JSON. qbuem::read<string>(json) re-parses the JSON
-// string but stores the raw un-decoded bytes from the JSON source.
-// Thus roundtrip of strings with special chars returns the JSON-escaped form,
-// not the original string. These tests verify the ESCAPING behavior.
+// ─────────────── These tests verify the ESCAPING behavior of write(); decoding
+// on the way back in is covered by StringDecode below.
 
 TEST(StringEdge, EmptyStringSerializes) {
   EXPECT_EQ(qbuem::write(std::string("")), "\"\"");
@@ -570,6 +564,57 @@ TEST(StringEdge, AllPrintableASCII) {
     s += c;
   }
   EXPECT_EQ(roundtrip(s), s);
+}
+
+// ─── String: read / fuse decode what write escapes ───────────────────────────
+
+struct DecodeRec {
+  std::string text;
+  std::optional<std::string> opt;
+  std::vector<std::string> list;
+  std::map<std::string, std::string> map;
+  int after = 0;
+};
+QBUEM_JSON_FIELDS(DecodeRec, text, opt, list, map, after)
+
+struct DecodePlain { // no macro: reflection path
+  std::string text;
+  int after = 0;
+};
+
+TEST(StringDecode, EveryByteRoundtrips) {
+  std::string s;
+  for (int c = 0; c < 0x80; ++c) s += static_cast<char>(c);
+  s += "\xEC\x95\x88\xF0\x9F\x9A\x80";
+  EXPECT_EQ(roundtrip(s), s);
+  const DecodeRec in{s, s, {s, "plain", ""}, {{s, s}}, 7};
+  const std::string json = qbuem::write(in);
+  for (const DecodeRec &out : {qbuem::read<DecodeRec>(json), qbuem::fuse<DecodeRec>(json),
+                               qbuem::fuse_strict<DecodeRec>(json)}) {
+    EXPECT_EQ(out.text, s);
+    EXPECT_EQ(out.opt, s);
+    EXPECT_EQ(out.list, in.list);
+    EXPECT_EQ(out.map, in.map);
+    EXPECT_EQ(out.after, 7);
+    EXPECT_EQ(qbuem::write(out), json); // stable: no escape growth per cycle
+  }
+}
+
+TEST(StringDecode, UnicodeEscapes) {
+  const char *json = R"({"text":"\uc548\ub155 \ud83d\ude80 \ud800 a\/b","after":3})";
+  const std::string want = "\xEC\x95\x88\xEB\x85\x95 \xF0\x9F\x9A\x80 \xEF\xBF\xBD a/b";
+  for (const DecodePlain &out : {qbuem::read<DecodePlain>(json), qbuem::fuse<DecodePlain>(json),
+                                 qbuem::read_strict<DecodePlain>(json)}) {
+    EXPECT_EQ(out.text, want);
+    EXPECT_EQ(out.after, 3);
+  }
+}
+
+TEST(StringDecode, DomAccessorsStayRaw) {
+  Document doc;
+  auto v = parse(doc, R"({"k":"a\nb"})");
+  EXPECT_EQ(v["k"].as<std::string>(), "a\\nb");
+  EXPECT_EQ(v["k"].decoded(), "a\nb");
 }
 
 // ─── Structural Mutation

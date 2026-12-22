@@ -129,6 +129,10 @@ std::string      em  = root["emoji"].decoded();             // 😀  (surrogate 
 pairs into astral code points). A lone/unpaired surrogate becomes **U+FFFD**, so
 `decoded()` output is **always valid UTF-8**.
 
+The **typed mapping** always gives you the logical value: `std::string` members,
+map keys and string enums filled by `qbuem::read<T>()` / `qbuem::fuse<T>()` are
+decoded, so `qbuem::write(qbuem::read<T>(json))` round-trips.
+
 > [!TIP]
 > Use the raw `as<std::string_view>()` for zero-copy comparisons and forwarding;
 > use `decoded()` whenever the bytes are shown to a user, written to a non-JSON
