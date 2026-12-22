@@ -2126,9 +2126,174 @@ using std::int32_t; using std::int64_t;
 
    consteval uint32_t numbits(uint32_t x) noexcept { return x < 2 ? x : 1 + numbits(x >> 1); }
 
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+   // Two values below 10^8 as sixteen characters.
+   QBUEM_INLINE uint8x16_t sixteen_digits(uint32_t a, uint32_t b) noexcept
+   {
+      const uint64x2_t v = vcombine_u64(vcreate_u64(a), vcreate_u64(b));
+      // Every step splits a lane into quotient (low half) and remainder (high half).
+      const uint64x2_t q4 = vshrq_n_u64(vmull_n_u32(vmovn_u64(v), 3518437209u), 45);
+      const uint32x4_t r4 = vmlsq_n_u32(vreinterpretq_u32_u64(v), vreinterpretq_u32_u64(q4), 10000);
+      const uint32x4_t x4 =
+         vreinterpretq_u32_u64(vsliq_n_u64(q4, vreinterpretq_u64_u32(r4), 32));
+      const uint32x4_t q2 = vshrq_n_u32(vmulq_n_u32(x4, 5243), 19);
+      const uint16x8_t x2 = vreinterpretq_u16_u32(
+         vsliq_n_u32(q2, vmlsq_n_u32(x4, q2, 100), 16));
+      const uint16x8_t q1 = vshrq_n_u16(vmulq_n_u16(x2, 103), 10);
+      const uint8x16_t x1 = vreinterpretq_u8_u16(vsliq_n_u16(q1, vmlsq_n_u16(x2, q1, 10), 8));
+      return vorrq_u8(x1, vdupq_n_u8('0'));
+   }
+#endif
+
+   // Eight decimal digits as characters, most significant first in memory.
+   QBUEM_INLINE uint64_t eight_digits(uint32_t v) noexcept
+   {
+      const uint64_t hi = v / 10000;
+      const uint64_t a = hi | (uint64_t(v - uint32_t(hi) * 10000) << 32);
+      const uint64_t b = ((a * 10486) >> 20) & 0x0000007F0000007FULL; // hundreds
+      const uint64_t c = b | ((a - b * 100) << 16);
+      const uint64_t d = ((c * 103) >> 10) & 0x000F000F000F000FULL; // tens
+      return (d | ((c - d * 10) << 8)) + 0x3030303030303030ULL;
+   }
+
+   // The usual magnitudes, with the text to_chars below would give; nullptr for the
+   // rest. |val| is not negative. Writes up to 34 bytes.
+   inline char* f64_to_chars_common(char* buf, double val) noexcept
+   {
+      if (val < 9007199254740992.0) { // 2^53
+         const uint64_t i = uint64_t(int64_t(val));
+         if (double(int64_t(i)) == val) return to_chars(buf, i);
+         // Up to four decimals. No two decimals of at most 15 digits share a double, so
+         // one that converts back is the shortest.
+         const double scaled = val * 1e4;
+         if (scaled < 999999999999999.0) {
+            const uint64_t m = uint64_t(int64_t(scaled + 0.5));
+            if (double(int64_t(m)) / 1e4 == val) {
+               const uint32_t frac = uint32_t(m % 10000);
+               char* const dot = to_chars(buf, m / 10000);
+               const uint32_t hi = frac / 100, lo = frac - hi * 100;
+               *dot = '.';
+               std::memcpy(dot + 1, char_table + 2 * hi, 2);
+               std::memcpy(dot + 3, char_table + 2 * lo, 2);
+               return dot + 5 - (lo ? dec_trailing_zero_table[lo] : 2 + dec_trailing_zero_table[hi]);
+            }
+         }
+      }
+      uint64_t raw;
+      std::memcpy(&raw, &val, sizeof raw);
+      const uint64_t sig_raw = raw & ((1ULL << 52) - 1);
+      const int32_t exp_raw = int32_t(raw >> 52);
+      // 2^-14 .. 2^52: no exponent in the text, and a normal number.
+      if (exp_raw < 1023 - 14 || exp_raw >= 1023 + 52 || sig_raw == 0) return nullptr;
+
+      // The interval that rounds to |val| is symmetric here (sig_raw != 0), and scaled by
+      // 10^-k it is 1 to 10 wide. So the shortest text is the multiple of ten inside it,
+      // or else the nearest integer. No branches: which one it is cannot be predicted.
+      const uint64_t sig_bin = sig_raw | (1ULL << 52);
+      const int32_t exp_bin = exp_raw - 1075;
+      const int32_t k = (exp_bin * 315653) >> 20;
+      const int32_t h = exp_bin + ((-k * 217707) >> 16) + 1; // 1..4
+      uint64_t pow10[2]; // exact in this range
+      pow10_table_get_sig_128(-k, pow10);
+      const uint64_t cp = sig_bin << h;
+      uint64_t x, x_lo, s, frac; // s + frac / 2^64, less than 2^-63 too low
+      u128_mul(cp, pow10[1], &x, &x_lo);
+      u128_mul_add(cp, pow10[0], x, &s, &frac);
+      const uint64_t sp = s / 10;
+      // In units of 2^-60: distance from 10 * sp, and half the width of the interval.
+      const uint64_t t = ((s - sp * 10) << 60) | (frac >> 4);
+      const uint64_t half = pow10[0] >> (5 - h);
+      constexpr uint64_t kTen = 10ULL << 60;
+      const bool low = t < half, high = t + half > kTen;
+      // Too close to call, ties included: the exact way decides.
+      if ((t - half + 4 <= 8) | (t + half - kTen + 4 <= 8) | (frac - (1ULL << 63) + 4 <= 8))
+         [[unlikely]] return nullptr;
+      const uint64_t ten = 0 - uint64_t(low | high);
+      const uint64_t nearest = s + (frac >> 63);
+      uint64_t sig = nearest ^ ((nearest ^ (sp * 10 + (high ? 10 : 0))) & ten);
+
+      // 17 digits d.dddddddddddddddd, the value being sig * 10^k.
+      const bool has16 = sig < 10000000000000000ULL;
+      sig *= has16 ? 10 : 1;
+      const int32_t dot = 17 + k - has16; // digits in front of the dot
+      if (sig < 10000000000000000ULL || dot > 16) return nullptr;
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+      const uint64_t head = sig / 100000000; // the first nine digits
+      const uint32_t first = uint32_t(head / 100000000);
+      const uint8x16_t text = sixteen_digits(uint32_t(head - uint64_t(first) * 100000000),
+                                             uint32_t(sig - head * 100000000));
+      const uint64_t used = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
+                                vreinterpretq_u16_u8(vcgtq_u8(text, vdupq_n_u8('0'))), 4)), 0);
+      const int32_t digits = 17 - int32_t(QBUEM_CLZ(used) >> 2);
+      if (dot <= 0) {
+         std::memcpy(buf, "0.000000", 8);
+         buf += 2 - dot;
+         *buf = char('0' + first);
+         vst1q_u8(reinterpret_cast<uint8_t*>(buf + 1), text);
+         return buf + digits;
+      }
+      static constexpr uint8_t kFrom[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10,
+                                            11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                                            22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
+      const uint8x16_t tail = vqtbl1q_u8(text, vld1q_u8(kFrom + (dot - 1)));
+      buf[0] = char('0' + first);
+      vst1q_u8(reinterpret_cast<uint8_t*>(buf + 1), text);
+      buf[dot] = '.';
+      vst1q_u8(reinterpret_cast<uint8_t*>(buf + dot + 1), tail);
+      return digits <= dot ? buf + dot : buf + digits + 1;
+#else
+      const uint64_t first = sig / 10000000000000000ULL;
+      const uint64_t rest = sig - first * 10000000000000000ULL;
+      const uint32_t top = uint32_t(rest / 100000000);
+      const uint64_t w1 = eight_digits(top);
+      const uint64_t w2 = eight_digits(uint32_t(rest - uint64_t(top) * 100000000));
+      constexpr uint64_t kZeros = 0x3030303030303030ULL;
+      const int32_t digits = w2 != kZeros ? 17 - (QBUEM_CLZ(w2 ^ kZeros) >> 3)
+                             : w1 != kZeros ? 9 - (QBUEM_CLZ(w1 ^ kZeros) >> 3)
+                                            : 1;
+      if (dot <= 0) {
+         std::memcpy(buf, "0.000000", 8);
+         buf += 2 - dot;
+         *buf = char('0' + first);
+         std::memcpy(buf + 1, &w1, 8);
+         std::memcpy(buf + 9, &w2, 8);
+         return buf + digits;
+      }
+      buf[0] = char('0' + first);
+      std::memcpy(buf + 1, &w1, 8);
+      std::memcpy(buf + 9, &w2, 8);
+      const int32_t shift = 8 * (dot - 1); // 0..120: drop the digits before the dot
+      uint64_t t1 = w1, t2 = w2;
+      if (shift >= 64) {
+         t1 = w2 >> (shift - 64);
+         t2 = 0;
+      }
+      else if (shift > 0) {
+         t1 = (w1 >> shift) | (w2 << (64 - shift));
+         t2 = w2 >> shift;
+      }
+      buf[dot] = '.';
+      std::memcpy(buf + dot + 1, &t1, 8);
+      std::memcpy(buf + dot + 9, &t2, 8);
+      return digits <= dot ? buf + dot : buf + digits + 1;
+#endif
+   }
+
    template <std::floating_point T>
    inline auto* to_chars(auto* buffer, T val) noexcept
    {
+      if constexpr (std::is_same_v<T, double> && std::is_same_v<decltype(buffer), char*>) {
+         uint64_t bits;
+         std::memcpy(&bits, &val, sizeof bits);
+         *buffer = '-';
+         char* const digits = buffer + (bits >> 63);
+         bits &= ~0ULL >> 1;
+         std::memcpy(&val, &bits, sizeof bits);
+         if (char* const end = f64_to_chars_common(digits, val)) [[likely]] return end;
+         // The general way below also writes the sign.
+         bits |= uint64_t(digits != buffer) << 63;
+         std::memcpy(&val, &bits, sizeof bits);
+      }
       static_assert(std::numeric_limits<T>::is_iec559);
       static_assert(std::numeric_limits<T>::radix == 2);
       static_assert(std::is_same_v<float, T> || std::is_same_v<double, T>);
