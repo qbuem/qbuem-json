@@ -64,7 +64,7 @@ jobs:
         for t in fuzz_parse fuzz_dom fuzz_nexus fuzz_direct fuzz_pmr \
                  fuzz_patch fuzz_api_stress fuzz_rfc8259 fuzz_float fuzz_cbor \
                  fuzz_ndjson fuzz_jsonpath fuzz_sax fuzz_apply_patch fuzz_reflect \
-                 fuzz_typed_strings; do
+                 fuzz_typed_strings fuzz_strict; do
           echo "::group::$t (${SECS}s)"
           if ! ./build-fuzz/fuzz/$t fuzz/corpus -dict=fuzz/json.dict \
                  -max_len=65536 -rss_limit_mb=4096 -max_total_time=$SECS \

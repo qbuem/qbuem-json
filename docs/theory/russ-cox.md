@@ -1,5 +1,10 @@
 # Float Parsing: Russ Cox Fast Unrounded Scaling
 
+> **Historical.** This stage was removed: testing decimals next to the midpoint of
+> two doubles showed that it misrounded about 0.3 % of them by one unit in the last
+> place. The parser now settles such cases with an exact integer comparison
+> (`round_exact`), and does not call `strtod`.
+
 Standard library functions like `strtod` and `atof` are notoriously slow for high-throughput parsing. qbuem-json replaces them with a two-stage integer-only algorithm that produces bit-accurate IEEE-754 `double` results without touching the FPU rounding mode.
 
 ::: tip Where this fits — the fast path is Eisel-Lemire

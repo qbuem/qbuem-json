@@ -56,7 +56,7 @@ reproduce locally.
 | ThreadSanitizer (TSan) | ✅ CI | [sanitizers.yml](https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml) |
 | Fuzz testing | ✅ | 17 libFuzzer targets · **64.02% branch coverage** |
 | JSONTestSuite conformance | ✅ CI | **283/283** mandatory cases (95 accept · 188 reject) under ASan+UBSan |
-| IEEE 754 round-trip | ✅ | All 64-bit doubles; parsing: `eisel_lemire_f64` (~98.8 %) → `russ_cox_uscale_f64` (~1.2 %) → `strtod` (subnormals); serialization: Schubfach / `qj_nc::f64_to_dec` |
+| IEEE 754 round-trip | ✅ | All 64-bit doubles; parsing is correctly rounded: Eisel-Lemire, then an exact integer comparison where that is inconclusive |
 | CodeQL static analysis | ✅ CI weekly | security-extended query suite |
 | Multi-platform CI | ✅ [10 configs](https://github.com/qbuem/qbuem-json/blob/main/.github/workflows/ci.yml) | GCC 13/14 · Clang 18 · Apple Clang · x86_64 · aarch64 · Apple Silicon |
 
@@ -307,7 +307,7 @@ every higher-level surface (CBOR, JSONPath, NDJSON, SAX, diff/patch, reflection)
 | `fuzz_dom` | Arbitrary bytes | DOM parser — crash/hang on malformed input |
 | `fuzz_parse` | Arbitrary bytes | High-level `parse()` + full accessor surface |
 | `fuzz_rfc8259` | Arbitrary bytes | Strict parser — RFC 8259 acceptance/rejection consistency |
-| `fuzz_float` | Arbitrary bytes | Three-stage float parsing (Eisel-Lemire, Russ Cox) |
+| `fuzz_float` | Arbitrary bytes | Float parsing (Eisel-Lemire, exact comparison) |
 | `fuzz_direct` | Arbitrary bytes | DirectParser & key mapping (zero-tape) |
 | `fuzz_nexus` | Arbitrary bytes | Nexus Fusion struct mapping |
 | `fuzz_api_stress` | Arbitrary bytes | DOM mutation, SafeValue, runtime API safety |
@@ -369,8 +369,7 @@ This is enforced by a three-stage parsing pipeline and one serialization algorit
 | Stage | Function | Coverage | Algorithm |
 |:---|:---|:---|:---|
 | 1 | `eisel_lemire_f64()` | ~98.8 % | 128-bit multiplication of normalized mantissa × table entry; second-multiply refinement if guard bits ambiguous. Returns false if still unresolved. |
-| 2 | `russ_cox_uscale_f64()` | ~1.2 % | Ceiling of table high word: `ph_ceil = ph + (pl ≠ 0)`. The ceiling bias guarantees `lower ≠ 0` whenever rounding is genuinely undecidable — no return-false path. Proved by [Ivy](https://research.swtch.com/fp-proof). |
-| 3 | `std::strtod` | < 0.01 % | Subnormals (biased exponent ≤ 0) and >19-digit mantissas only. |
+| 2 | `round_exact()` | (near-)ties, subnormals, some >19-digit literals | Compares the literal with the midpoint between the two candidate doubles in exact integer arithmetic. |
 
 Both fast-path functions share the pre-built `pow10_sig_table_128` (128-bit powers of 10 from 10⁻³⁴³ to 10³²⁴) that the Schubfach serializer already uses. No extra memory overhead.
 

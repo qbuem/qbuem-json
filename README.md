@@ -106,7 +106,7 @@ Player      back   = qbuem::cbor::decode<Player>(bytes);   // ← CBOR
 * **Single Header** — Drop `qbuem_json.hpp` into your project and you're ready. Zero external dependencies.
 * **STL Support** — `std::vector`, `std::map`, `std::optional`, `std::tuple`, `std::variant` and more work out of the box.
 * **CBOR Codec (RFC 8949)** — `qbuem::cbor::encode<T>()` / `decode<T>()` reuse the same `QBUEM_JSON_FIELDS` list to produce compact, self-describing binary. Cross-language by design: the bytes decode in any RFC 8949 reader (e.g. JavaScript `cbor-x`) with no shared schema, and the decoder is bounds-checked + fuzzed for untrusted network input.
-* **Three-stage float parsing** — Eisel-Lemire (~98.8 %) → Russ Cox Unrounded Scaling (~1.2 %) → `std::strtod` (subnormals only). `parse(serialize(x)) == x` for all finite doubles.
+* **Correctly rounded float parsing** — Eisel-Lemire, plus an exact integer comparison for (near-)ties, subnormals and >19-digit literals. Locale-independent. `parse(serialize(x)) == x`
 * **Hardened for untrusted input** — strict mode validates UTF-8 well-formedness (rejects overlong / surrogate / truncated sequences, RFC 8259 §8.1); parse failures throw a typed `qbuem::parse_error` with `offset()`; zero-copy use-after-free misuse is a **compile error**. Continuously fuzzed (17 libFuzzer targets) and sanitized (ASan/UBSan/TSan across x86_64 / aarch64 / Apple Silicon).
 
 ---
@@ -166,7 +166,7 @@ qbuem-json is licensed under the **Apache License 2.0** — permissive commercia
 * **[Raffaello Giulietti](https://drive.google.com/file/d/1IEeATSVnEE6TkrHlCYNY2GjaraBjOT4f)** — Schubfach algorithm (2020). **Implemented** in `qj_nc` namespace (ported from yyjson, MIT). Powers all `double` → shortest-decimal serialization.
 * **[yyjson / ibireme (Y. Yuan)](https://github.com/ibireme/yyjson)** — MIT-licensed source of the Schubfach port (`qj_dtoa`) and yy-itoa integer serialization (`qj_itoa`) used in qbuem-json's `qj_nc` namespace.
 * **[Michael Eisel & Daniel Lemire](https://arxiv.org/abs/2101.11408)** — Eisel-Lemire algorithm (2020). **Implemented** as stage-1 float parser (`eisel_lemire_f64`). Handles ~98.8 % of decimal → double conversions in constant time via 128-bit multiplication against a pre-built power-of-10 table.
-* **[Russ Cox](https://research.swtch.com/fp)** — Fast Unrounded Scaling algorithm (2026). **Implemented** as stage-2 float parser (`russ_cox_uscale_f64`). Resolves the ~1.2 % of inputs Eisel-Lemire cannot, by using the ceiling of the table's high word (`ph_ceil = ph + (pl≠0)`), making the sticky bit always decisive. Proved correct by the [Ivy companion proof](https://research.swtch.com/fp-proof).
+* **[Russ Cox](https://research.swtch.com/fp)** — Fast Unrounded Scaling algorithm (2026). Formerly stage 2 of the float parser; replaced by an exact comparison. Resolves the ~1.2 % of inputs Eisel-Lemire cannot, by using the ceiling of the table's high word (`ph_ceil = ph + (pl≠0)`), making the sticky bit always decisive. Proved correct by the [Ivy companion proof](https://research.swtch.com/fp-proof).
 * **[simdjson](https://github.com/simdjson/simdjson)** — Pioneered SIMD-accelerated JSON parsing at L1-cache speeds.
 * **[glaze / Stephen Berry](https://github.com/stephenberry/glaze)** — Compile-time FNV-1a dispatch and struct reflection patterns that influenced Nexus Fusion.
 * **[RapidJSON](https://github.com/Tencent/rapidjson)** — A decade of excellence in C++ JSON processing.

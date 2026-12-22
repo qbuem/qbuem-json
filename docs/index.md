@@ -126,8 +126,7 @@ features:
   <div style="color: rgba(30,46,92,0.65); font-size: 0.88rem; line-height: 1.55;">
     Three-stage parsing pipeline:<br>
     ① <strong>Eisel-Lemire</strong> (~98.8 %) — 128-bit table, two-multiply<br>
-    ② <strong>Russ Cox Unrounded Scaling</strong> (~1.2 %) — ceiling table, always decisive<br>
-    ③ <strong><code>strtod</code></strong> — subnormals only (&lt;0.01 %)<br>
+    ② <strong>Exact integer comparison</strong> — (near-)ties, subnormals, long literals
     Serialization: <strong>Schubfach</strong> (Giulietti 2020) — shortest decimal, no trailing zeros.<br>
     <code>parse(serialize(x)) == x</code> for all finite doubles. <a href="/qbuem-json/guide/correctness#ieee-754-floating-point-correctness">Details →</a>
   </div>

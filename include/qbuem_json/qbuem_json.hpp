@@ -179,7 +179,7 @@
  * Core Engines:
  * ✅ Dual-Engine Architecture: Choose between DOM and Nexus Fusion.
  * ✅ Nexus Fusion (Zero-Tape): Direct JSON-to-Struct mapping.
- * ✅ Russ Cox: Fast Unrounded Scaling — 2nd-stage float parser (Cox 2026).
+ * ✅ Correctly rounded float parsing: Eisel-Lemire + exact comparison for ties.
  * ✅ Full SIMD: AVX-512, NEON, and SWAR structural indexing.
  * ✅ C++20 Native: Concepts, Ranges, and std::pmr support.
  * ✅ CBOR codec (RFC 8949): qbuem::cbor::encode/decode — the same
@@ -320,8 +320,8 @@
 //
 // Number conversion is self-contained (no ryu/fast_float dependency): the
 // serializer uses Schubfach (double->decimal) + yy-itoa (integer->decimal),
-// and the parser uses Eisel-Lemire with a Russ-Cox unrounded-scaling second
-// stage and a std::strtod backstop.  All number code is scalar.
+// and the parser uses Eisel-Lemire with an exact big-integer comparison for the
+// cases it cannot settle (no strtod, so no locale dependence).  All number code is scalar.
 
 // ============================================================================
 // Platform Detection
@@ -631,6 +631,16 @@ struct TapeNode {
   }
 };
 static_assert(sizeof(TapeNode) == 8, "TapeNode must be exactly 8 bytes");
+
+// A container's start node stores its node count (start..end inclusive) in the
+// otherwise unused length bits, so skipping it is O(1). 0 means "too large for
+// 16 bits": the reader then hops over the children, which carry their own spans.
+QBUEM_INLINE void set_container_span(TapeNode *base, uint32_t start,
+                                     uint32_t next) noexcept {
+  const uint32_t span = next - start;
+  if (QBUEM_LIKELY(span <= 0xFFFFu))
+    base[start].meta |= span;
+}
 
 // TapeArena — qbuem-json Flat Arena
 
@@ -2210,274 +2220,247 @@ using std::int32_t; using std::int64_t;
 
 
 // ============================================================================
-// Decimal → Double  three-stage pipeline
+// Decimal → Double: correctly rounded (nearest, ties to even), locale-free
 // ============================================================================
 //
-// Stage 1 — Eisel-Lemire (Eisel & Lemire 2020, ~98.8 % of inputs)
-//   Ref: https://arxiv.org/abs/2101.11408
-//   Algorithm:
-//     1. Normalise: w = mant << lz  (bit 63 = 1).
-//     2. Multiply w × ph  (high 64 bits of the 128-bit pow10 table entry).
-//     3. If ambiguous (low 9 bits of upper all 1s): refine with w × pl.
-//     4. Extract 53-bit significand, compute biased binary exponent.
-//     5. Return true — or false if still ambiguous (→ Stage 2).
+// Stage 1 — Eisel-Lemire (https://arxiv.org/abs/2101.11408): multiply the
+//   normalised mantissa by a 128-bit power of ten. The table is rounded down, so
+//   the product is a lower bound, less than two units of its last place below the
+//   true value. The result is used only when that gap cannot change the rounding.
 //
-// Stage 2 — Russ Cox Fast Unrounded Scaling (Cox 2026, remaining ~1.2 %)
-//   Ref: https://research.swtch.com/fp  (proof: https://research.swtch.com/fp-proof)
-//   Key change vs Stage 1: use ph_ceil = ph + (pl != 0) (ceiling of table hi word).
-//   The ceiling bias guarantees 'lower' is non-zero whenever rounding is
-//   genuinely ambiguous, so the decision is always correct — no return false.
+// Stage 2 — exact: the lower bound picks the double at or just below the value,
+//   and an integer comparison against the midpoint above it decides. Reached for
+//   (near-)ties, subnormals, and >19-digit literals whose tail matters.
 //
-// Stage 3 — std::strtod (subnormals, >19-digit mantissas, residual edge cases)
-//   Always correct; invoked for < 0.01 % of normal JSON workloads.
+// std::strtod is deliberately not used: it obeys LC_NUMERIC, so a decimal-comma
+// locale would silently truncate "1.5" to 1.
 // ============================================================================
 
-/**
- * Eisel-Lemire fast path: (mant × 10^exp10) → IEEE 754 binary64.
- *
- * Prerequisites enforced by the caller:
- *   - mant has at most 19 significant decimal digits
- *   - exp10 is in [POW10_SIG_TABLE_128_MIN_EXP, POW10_SIG_TABLE_128_MAX_EXP]
- *
- * Returns true  and sets out on success.
- * Returns false when the rounding zone is still ambiguous after 128-bit
- * refinement (~1.2 % of inputs).  In that case the caller should try
- * russ_cox_uscale_f64() before falling back to strtod.
- */
-QBUEM_INLINE bool eisel_lemire_f64(uint64_t mant, int32_t exp10, bool neg,
-                                    double &out) noexcept {
-    // Zero — trivial
-    if (mant == 0) { out = neg ? -0.0 : 0.0; return true; }
+// Fixed-capacity unsigned integer, just large enough for decimal_above_midpoint.
+struct ExactInt {
+    static constexpr int kWords = 256; // 8192 bits; operands stay below 5600
+    uint32_t w[kWords];
+    int      n = 0;
 
-    // Exponent range supported by our 128-bit pow10 table
-    if (exp10 < POW10_SIG_TABLE_128_MIN_EXP ||
-        exp10 > POW10_SIG_TABLE_128_MAX_EXP) return false;
-
-    // Normalise: shift mant left so bit 63 = 1
-    int      lz = __builtin_clzll(mant);
-    uint64_t w  = mant << lz;
-
-    // 128-bit power of 10 from the Schubfach/yyjson table (ph:pl)
-    uint64_t hilo[2];
-    pow10_table_get_sig_128(exp10, hilo);
-    uint64_t ph = hilo[0], pl = hilo[1];
-
-    // 128-bit product: upper:lower = w × ph
-    uint64_t upper, lower;
-    u128_mul(w, ph, &upper, &lower);
-
-    // Ambiguous rounding zone: all 9 low bits of upper are 1.
-    // Refine once using the lower 64 bits of the power (w × pl).
-    if ((upper & 0x1FF) == 0x1FF) {
-        uint64_t extra_hi, extra_lo;
-        u128_mul(w, pl, &extra_hi, &extra_lo);
-        lower += extra_hi;
-        if (lower < extra_hi) upper++;      // carry into upper
-        // Still unresolvable — caller must use strtod (extremely rare)
-        if ((upper & 0x1FF) == 0x1FF && lower == UINT64_MAX)
-            return false;
+    explicit ExactInt(uint64_t v) noexcept {
+        while (v) { w[n++] = (uint32_t)v; v >>= 32; }
     }
+    void mul_add(uint32_t m, uint32_t add) noexcept {
+        uint64_t carry = add;
+        for (int i = 0; i < n; ++i) {
+            carry += (uint64_t)w[i] * m;
+            w[i] = (uint32_t)carry;
+            carry >>= 32;
+        }
+        if (carry) w[n++] = (uint32_t)carry;
+    }
+    void mul_pow5(int e) noexcept {
+        for (; e >= 13; e -= 13) mul_add(1220703125u, 0); // 5^13
+        uint32_t m = 1;
+        for (; e > 0; --e) m *= 5;
+        mul_add(m, 0);
+    }
+    void shl(int bits) noexcept {
+        if (n == 0 || bits == 0) return;
+        const int words = bits / 32, r = bits % 32;
+        w[n] = 0;
+        for (int i = n; i >= 0; --i) {
+            const uint32_t lo = i > 0 ? w[i - 1] : 0;
+            w[i + words] = r ? (w[i] << r) | (lo >> (32 - r)) : w[i];
+        }
+        for (int i = 0; i < words; ++i) w[i] = 0;
+        n += words + 1;
+        while (n > 0 && w[n - 1] == 0) --n;
+    }
+    int compare(const ExactInt &o) const noexcept {
+        if (n != o.n) return n < o.n ? -1 : 1;
+        for (int i = n - 1; i >= 0; --i)
+            if (w[i] != o.w[i]) return w[i] < o.w[i] ? -1 : 1;
+        return 0;
+    }
+};
 
-    // upperbit: 1 if upper >= 2^63 (leading bit of 128-bit product is at 63)
-    //           0 if upper in [2^62, 2^63) (leading bit at 62)
-    int upperbit = (int)(upper >> 63);
-
-    // Extract 52 explicit mantissa bits
-    // (implicit leading 1 is at position 62+upperbit of upper)
-    uint64_t mantissa52 = (upper >> (10 + upperbit)) & 0x000FFFFFFFFFFFFFULL;
-
-    // Round-to-nearest, ties-to-even
-    uint64_t guard  = (upper >> (9 + upperbit)) & 1;
-    uint64_t sticky = (upper & ((1ULL << (9 + upperbit)) - 1)) | lower;
-    if (guard && (sticky || (mantissa52 & 1))) {
-        ++mantissa52;
-        if (mantissa52 > 0x000FFFFFFFFFFFFFULL) {
-            // 52-bit overflow: exponent increments, explicit mantissa resets
-            mantissa52 = 0;
-            ++upperbit;
+// Sign of (decimal literal [p, end) without its sign) - mid * 2^k.
+QBUEM_COLD inline int compare_decimal(const char *p, const char *end,
+                                      int32_t explicit_exp, uint64_t mid,
+                                      int32_t k) noexcept {
+    // Midpoints of doubles have at most 767 significant digits, so any further
+    // non-zero digit only matters as "slightly above": a single trailing 1.
+    constexpr int kMaxDigits = 770;
+    ExactInt lhs(0);
+    int32_t  e10    = explicit_exp;
+    int      digits = 0;
+    bool     frac = false, rest = false;
+    for (; p < end; ++p) {
+        if (*p == '.') { frac = true; continue; }
+        const unsigned d = (unsigned char)(*p - '0');
+        if (d > 9) break; // exponent part
+        if (digits < kMaxDigits) {
+            if (digits || d) { lhs.mul_add(10, d); ++digits; }
+            if (frac) --e10;
+        } else {
+            rest |= d != 0;
+            if (!frac) ++e10;
         }
     }
+    if (rest) { lhs.mul_add(10, 1); --e10; }
 
-    // Binary exponent: floor(log2(mant x 10^exp10)) + 1023  (IEEE 754 bias)
-    //   = (63 - lz) [floor(log2(w)), w normalised from mant]
-    //   + floor(exp10 x log2(10))
-    //   + 1023
-    //   + upperbit  [correction for leading bit position]
-    //
-    // Integer approx of floor(exp10 x log2(10)):
-    //   log2(10) ~= 217706 / 2^16 = 3.32196  (error < 2^-13 for |exp10| <= 342)
-    //   C++20 guarantees two's-complement right-shift, so this is well-defined.
-    int32_t log2_10e = (int32_t)(((int64_t)exp10 * 217706) >> 16);
-    int32_t e2       = (63 - lz) + log2_10e + 1023 + upperbit;
-
-    // Subnormals need special handling — delegate to strtod
-    if (e2 <= 0) return false;
-
-    // Overflow to infinity
-    if (e2 >= 2047) {
-        out = neg ? -std::numeric_limits<double>::infinity()
-                  :  std::numeric_limits<double>::infinity();
-        return true;
-    }
-
-    // Assemble IEEE 754 binary64
-    uint64_t bits = ((uint64_t)neg << 63)
-                  | ((uint64_t)e2  << 52)
-                  | mantissa52;
-    std::memcpy(&out, &bits, sizeof(double));
-    return true;
+    ExactInt rhs(mid);
+    if (e10 >= 0) lhs.mul_pow5(e10);
+    else          rhs.mul_pow5(-e10);
+    const int32_t twos = e10 - k;
+    if (twos >= 0) lhs.shl(twos);
+    else           rhs.shl(-twos);
+    return lhs.compare(rhs);
 }
 
 /**
- * Russ Cox Fast Unrounded Scaling — second-stage float parser.
- *
- * Handles the ~1.2 % of inputs that eisel_lemire_f64() rejects due to an
- * ambiguous rounding zone, without falling back to std::strtod.
- *
- * Core insight (Cox 2026 — https://research.swtch.com/fp):
- *   Replace the floor table entry ph with ph_ceil = ph + (pl != 0).
- *   The ceiling bias guarantees 'lower' is non-zero whenever rounding would
- *   be genuinely ambiguous, so guard/sticky bits always resolve IEEE 754
- *   round-to-nearest-even correctly — no second-multiply fallback needed.
- *   Proved for all finite float64 by the Ivy companion proof
- *   (https://research.swtch.com/fp-proof).
- *
- * Returns true and sets out on success.
- * Returns false only for subnormals (e2 <= 0) or out-of-table exponents.
+ * Lower-bound product for mant × 10^exp10 (mant != 0, exp10 inside the table).
+ * Sets |bits| to the IEEE bits of the largest double not above that bound (0 for
+ * an underflow) and returns whether rounding is settled; if so |bits| is rounded.
  */
-QBUEM_INLINE bool russ_cox_uscale_f64(uint64_t mant, int32_t exp10, bool neg,
-                                       double &out) noexcept {
-    if (mant == 0) { out = neg ? -0.0 : 0.0; return true; }
-    if (exp10 < POW10_SIG_TABLE_128_MIN_EXP ||
-        exp10 > POW10_SIG_TABLE_128_MAX_EXP) return false;
-
-    int      lz = __builtin_clzll(mant);
-    uint64_t w  = mant << lz;
-
+QBUEM_INLINE bool eisel_lemire_bits(uint64_t mant, int32_t exp10,
+                                    uint64_t &bits) noexcept {
+    const int      lz = __builtin_clzll(mant);
+    const uint64_t w  = mant << lz;
     uint64_t hilo[2];
     pow10_table_get_sig_128(exp10, hilo);
-    uint64_t ph = hilo[0], pl = hilo[1];
-
-    // Ceiling of the high 64-bit word (Russ Cox's key change):
-    //   ph_ceil = ph + (pl != 0)
-    // By using the ceiling instead of the floor, the product w × ph_ceil is
-    // always >= the true high word of w × 10^exp10.  The proof establishes that
-    // for all finite float64, 'lower' is non-zero whenever the round-to-even
-    // case would otherwise be undecidable — eliminating the return-false path.
-    uint64_t ph_ceil = ph + (pl != 0 ? 1ULL : 0ULL);
-
-    // Rare: ph == UINT64_MAX and pl != 0 → ph_ceil wraps to 0.  Defer to strtod.
-    if (QBUEM_UNLIKELY(ph_ceil == 0 && pl != 0)) return false;
 
     uint64_t upper, lower;
-    u128_mul(w, ph_ceil, &upper, &lower);
-
-    int      upperbit   = (int)(upper >> 63);
-    uint64_t mantissa52 = (upper >> (10 + upperbit)) & 0x000FFFFFFFFFFFFFULL;
-    uint64_t guard      = (upper >> ( 9 + upperbit)) & 1;
-    uint64_t sticky     = (upper & ((1ULL << (9 + upperbit)) - 1)) | lower;
-
-    // Round-to-nearest-even: with ceiling table, sticky is non-zero iff not
-    // a genuine tie, so this round is always correct.
-    if (guard && (sticky || (mantissa52 & 1))) {
-        ++mantissa52;
-        if (mantissa52 > 0x000FFFFFFFFFFFFFULL) { mantissa52 = 0; ++upperbit; }
+    u128_mul(w, hilo[0], &upper, &lower);
+    if ((upper & 0x1FF) == 0x1FF) { // a carry could reach the guard bit: refine
+        uint64_t hi, lo;
+        u128_mul(w, hilo[1], &hi, &lo);
+        lower += hi;
+        upper += lower < hi;
     }
+    const bool exact = exp10 >= POW10_SIG_TABLE_128_MIN_EXACT_EXP &&
+                       exp10 <= POW10_SIG_TABLE_128_MAX_EXACT_EXP;
 
-    int32_t log2_10e = (int32_t)(((int64_t)exp10 * 217706) >> 16);
-    int32_t e2       = (63 - lz) + log2_10e + 1023 + upperbit;
-
-    if (e2 <= 0)    return false;   // subnormal — defer to strtod
-    if (e2 >= 2047) {
-        out = neg ? -std::numeric_limits<double>::infinity()
-                  :  std::numeric_limits<double>::infinity();
+    const int upperbit = (int)(upper >> 63);
+    // floor(exp10 × log2(10)); 217706 / 2^16 is exact enough for the table range.
+    const int32_t log2_10e = (int32_t)(((int64_t)exp10 * 217706) >> 16);
+    const int32_t e2       = (63 - lz) + log2_10e + 1023 + upperbit;
+    if (QBUEM_UNLIKELY(e2 <= 0)) { // subnormal: truncate, let the caller decide
+        const int shift = 11 + upperbit - e2;
+        bits = shift > 63 ? 0 : upper >> shift;
+        return false;
+    }
+    if (QBUEM_UNLIKELY(e2 >= 2047)) {
+        bits = 0x7FF0000000000000ULL;
         return true;
     }
+    bits = ((uint64_t)e2 << 52) |
+           ((upper >> (10 + upperbit)) & 0x000FFFFFFFFFFFFFULL);
 
-    uint64_t bits = ((uint64_t)neg << 63) | ((uint64_t)e2 << 52) | mantissa52;
-    std::memcpy(&out, &bits, sizeof(double));
+    const uint64_t half = 1ULL << (9 + upperbit);
+    const uint64_t rem  = upper & (2 * half - 1);
+    // Just below the midpoint: the true value may be the tie or lie above it.
+    if (QBUEM_UNLIKELY(rem == half - 1 && lower >= UINT64_MAX - 1 && !exact))
+        return false;
+    // Exactly at the midpoint is a tie only if nothing was dropped.
+    const bool above = rem > half ||
+                       (rem == half && (lower != 0 || !exact || hilo[1] != 0));
+    // The carry out of an all-ones mantissa correctly bumps the exponent.
+    bits += above || (rem == half && (bits & 1));
     return true;
 }
 
+// Settle the rounding exactly. |below| is the double at or just below the value.
+QBUEM_COLD inline uint64_t round_exact(const char *digits, const char *end,
+                                       int32_t explicit_exp,
+                                       uint64_t below) noexcept {
+    if (below >= 0x7FF0000000000000ULL) return below;
+    const int32_t  e2  = (int32_t)(below >> 52);
+    const uint64_t sig = (below & 0x000FFFFFFFFFFFFFULL) | (e2 ? 1ULL << 52 : 0);
+    const int32_t  k   = (e2 ? e2 : 1) - 1075;
+    const int c = compare_decimal(digits, end, explicit_exp, 2 * sig + 1, k - 1);
+    return below + (c > 0 || (c == 0 && (below & 1)));
+}
+
 /**
- * Parse a decimal ASCII string [orig, end) to double.
- *
- * Three-stage pipeline:
- *   1. Eisel-Lemire (Eisel & Lemire 2020): ~98.8 % of inputs — 128-bit floor
- *      table, two-multiply refinement, returns false if still ambiguous.
- *   2. Russ Cox Unrounded Scaling (Cox 2026): remaining ~1.2 % of normal-range
- *      inputs — ceiling table, sticky bit always decisive, no rejection path.
- *   3. std::strtod: subnormals, >19 significant digits, and any residual edge.
- *
- * This function never throws; malformed input returns 0.0 via strtod.
+ * Parse the JSON number [orig, end) to the nearest double. Never throws. Values
+ * beyond the double range become ±infinity, values below it ±0.
  */
-inline double parse_f64(const char *orig, const char *end) noexcept {
-    const char *p = orig;
+inline double parse_f64(const char *orig, const char *end,
+                        const char **stop = nullptr) noexcept {
+    const char *p   = orig;
+    const bool  neg = p < end && *p == '-';
+    p += neg;
+    const char *const digits = p;
 
-    // Sign
-    bool neg = false;
-    if (p < end && *p == '-') { neg = true; ++p; }
+    // Up to 19 significant digits always fit in 64 bits.
+    uint64_t mant    = 0;
+    int      nd      = 0; // significant digits in mant
+    int32_t  exp10   = 0;
+    bool     dropped = false;
+    auto digit = [&](const char *q) { return q < end && (unsigned char)(*q - '0') <= 9; };
 
-    // Integer digits -- accumulate up to 19 significant digits into mant
-    uint64_t mant         = 0;
-    int      nd           = 0;    // significant digits stored in mant
-    int32_t  exp_adj      = 0;    // exponent shift: +1 per dropped integer digit
-    bool     int_overflow = false;
-
-    while (p < end && (unsigned char)(*p - '0') <= 9) {
-        uint8_t d = (uint8_t)(*p++ - '0');
-        if (nd < 19) { mant = mant * 10 + d; ++nd; }
-        else         { ++exp_adj; int_overflow = true; }
-    }
-
-    // Fractional digits
-    bool frac_overflow = false;
+    while (digit(p) && *p == '0') ++p;
+    const char *run = p;
+    for (; digit(p) && p - run < 19; ++p) mant = mant * 10 + (unsigned char)(*p - '0');
+    nd = (int)(p - run);
+    for (; digit(p); ++p) { dropped |= *p != '0'; ++exp10; }
     if (p < end && *p == '.') {
-        ++p;
-        while (p < end && (unsigned char)(*p - '0') <= 9) {
-            uint8_t d = (uint8_t)(*p++ - '0');
-            if (nd < 19) { mant = mant * 10 + d; ++nd; --exp_adj; }
-            else         { frac_overflow = true; }
+        const char *const frac = ++p;
+        if (nd == 0) while (digit(p) && *p == '0') ++p;
+        while (nd <= 11 && end - p >= 8) { // eight digits at a time
+            uint64_t v;
+            std::memcpy(&v, p, 8);
+            v ^= 0x3030303030303030ULL;
+            if ((((v + 0x0606060606060606ULL) | v) & 0xF0F0F0F0F0F0F0F0ULL) != 0) break;
+            v = v * 10 + (v >> 8);
+            v = (((v & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
+                 (((v >> 16) & 0x000000FF000000FFULL) * 0x0000271000000001ULL)) >> 32;
+            mant = mant * 100000000 + (uint32_t)v;
+            nd += 8;
+            p += 8;
         }
+        run = p;
+        const int room = 19 - nd;
+        for (; digit(p) && p - run < room; ++p) mant = mant * 10 + (unsigned char)(*p - '0');
+        nd += (int)(p - run);
+        exp10 -= (int32_t)(p - frac);
+        for (; digit(p); ++p) dropped |= *p != '0';
     }
 
-    // Explicit exponent  (e / E)
-    int32_t exp10 = exp_adj;
+    int32_t explicit_exp = 0;
     if (p < end && (*p == 'e' || *p == 'E')) {
         ++p;
         bool eneg = false;
-        if      (p < end && *p == '-') { eneg = true; ++p; }
-        else if (p < end && *p == '+') { ++p; }
-        int32_t e = 0, edigits = 0;
-        while (p < end && (unsigned char)(*p - '0') <= 9) {
-            if (edigits < 9) e = e * 10 + (*p - '0');  // cap to avoid overflow
-            ++p; ++edigits;
+        if (p < end && (*p == '-' || *p == '+')) eneg = *p++ == '-';
+        for (; p < end && (unsigned char)(*p - '0') <= 9; ++p)
+            if (explicit_exp < 100000000) explicit_exp = explicit_exp * 10 + (*p - '0');
+        if (eneg) explicit_exp = -explicit_exp;
+        exp10 += explicit_exp;
+    }
+    if (stop) *stop = p;
+
+    uint64_t bits = 0;
+    // value < 10^(nd + exp10), and 1e-324 is less than half the least subnormal.
+    if (mant != 0 && nd + exp10 > -324) {
+        if (nd + exp10 > 309) {
+            bits = 0x7FF0000000000000ULL;
+        } else {
+            bool ok = eisel_lemire_bits(mant, exp10, bits);
+            if (dropped) { // the value lies in (mant, mant + 1) × 10^exp10
+                uint64_t up;
+                ok = ok && eisel_lemire_bits(mant + 1, exp10, up) && up == bits;
+                if (!ok) { // restart from the truncated lower bound
+                    (void)eisel_lemire_bits(mant, exp10, bits);
+                    if (bits != 0) --bits;
+                    const uint64_t b = round_exact(digits, end, explicit_exp, bits);
+                    bits = b == bits ? b : round_exact(digits, end, explicit_exp, b);
+                }
+            } else if (QBUEM_UNLIKELY(!ok)) {
+                bits = round_exact(digits, end, explicit_exp, bits);
+            }
         }
-        exp10 += eneg ? -e : e;
     }
-
-    // Fast path: Eisel-Lemire (~98.8 % of inputs)
-    if (!int_overflow && !frac_overflow) {
-        double out = 0.0;
-        if (eisel_lemire_f64(mant, exp10, neg, out)) return out;
-        // Eisel-Lemire rejected (ambiguous rounding zone, ~1.2 % of inputs):
-        // try Russ Cox Unrounded Scaling — ceiling table eliminates ambiguity.
-        if (russ_cox_uscale_f64(mant, exp10, neg, out)) return out;
-    }
-
-    // strtod fallback: subnormals, >19 significant digits
-    size_t len = (size_t)(end - orig);
-    if (QBUEM_LIKELY(len < 64)) {
-        char buf[64];
-        std::memcpy(buf, orig, len);
-        buf[len] = '\0';
-        return std::strtod(buf, nullptr);
-    }
-    // Rare: a literal >= 64 chars (e.g. a 100-digit integer or high-precision
-    // decimal).  Truncating to 63 chars silently corrupted the magnitude
-    // (1e64 parsed as 1e62), so NUL-terminate the full literal on the heap.
-    std::string tmp(orig, len);
-    return std::strtod(tmp.c_str(), nullptr);
+    bits |= (uint64_t)neg << 63;
+    double out;
+    std::memcpy(&out, &bits, sizeof out);
+    return out;
 }
 
 } // namespace qj_nc
@@ -2520,8 +2503,8 @@ inline T to_integral_checked(const char *beg, const char *end) {
 // UTF-8).  Malformed/incomplete escapes are passed through literally (the input
 // may come from the relaxed parser).  Used by Value::decoded() and by the typed
 // mapping (read / fuse), where an owning std::string holds the logical value.
-inline std::string json_unescape(std::string_view s) {
-  std::string out;
+inline void json_unescape_to(std::string &out, std::string_view s) {
+  out.clear();
   out.reserve(s.size());
   const size_t n = s.size();
   auto hex4 = [&](size_t pos) -> int {
@@ -2556,8 +2539,15 @@ inline std::string json_unescape(std::string_view s) {
   };
   size_t i = 0;
   while (i < n) {
-    char c = s[i];
-    if (c != '\\') { out += c; ++i; continue; }
+    const char c = s[i];
+    if (c != '\\') { // copy the whole run up to the next escape
+      const void *bs = std::memchr(s.data() + i, '\\', n - i);
+      const size_t stop =
+          bs ? static_cast<size_t>(static_cast<const char *>(bs) - s.data()) : n;
+      out.append(s.data() + i, stop - i);
+      i = stop;
+      continue;
+    }
     if (i + 1 >= n) { out += c; ++i; break; } // trailing backslash
     switch (s[i + 1]) {
       case '"':  out += '"';  i += 2; break;
@@ -2599,6 +2589,10 @@ inline std::string json_unescape(std::string_view s) {
       default: out += c; ++i; break; // unknown escape: keep literal
     }
   }
+}
+inline std::string json_unescape(std::string_view s) {
+  std::string out;
+  json_unescape_to(out, s);
   return out;
 }
 
@@ -2606,7 +2600,7 @@ inline std::string json_unescape(std::string_view s) {
 // common case) are a plain copy into the existing buffer.
 inline void assign_decoded(std::string &out, std::string_view raw) {
   if (raw.find('\\') == std::string_view::npos) out.assign(raw);
-  else out = json_unescape(raw);
+  else json_unescape_to(out, raw);
 }
 
 } // namespace detail (qj_nc)
@@ -2872,24 +2866,7 @@ public:
 
 private:
   uint32_t skip_value_(uint32_t idx) const noexcept {
-    const uint32_t tsz = static_cast<uint32_t>(doc_->tape.size());
-    if (QBUEM_UNLIKELY(idx >= tsz))
-      return idx;
-    const auto t = doc_->tape[idx].type();
-    if (t == TapeNodeType::ObjectStart || t == TapeNodeType::ArrayStart) {
-      int depth = 1;
-      ++idx;
-      while (depth > 0 && QBUEM_LIKELY(idx < tsz)) {
-        const auto nt = doc_->tape[idx].type();
-        if (nt == TapeNodeType::ObjectStart || nt == TapeNodeType::ArrayStart)
-          ++depth;
-        else if (nt == TapeNodeType::ObjectEnd || nt == TapeNodeType::ArrayEnd)
-          --depth;
-        ++idx;
-      }
-      return idx;
-    }
-    return idx + 1;
+    return skip_val_s_(doc_, idx);
   }
 
 public:
@@ -3939,10 +3916,35 @@ public:
   // method. Static so iterator classes (defined before their parent Value
   // closes) can call it.
   static uint32_t skip_val_s_(DocumentState *doc, uint32_t i) noexcept {
-    if (QBUEM_UNLIKELY(!doc || i >= static_cast<uint32_t>(doc->tape.size())))
+    if (QBUEM_UNLIKELY(!doc))
       return i;
-    Value tmp(doc, i);
-    return tmp.skip_value_(i);
+    const uint32_t tsz = static_cast<uint32_t>(doc->tape.size());
+    if (QBUEM_UNLIKELY(i >= tsz))
+      return i;
+    const TapeNode *base = doc->tape.base;
+    auto is_open = [](TapeNodeType t) {
+      return t == TapeNodeType::ObjectStart || t == TapeNodeType::ArrayStart;
+    };
+    if (!is_open(base[i].type()))
+      return i + 1;
+    if (const uint32_t span = base[i].length(); QBUEM_LIKELY(span != 0))
+      return i + span;
+    int depth = 1;
+    ++i;
+    while (depth > 0 && QBUEM_LIKELY(i < tsz)) {
+      const auto t = base[i].type();
+      if (is_open(t)) {
+        if (const uint32_t span = base[i].length()) {
+          i += span;
+          continue;
+        }
+        ++depth;
+      } else if (t == TapeNodeType::ObjectEnd || t == TapeNodeType::ArrayEnd) {
+        --depth;
+      }
+      ++i;
+    }
+    return i;
   }
 
   // Forward iterator over object key-value pairs.
@@ -5749,6 +5751,7 @@ class Parser {
   // on untrusted input.  1088 is far beyond any real-world JSON nesting.
   static constexpr uint32_t kMaxDepth = 1088;
   uint8_t cstate_stack_[kMaxDepth] = {};
+  uint32_t start_stack_[kMaxDepth]; // tape index of each open container
 
   // Technique 8: local tape_head_ register variable.
   // Kept as a field but initialized from doc_->tape.base in parse().
@@ -6550,6 +6553,7 @@ class Parser {
     TapeNode *n = tape_head_++;
     n->meta = static_cast<uint32_t>(t) << 24; // sep=0, len=0
     n->offset = o;
+    set_container_span(doc_->tape.base, start_stack_[depth_], tape_size());
   }
 
   QBUEM_INLINE uint32_t tape_size() const noexcept {
@@ -6599,6 +6603,7 @@ public:
         // save parent state, init new object context.
         // cstate_stack_[depth_] saves cur_state_ for restore on close.
         cstate_stack_[depth_] = cur_state_;
+        start_stack_[depth_] = tape_size() - 1;
         cur_state_ = 0b011u; // in_obj=1, is_key=1, has_elem=0
         ++depth_;
         ++p_;
@@ -6619,6 +6624,7 @@ public:
         push(TapeNodeType::ArrayStart, 0, static_cast<uint32_t>(p_ - data_));
         // save parent state, init new array context.
         cstate_stack_[depth_] = cur_state_;
+        start_stack_[depth_] = tape_size() - 1;
         cur_state_ = 0b000u; // in_obj=0, is_key=0, has_elem=0
         ++depth_;
         ++p_;
@@ -7294,6 +7300,7 @@ public:
         push(TapeNodeType::ObjectStart, 0, off);
         // save parent state, init new object context.
         cstate_stack_[depth_] = cur_state_;
+        start_stack_[depth_] = tape_size() - 1;
         cur_state_ = 0b011u; // in_obj=1, is_key=1, has_elem=0
         ++depth_;
         last_off = off + 1;
@@ -7308,6 +7315,7 @@ public:
         push(TapeNodeType::ArrayStart, 0, off);
         // save parent state, init new array context.
         cstate_stack_[depth_] = cur_state_;
+        start_stack_[depth_] = tape_size() - 1;
         cur_state_ = 0b000u; // in_obj=0, is_key=0, has_elem=0
         ++depth_;
         last_off = off + 1;
@@ -7504,10 +7512,444 @@ inline Value parse_partial(DocumentView &handle, std::string_view json, size_t* 
 Value parse_partial(DocumentView &, const ::std::string &&,
                     size_t * = nullptr) = delete;
 
-inline Value parse_reuse(DocumentView &handle, std::string_view json) {
-  DocumentState *doc = handle.state();
-  if (!doc)
-    return {};
+// ============================================================================
+// StrictParser: single-pass RFC 8259 parser
+// ============================================================================
+//
+// The grammar lives in the control flow: at every point only the tokens that are
+// legal there are accepted, so strictness costs no separate validation pass. The
+// tape is identical to Parser's. parse() == false means "not handled here" (a
+// violation, a scalar root, or an over-long token); the caller then runs the
+// scalar validator, which owns the diagnostics.
+//
+// Reads need few bounds checks because parse() first requires the last
+// non-whitespace byte to be '}' or ']': whitespace and digit runs stop there.
+class StrictParser {
+  static constexpr uint32_t kMaxDepth = 1024; // same bound as the validator
+  DocumentState *doc_;
+  const char *data_;
+  const char *lim_ = nullptr; // one past the last non-whitespace byte
+  uint32_t start_[kMaxDepth];
+
+  static QBUEM_INLINE bool is_ws(unsigned char c) noexcept {
+    return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+  }
+  static QBUEM_INLINE bool is_digit(char c) noexcept {
+    return static_cast<unsigned char>(c - '0') < 10;
+  }
+
+  // Advance to the next byte that is not JSON whitespace.
+  QBUEM_INLINE void ws(const char *&p) const noexcept {
+    if (QBUEM_LIKELY(static_cast<unsigned char>(*p) > 0x20))
+      return;
+    if (*p == ' ' && static_cast<unsigned char>(p[1]) > 0x20) { // "key": value
+      ++p;
+      return;
+    }
+    // Pretty-printed input: a newline, then indentation.
+    if (*p == '\n')
+      ++p;
+    while (p + 8 <= lim_) {
+      uint64_t w;
+      std::memcpy(&w, p, 8);
+      if (w != 0x2020202020202020ULL)
+        break;
+      p += 8;
+    }
+    while (*p == ' ')
+      ++p;
+    if (QBUEM_LIKELY(static_cast<unsigned char>(*p) > 0x20))
+      return;
+    // Anything else: tabs, CRLF, blank lines.
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+    // tbl maps a low nibble to the whitespace byte that has it, so a byte is
+    // whitespace exactly when the lookup returns the byte itself. The filler must
+    // never equal a byte with that nibble: 0 has nibble 0, which maps to 0x20.
+    static constexpr uint8_t kTbl[16] = {0x20, 0, 0, 0, 0, 0, 0, 0,
+                                         0, 0x09, 0x0A, 0, 0, 0x0D, 0, 0};
+    const uint8x16_t tbl = vld1q_u8(kTbl);
+    while (p + 16 <= lim_) {
+      const uint8x16_t v = vld1q_u8(reinterpret_cast<const uint8_t *>(p));
+      const uint8x16_t eq =
+          vceqq_u8(vqtbl1q_u8(tbl, vandq_u8(v, vdupq_n_u8(0x0F))), v);
+      if (QBUEM_LIKELY(vminvq_u8(eq) == 0))
+        break;
+      p += 16;
+    }
+#elif defined(QBUEM_ARCH_X86_64)
+    while (p + 16 <= lim_) {
+      const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
+      const __m128i eq = _mm_or_si128(
+          _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8(' ')),
+                       _mm_cmpeq_epi8(v, _mm_set1_epi8('\n'))),
+          _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('\r')),
+                       _mm_cmpeq_epi8(v, _mm_set1_epi8('\t'))));
+      if (QBUEM_LIKELY(_mm_movemask_epi8(eq) != 0xFFFF))
+        break;
+      p += 16;
+    }
+#endif
+    while (is_ws(static_cast<unsigned char>(*p)))
+      ++p; // stops at the final bracket
+  }
+
+  // Bytes that end a run of plain string characters.
+  static constexpr auto kSpecial = [] {
+    ::std::array<bool, 256> t{};
+    for (int i = 0; i < 256; ++i)
+      t[static_cast<size_t>(i)] = i < 0x20 || i >= 0x80 || i == '"' || i == '\\';
+    return t;
+  }();
+  static QBUEM_INLINE bool is_special(char c) noexcept {
+    return kSpecial[static_cast<unsigned char>(c)];
+  }
+
+  // Positions are found by branching byte by byte, not by counting bits in a SIMD
+  // mask: a predicted branch lets the CPU start the next token at once, while a
+  // computed position chains every token to the previous load. Short tokens are
+  // the common case, and there the latency dominates. SIMD skips the long runs.
+  //
+  // Skip plain string bytes: stops at '"', '\\', a control byte, a non-ASCII byte
+  // or lim_. The signed compare covers "< 0x20" and ">= 0x80" at once.
+  QBUEM_INLINE const char *plain(const char *p) const noexcept {
+    if (QBUEM_LIKELY(p + 16 <= lim_)) {
+#define QBUEM_STEP_(i) if (QBUEM_UNLIKELY(is_special(p[i]))) return p + (i);
+      QBUEM_STEP_(0) QBUEM_STEP_(1) QBUEM_STEP_(2) QBUEM_STEP_(3)
+      QBUEM_STEP_(4) QBUEM_STEP_(5) QBUEM_STEP_(6) QBUEM_STEP_(7)
+      QBUEM_STEP_(8) QBUEM_STEP_(9) QBUEM_STEP_(10) QBUEM_STEP_(11)
+      QBUEM_STEP_(12) QBUEM_STEP_(13) QBUEM_STEP_(14) QBUEM_STEP_(15)
+#undef QBUEM_STEP_
+      p += 16;
+    }
+#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+    while (QBUEM_LIKELY(p + 16 <= lim_)) {
+      const uint8x16_t v = vld1q_u8(reinterpret_cast<const uint8_t *>(p));
+      const uint8x16_t m = vorrq_u8(
+          vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
+          vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(0x20)));
+      if (vmaxvq_u32(vreinterpretq_u32_u8(m)) != 0)
+        break;
+      p += 16;
+    }
+#elif defined(QBUEM_ARCH_X86_64)
+    while (QBUEM_LIKELY(p + 16 <= lim_)) {
+      const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
+      const __m128i m = _mm_or_si128(
+          _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')),
+                       _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))),
+          _mm_cmplt_epi8(v, _mm_set1_epi8(0x20)));
+      if (_mm_movemask_epi8(m) != 0)
+        break;
+      p += 16;
+    }
+#endif
+    while (p < lim_ && !is_special(*p))
+      ++p;
+    return p;
+  }
+
+  // One escape sequence or a run of multibyte UTF-8 at p; nullptr if malformed.
+  // A valid document has a closing quote and a bracket after any character, so
+  // fewer than 4 (or 8) remaining bytes is itself a violation.
+  const char *special(const char *p) const noexcept {
+    if (*p == '\\') {
+      if (lim_ - p < 4)
+        return nullptr;
+      switch (p[1]) {
+      case '"': case '\\': case '/': case 'b':
+      case 'f': case 'n': case 'r': case 't':
+        return p + 2;
+      case 'u': {
+        if (lim_ - p < 8)
+          return nullptr;
+        for (int i = 2; i < 6; ++i) {
+          const unsigned char h = static_cast<unsigned char>(p[i]);
+          if (!is_digit(p[i]) &&
+              static_cast<unsigned char>((h | 0x20) - 'a') > 5)
+            return nullptr;
+        }
+        return p + 6;
+      }
+      default:
+        return nullptr;
+      }
+    }
+    if (static_cast<unsigned char>(*p) < 0x80)
+      return nullptr; // raw control character
+    // Unicode Table 3-7 on a little-endian word. Runs of 3-byte characters (most
+    // non-Latin text) get their own loop.
+    uint32_t w = 0;
+    while (lim_ - p >= 8) {
+      std::memcpy(&w, p, 4);
+      const uint32_t x = w & 0x0000200Fu; // 0: overlong, 0x200D: surrogate
+      if ((w & 0x00C0C0F0u) != 0x008080E0u || x == 0 || x == 0x0000200Du)
+        break;
+      p += 3;
+    }
+    while (static_cast<unsigned char>(*p) >= 0x80) {
+      if (lim_ - p < 4)
+        return nullptr;
+      uint32_t u;
+      std::memcpy(&u, p, 4);
+      if ((u & 0x00C0C0F0u) == 0x008080E0u) { // 3 bytes
+        const uint32_t x = u & 0x0000200Fu;
+        if (x == 0 || x == 0x0000200Du) // overlong, surrogate
+          return nullptr;
+        p += 3;
+      } else if ((u & 0x0000C0E0u) == 0x000080C0u) { // 2 bytes
+        if ((u & 0x1Eu) == 0) // overlong
+          return nullptr;
+        p += 2;
+      } else if ((u & 0xC0C0C0F8u) == 0x808080F0u) { // 4 bytes
+        if ((u & 0x00003007u) == 0 ||                    // overlong
+            ((u & 0x04u) != 0 && (u & 0x00003003u) != 0)) // > U+10FFFF
+          return nullptr;
+        p += 4;
+      } else {
+        return nullptr;
+      }
+    }
+    return p;
+  }
+
+  // p is just past the opening quote; returns the closing quote or nullptr.
+  QBUEM_INLINE const char *string_end(const char *p) const noexcept {
+    for (;;) {
+      p = plain(p);
+      if (QBUEM_UNLIKELY(p >= lim_))
+        return nullptr;
+      if (QBUEM_LIKELY(*p == '"'))
+        return p;
+      p = special(p);
+      if (QBUEM_UNLIKELY(p == nullptr))
+        return nullptr;
+    }
+  }
+
+  QBUEM_INLINE const char *digits(const char *p) const noexcept {
+    for (int i = 0; i < 4; ++i, ++p)
+      if (!is_digit(*p)) // stops at the final bracket at the latest
+        return p;
+    while (QBUEM_LIKELY(p + 8 <= lim_)) {
+      uint64_t w;
+      std::memcpy(&w, p, 8);
+      w ^= 0x3030303030303030ULL;
+      const uint64_t non =
+          ((w + 0x0606060606060606ULL) | w) & 0xF0F0F0F0F0F0F0F0ULL;
+      if (non != 0)
+        return p + (QBUEM_CTZ(non) >> 3);
+      p += 8;
+    }
+    while (is_digit(*p))
+      ++p; // stops at the final bracket
+    return p;
+  }
+
+  QBUEM_INLINE void put(TapeNode *&t, TapeNodeType type, uint32_t sep, size_t len,
+                        const char *at) const noexcept {
+    t->meta = (static_cast<uint32_t>(type) << 24) | (sep << 16) |
+              static_cast<uint32_t>(len);
+    t->offset = static_cast<uint32_t>(at - data_);
+    ++t;
+  }
+
+  QBUEM_INLINE bool string(const char *&p, TapeNode *&t, uint32_t sep) const noexcept {
+    const char *s = p + 1;
+    const char *e = string_end(s);
+    if (QBUEM_UNLIKELY(e == nullptr || static_cast<size_t>(e - s) > 0xFFFFu))
+      return false;
+    put(t, TapeNodeType::StringRaw, sep, static_cast<size_t>(e - s), s);
+    p = e + 1;
+    return true;
+  }
+
+  QBUEM_INLINE bool number(const char *&p, TapeNode *&t, uint32_t sep) const noexcept {
+    const char *s = p;
+    const char *q = p + (*p == '-');
+    if (QBUEM_UNLIKELY(*q == '0')) {
+      if (is_digit(*++q))
+        return false; // leading zero
+    } else if (QBUEM_LIKELY(is_digit(*q))) {
+      q = digits(q + 1);
+    } else {
+      return false;
+    }
+    TapeNodeType type = TapeNodeType::Integer;
+    if (*q == '.') {
+      type = TapeNodeType::NumberRaw;
+      if (QBUEM_UNLIKELY(!is_digit(*++q)))
+        return false;
+      q = digits(q);
+    }
+    if (QBUEM_UNLIKELY((*q | 0x20) == 'e')) {
+      type = TapeNodeType::NumberRaw;
+      ++q;
+      if (*q == '+' || *q == '-')
+        ++q;
+      if (!is_digit(*q))
+        return false;
+      q = digits(q);
+    }
+    if (QBUEM_UNLIKELY(static_cast<size_t>(q - s) > 0xFFFFu))
+      return false;
+    put(t, type, sep, static_cast<size_t>(q - s), s);
+    p = q;
+    return true;
+  }
+
+  QBUEM_INLINE bool literal(const char *&p, TapeNode *&t, uint32_t sep) const noexcept {
+    if (QBUEM_UNLIKELY(lim_ - p < 6)) { // "false" + bracket
+      if (lim_ - p < 5 || *p == 'f')
+        return false;
+    }
+    if (*p == 't' && std::memcmp(p, "true", 4) == 0) {
+      put(t, TapeNodeType::BooleanTrue, sep, 4, p);
+      p += 4;
+    } else if (*p == 'f' && std::memcmp(p, "false", 5) == 0) {
+      put(t, TapeNodeType::BooleanFalse, sep, 5, p);
+      p += 5;
+    } else if (*p == 'n' && std::memcmp(p, "null", 4) == 0) {
+      put(t, TapeNodeType::Null, sep, 4, p);
+      p += 4;
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+public:
+  explicit StrictParser(DocumentState *doc) noexcept
+      : doc_(doc), data_(doc->source.data()) {}
+
+  [[gnu::hot]] bool parse() noexcept {
+    const char *p = data_;
+    lim_ = data_ + doc_->source.size();
+    while (p < lim_ && is_ws(static_cast<unsigned char>(*p)))
+      ++p;
+    while (lim_ > p && is_ws(static_cast<unsigned char>(lim_[-1])))
+      --lim_;
+    if (lim_ - p < 2 || (*p != '{' && *p != '[') ||
+        (lim_[-1] != '}' && lim_[-1] != ']'))
+      return false;
+
+    TapeNode *const base = doc_->tape.base;
+    TapeNode *t = base;
+    uint32_t depth = 0;
+    uint32_t sep = 0; // 0 none, 1 comma, 2 colon: see Parser::push
+    bool in_object;
+    if (*p == '[')
+      goto open_array;
+
+  open_object:
+    if (QBUEM_UNLIKELY(depth >= kMaxDepth))
+      return false;
+    start_[depth++] = static_cast<uint32_t>(t - base);
+    put(t, TapeNodeType::ObjectStart, sep, 0, p);
+    ++p;
+    ws(p);
+    if (*p == '}') {
+      in_object = true;
+      goto close;
+    }
+    sep = 0;
+
+  key:
+    QBUEM_PREFETCH(p + QBUEM_PREFETCH_DISTANCE);
+    if (QBUEM_UNLIKELY(*p != '"') || QBUEM_UNLIKELY(!string(p, t, sep)))
+      return false;
+    ws(p);
+    if (QBUEM_UNLIKELY(*p != ':'))
+      return false;
+    ++p;
+    ws(p);
+    sep = 2;
+    if (*p == '"') {
+      if (QBUEM_UNLIKELY(!string(p, t, 2)))
+        return false;
+    } else if (*p == '-' || is_digit(*p)) {
+      if (QBUEM_UNLIKELY(!number(p, t, 2)))
+        return false;
+    } else if (*p == '{') {
+      goto open_object;
+    } else if (*p == '[') {
+      goto open_array;
+    } else if (QBUEM_UNLIKELY(!literal(p, t, 2))) {
+      return false;
+    }
+
+  next_member:
+    ws(p);
+    if (QBUEM_LIKELY(*p == ',')) {
+      ++p;
+      ws(p);
+      sep = 1;
+      goto key;
+    }
+    if (QBUEM_UNLIKELY(*p != '}'))
+      return false;
+    in_object = true;
+    goto close;
+
+  open_array:
+    if (QBUEM_UNLIKELY(depth >= kMaxDepth))
+      return false;
+    start_[depth++] = static_cast<uint32_t>(t - base);
+    put(t, TapeNodeType::ArrayStart, sep, 0, p);
+    ++p;
+    ws(p);
+    if (*p == ']') {
+      in_object = false;
+      goto close;
+    }
+    sep = 0;
+
+  element:
+    QBUEM_PREFETCH(p + QBUEM_PREFETCH_DISTANCE);
+    if (*p == '-' || is_digit(*p)) {
+      if (QBUEM_UNLIKELY(!number(p, t, sep)))
+        return false;
+    } else if (*p == '{') {
+      goto open_object;
+    } else if (*p == '"') {
+      if (QBUEM_UNLIKELY(!string(p, t, sep)))
+        return false;
+    } else if (*p == '[') {
+      goto open_array;
+    } else if (QBUEM_UNLIKELY(!literal(p, t, sep))) {
+      return false;
+    }
+
+  next_element:
+    ws(p);
+    if (QBUEM_LIKELY(*p == ',')) {
+      ++p;
+      ws(p);
+      sep = 1;
+      goto element;
+    }
+    if (QBUEM_UNLIKELY(*p != ']'))
+      return false;
+    in_object = false;
+
+  close:
+    put(t, in_object ? TapeNodeType::ObjectEnd : TapeNodeType::ArrayEnd, 0, 0, p);
+    ++p;
+    --depth;
+    set_container_span(base, start_[depth], static_cast<uint32_t>(t - base));
+    if (depth == 0) {
+      doc_->tape.head = t;
+      return p == lim_;
+    }
+    if (QBUEM_UNLIKELY(p >= lim_))
+      return false; // more brackets are open than closed
+    if (base[start_[depth - 1]].type() == TapeNodeType::ObjectStart)
+      goto next_member;
+    goto next_element;
+  }
+};
+
+// Point |doc| at |json|, drop overlays and make room for the worst-case tape.
+inline void reset_document(DocumentState *doc, std::string_view json) {
   if (QBUEM_UNLIKELY(json.size() > kMaxInputSize))
     throw std::runtime_error("qbuem: input exceeds 4 GiB (32-bit offset limit)");
   doc->source = json;
@@ -7528,6 +7970,20 @@ inline Value parse_reuse(DocumentView &handle, std::string_view json) {
   } else {
     doc->tape.reset(); // hot path: head = base (1 instruction)
   }
+}
+
+inline Value parse_reuse(DocumentView &handle, std::string_view json) {
+  DocumentState *doc = handle.state();
+  if (!doc)
+    return {};
+  reset_document(doc, json);
+#if defined(QBUEM_ARCH_ARM64)
+  // Valid JSON takes the faster single-pass parser, whose tape is identical. The
+  // relaxed parser below only sees what that one declines. (x86-64 keeps its
+  // AVX paths until this has been benchmarked there.)
+  if (QBUEM_LIKELY(StrictParser(doc).parse()))
+    return Value(doc, 0);
+#endif
 #if QBUEM_HAS_AVX512
   // Stage 1+2 is beneficial when the positions array fits in
   // L2/L3 cache and the JSON is string-heavy (e.g. twitter.json,
@@ -8291,6 +8747,12 @@ inline void validate(std::string_view json) { detail_::Validator{}.run(json); }
 ///          unescaped control characters, trailing content, etc.
 /// Throws std::runtime_error describing the violation and its byte offset.
 inline Value parse_strict(DocumentView &doc, ::std::string_view json) {
+  if (DocumentState *state = doc.state()) {
+    reset_document(state, json);
+    if (QBUEM_LIKELY(StrictParser(state).parse()))
+      return Value(state, 0);
+  }
+  // Violations are diagnosed, and scalar roots handled, by the scalar path.
   rfc8259::validate(json);
   return qbuem::json::parse_reuse(doc, json);
 }
@@ -9865,8 +10327,7 @@ inline void to_json_field(Value &obj, const char *key, const T &val) {
     /* Verify the actual key bytes — the hash is collision-prone, so without  \
        this an untrusted key could be routed into the wrong field (spoofing / \
        type confusion).  One short compare per object key. */                 \
-    if (_key == ::std::string_view(QBUEM_FIELD_KEY(f),                        \
-                                   sizeof(QBUEM_FIELD_KEY(f)) - 1))            \
+    if (::qbuem::json::detail::key_matches_hash_(_key, QBUEM_FIELD_KEY(f)))    \
       ::qbuem::json::detail::from_json_direct(p, end, obj.QBUEM_FIELD_CPP(f)); \
     else                                                                       \
       ::qbuem::json::detail::skip_direct(p, end);                              \
@@ -10260,8 +10721,7 @@ inline Value parse_reuse(Document &doc, const char *json) {
 Value parse_reuse(Document &, const ::std::string &&) = delete;
 
 inline Value parse_strict(Document &doc, ::std::string_view json) {
-  json::rfc8259::validate(json);
-  return json::parse_reuse(doc, json);
+  return json::rfc8259::parse_strict(doc, json);
 }
 inline Value parse_strict(Document &doc, const char *json) {
   return parse_strict(doc, ::std::string_view(json));
@@ -10274,6 +10734,16 @@ QBUEM_INLINE void ws(const char *&p, const char *end) noexcept {
   // Fast-path for compact JSON (no whitespace between tokens — by far the common case)
   if (p >= end || (unsigned char)*p > 32) [[likely]] return;
   do { ++p; } while (p < end && (unsigned char)*p <= 32);
+}
+
+// Second half of the key match, after the hashes compared equal. Keys of up to 8
+// bytes ARE their hash, so equal lengths settle it; longer ones compare bytes.
+template <size_t N>
+QBUEM_INLINE bool key_matches_hash_(std::string_view key, const char (&name)[N]) noexcept {
+  constexpr size_t len = N - 1;
+  if (key.size() != len) return false;
+  if constexpr (len <= 8) return true;
+  else return std::memcmp(key.data(), name, len) == 0;
 }
 
 struct NexusScanner {
@@ -10421,7 +10891,30 @@ struct NexusScanner {
   template <typename T> inline void fill(T &obj);
 };
 
-template <typename T> void from_json_direct(const char *&p, const char *end, T &out);
+template <typename T> void from_json_direct_value_(const char *&p, const char *end, T &out);
+
+// Entry point for one typed value. Compact plain integers, the most common
+// field, are read inline; everything else takes the general reader.
+template <typename T>
+QBUEM_INLINE void from_json_direct(const char *&p, const char *end, T &out) {
+  if constexpr (JsonDetailArith<T> && std::is_integral_v<T> && sizeof(T) >= 4) {
+    const char *q = p;
+    const bool neg = std::is_signed_v<T> && q < end && *q == '-';
+    q += neg;
+    const char *const digits = q;
+    uint64_t v = 0;
+    while (q < end && (unsigned char)(*q - '0') <= 9 && q - digits < 19)
+      v = v * 10 + (unsigned char)(*q++ - '0');
+    if (q != digits && q < end && (*q == ',' || *q == '}' || *q == ']') &&
+        q - digits < 19 &&
+        v <= static_cast<uint64_t>(std::numeric_limits<T>::max())) [[likely]] {
+      out = neg ? static_cast<T>(-static_cast<int64_t>(v)) : static_cast<T>(v);
+      p = q;
+      return;
+    }
+  }
+  from_json_direct_value_(p, end, out);
+}
 
 QBUEM_COLD inline void skip_direct(const char *&p, const char *end) {
   rfc8259::detail_::Validator v;
@@ -10471,6 +10964,15 @@ struct NexusDepthGuard {
   ~NexusDepthGuard() { --nexus_depth(); }
 };
 
+// Scalars cannot nest, so containers of them need no depth accounting (and no
+// thread-local access).
+struct NexusNoGuard {};
+template <typename T>
+using NexusDepthGuardFor =
+    std::conditional_t<std::is_arithmetic_v<T> || std::is_enum_v<T> ||
+                           std::is_same_v<T, std::string>,
+                       NexusNoGuard, NexusDepthGuard>;
+
 // peek_json_type: returns a human-readable label for the JSON token at *p.
 // Used in Nexus error messages so callers see "expected number, got string"
 // instead of a raw type tag or a silent skip.
@@ -10511,7 +11013,7 @@ QBUEM_COLD inline const char *peek_json_type(const char *p, const char *end) noe
   throw std::runtime_error(buf);
 }
 
-template <typename T> void from_json_direct(const char *&p, const char *end, T &out) {
+template <typename T> void from_json_direct_value_(const char *&p, const char *end, T &out) {
   if (p >= end) return;
   if constexpr (HasNexusPulse<T>) {
     NexusDepthGuard _g; // bound recursion (nested struct)
@@ -10542,32 +11044,49 @@ template <typename T> void from_json_direct(const char *&p, const char *end, T &
     while (p < end && (unsigned char)*p <= 32) ++p;
     // In strict mode, reject any non-number token before scanning digits.
     // Without this check, from_chars silently returns zero on type mismatches.
-    if (nexus_strict_mode()) {
+    {
       const char c = p < end ? *p : '\0';
       const bool looks_numeric = (c >= '0' && c <= '9') || c == '-';
-      if (!looks_numeric) nexus_type_error("number", p, end);
+      if (!looks_numeric && nexus_strict_mode()) nexus_type_error("number", p, end);
     }
     const char *start = p;
-    while (p < end && ((*p >= '0' && *p <= '9') || *p == '-' || *p == '.' || *p == 'e' || *p == 'E' || *p == '+')) ++p;
-    if (p == start) {
+    auto in_token = [&] { // relaxed: junk made of number characters is one token
+      return p < end && ((*p >= '0' && *p <= '9') || *p == '-' || *p == '.' ||
+                         *p == 'e' || *p == 'E' || *p == '+');
+    };
+    if (!in_token()) {
       // The value is not a number (type mismatch).  Strict mode already threw
-      // above; in relaxed mode the charset loop matched nothing, so p did not
-      // advance — consume the actual token via skip_direct so the cursor stays
-      // in sync.  Without this the value's bytes are mis-read as the next key
-      // and the rest of the object is silently dropped.
+      // above; in relaxed mode consume the actual token via skip_direct so the
+      // cursor stays in sync.  Without this the value's bytes are mis-read as the
+      // next key and the rest of the object is silently dropped.
       skip_direct(p, end);
       return;
     }
     if constexpr (std::is_floating_point_v<T>) {
-      out = static_cast<T>(json::detail::qj_nc::parse_f64(start, p));
+      out = static_cast<T>(json::detail::qj_nc::parse_f64(start, end, &p));
+      while (in_token()) ++p;
     } else {
-      auto [_nxt, _ec] = std::from_chars(start, p, out);
-      if (nexus_strict_mode() && _ec != std::errc{}) {
-        throw std::runtime_error("Nexus: integer parse failed (overflow or unexpected digits)");
+      // Up to 18 digits cannot overflow 64 bits; the rest goes to from_chars.
+      const bool neg = std::is_signed_v<T> && *p == '-';
+      const char *q = p + neg;
+      uint64_t v = 0;
+      const char *const digits = q;
+      while (q < end && q - digits < 19 && (unsigned char)(*q - '0') <= 9)
+        v = v * 10 + (unsigned char)(*q++ - '0');
+      const uint64_t max = static_cast<uint64_t>(std::numeric_limits<T>::max());
+      if (q != digits && q - digits < 19 && v <= max) [[likely]] {
+        out = neg ? static_cast<T>(-static_cast<int64_t>(v)) : static_cast<T>(v);
+        p = q;
+        while (in_token()) ++p;
+      } else {
+        while (in_token()) ++p;
+        auto [_nxt, _ec] = std::from_chars(start, p, out);
+        if (_ec != std::errc{} && nexus_strict_mode())
+          throw std::runtime_error("Nexus: integer parse failed (overflow or unexpected digits)");
       }
     }
   } else if constexpr (JsonDetailOptional<T>) {
-    NexusDepthGuard _g; // bound recursion
+    [[maybe_unused]] NexusDepthGuardFor<typename T::value_type> _g;
     detail::ws(p, end);
     if (p + 4 <= end && !std::memcmp(p, "null", 4)) {
       out = std::nullopt;
@@ -10644,7 +11163,7 @@ template <typename T> void from_json_direct(const char *&p, const char *end, T &
             ++p;
           }
         }
-        out = json_unescape(std::string_view(start, static_cast<size_t>(p - start)));
+        json_unescape_to(out, std::string_view(start, static_cast<size_t>(p - start)));
         if (p < end) ++p;
       }
     } else {
@@ -10703,16 +11222,21 @@ template <typename T> void from_json_direct(const char *&p, const char *end, T &
       else skip_direct(p, end);
     }
   } else if constexpr (JsonDetailSeq<T>) {
-    NexusDepthGuard _g; // bound recursion
+    [[maybe_unused]] NexusDepthGuardFor<typename T::value_type> _g;
     out.clear();
     while (p < end && (unsigned char)*p <= 32) ++p;
     if (p < end && *p == '[') {
       ++p; while (p < end && (unsigned char)*p <= 32) ++p;
       while (p < end && *p != ']') {
         const char *before = p;
-        typename T::value_type item{};
-        from_json_direct(p, end, item);
-        out.push_back(std::move(item));
+        if constexpr (requires { requires std::is_same_v<decltype(out.emplace_back()),
+                                                         typename T::value_type &>; }) {
+          from_json_direct(p, end, out.emplace_back()); // parse in place
+        } else { // e.g. std::vector<bool>
+          typename T::value_type item{};
+          from_json_direct(p, end, item);
+          out.push_back(std::move(item));
+        }
         while (p < end && (unsigned char)*p <= 32) ++p;
         if (p < end && *p == ',') { ++p; while (p < end && (unsigned char)*p <= 32) ++p; }
         // Guarantee forward progress: an un-consumable element (e.g. a '"' where
@@ -12113,14 +12637,14 @@ struct JpParser {
     Comparable cv;
     if (is_dbl) {
       cv.t = Comparable::T::Dbl;
-      cv.d = ::std::strtod(::std::string(s, static_cast<size_t>(p - s)).c_str(), nullptr);
+      cv.d = ::qbuem::json::detail::qj_nc::parse_f64(s, p);
     } else {
       int64_t v;
       auto [ptr, ec] = ::std::from_chars(s, p, v);
       (void)ptr;
       if (ec != ::std::errc{}) { // out of int64 range → fall back to double
         cv.t = Comparable::T::Dbl;
-        cv.d = ::std::strtod(::std::string(s, static_cast<size_t>(p - s)).c_str(), nullptr);
+        cv.d = ::qbuem::json::detail::qj_nc::parse_f64(s, p);
       } else {
         cv.t = Comparable::T::Int; cv.i = v;
       }

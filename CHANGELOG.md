@@ -19,7 +19,21 @@ Windows/MSVC is intentionally unsupported by design.
   structs (~1.5× on a realistic DTO, growing with field count). GCC/Clang, plain
   aggregate, ≤32 fields. A `QBUEM_JSON_FIELDS` registration always wins when present.
 
+### Performance
+- **New single-pass strict parser.** `parse_strict` no longer validates byte by byte
+  and then parses again; grammar, escapes and UTF-8 are checked in one pass that
+  produces the same tape (differentially fuzzed against the old path). On an Apple
+  M1 Pro: twitter 0.88 → 3.3 GB/s, citm_catalog 1.1 → 4.5, canada 0.67 → 2.1. On
+  AArch64 the relaxed `parse` tries it first, so valid input gets the same speed.
+- Skipping a container is O(1): its start node stores the span. Iteration no longer
+  creates a ref-counted temporary per step.
+- `fuse<T>`: integers and escaped strings are read in one pass, sequence elements are
+  parsed in place.
+
 ### Fixed
+- **Doubles are correctly rounded.** Decimals at or next to the midpoint of two
+  doubles were off by one unit in the last place in about 0.3 % of such cases (e.g.
+  `295337981245719025e-2`). Parsing also no longer depends on the C locale.
 - **`read<T>` / `fuse<T>` now decode string escapes.** `std::string` members, map
   keys and string enums used to receive the raw wire bytes (`\n`, `\"`, `\uXXXX`
   undecoded), so `write(read<T>(json))` escaped them a second time and corrupted

@@ -49,3 +49,56 @@ TEST(StrictNumber, InvalidStartCharsRejected) {
 TEST(StrictNumber, NegativeZeroAccepted) {
   EXPECT_TRUE(dom_ok("-0"));
 }
+
+// ── Correct rounding: decimals at or next to the midpoint of two doubles ─────
+// The former second stage rounded about 0.3 % of these the wrong way.
+TEST(NumberRounding, NearMidpointsMatchStrtod) {
+  for (const char *lit :
+       {"295337981245719025e-2", "105500034234998690e-1", "1961300586428462625e-3",
+        "5496755648588687680e-1", "9007199254740993", "9007199254740992.99999999999999",
+        "9007199254740993.00000000000000000001", "2.4703282292062327e-324",
+        "2.4703282292062328e-324", "2.2250738585072011e-308", "1.7976931348623158e308",
+        "0.500000000000000166533453693773481063544750213623046875",
+        "1e-400", "123456789012345678901234567890e-10"}) {
+    qbuem::Document doc;
+    const std::string json = std::string("[") + lit + "]";
+    EXPECT_EQ(qbuem::parse(doc, json)[0].as<double>(), std::strtod(lit, nullptr)) << lit;
+  }
+}
+
+// ── The single-pass strict parser ────────────────────────────────────────────
+TEST(StrictParser, ControlBytesAreNotWhitespace) {
+  // Long whitespace runs take the SIMD path; one stray control byte must fail.
+  for (int c = 0; c < 0x20; ++c) {
+    if (c == '\t' || c == '\n' || c == '\r') continue;
+    std::string json = "{\"x\"" + std::string(40, '\t') + ":1}";
+    json[12] = static_cast<char>(c);
+    qbuem::Document doc;
+    EXPECT_THROW((void)qbuem::parse_strict(doc, json), std::runtime_error) << c;
+  }
+}
+
+TEST(StrictParser, UnclosedContainersFailAtEveryPrefix) {
+  const std::string json =
+      "{\"a\":[1,-2.5e3,true,false,null,\"\\u00e9\\n\xEA\xB0\x80\"],\"b\":{\"c\":[]}}";
+  qbuem::Document doc;
+  EXPECT_EQ(qbuem::parse_strict(doc, json).dump(), json);
+  for (size_t n = 0; n < json.size(); ++n) {
+    const std::string cut = json.substr(0, n);
+    EXPECT_THROW((void)qbuem::parse_strict(doc, cut), std::runtime_error) << cut;
+  }
+}
+
+TEST(StrictParser, SkipsContainersLargerThanTheStoredSpan) {
+  // More than 65535 tape nodes: the stored span overflows and readers walk.
+  std::string big = "[";
+  for (int i = 0; i < 70000; ++i) big += i ? ",[1]" : "[1]";
+  big += "]";
+  for (const char *tail : {",\"after\":[7,8]}", ",\"after\":[7,8,]}"}) { // strict, relaxed
+    const std::string json = "{\"big\":" + big + tail;
+    qbuem::Document doc;
+    const qbuem::Value root = qbuem::parse(doc, json);
+    EXPECT_EQ(root["after"][1].as<int>(), 8);
+    EXPECT_EQ(root["big"].size(), 70000u);
+  }
+}
