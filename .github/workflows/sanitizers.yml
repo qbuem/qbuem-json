@@ -50,7 +50,7 @@ jobs:
 
     - name: Install Clang 18 (Linux)
       if: matrix.install_clang
-      run: wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s 18
+      run: sudo apt-get update -qq && sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
 
     - name: Configure
       run: >

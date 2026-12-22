@@ -358,6 +358,7 @@
 #if defined(QBUEM_ARCH_X86_64)
 // SSE2 is mandatory on x86-64 (part of the ABI); always include it.
 #include <emmintrin.h>
+#include <tmmintrin.h> // used only where the CPU has SSSE3
 #if defined(__AVX512F__)
 #define QBUEM_HAS_AVX512 1
 #define QBUEM_HAS_AVX2 1 // AVX-512 is a superset of AVX2; all ymm code active
@@ -2858,19 +2859,108 @@ inline size_t utf8_len(const char *p, const char *e) noexcept {
   return (c == 0xF0 && d < 0x90) || (c == 0xF4 && d > 0x8F) || !cont(2) || !cont(3)
              ? 0 : 4;
 }
-#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+
+// Sixteen bytes, with just the operations string handling needs. AArch64 has them all;
+// on x86-64 lookup() and before() need SSSE3, which utf8_ok() tests for at run time
+// unless the build targets it.
+#if (defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON) || defined(QBUEM_ARCH_X86_64)
+#define QBUEM_HAS_V16 1
+#if defined(QBUEM_ARCH_ARM64) || defined(__SSSE3__)
+#define QBUEM_HAS_UTF8_V16 1
+#define QBUEM_TARGET_V16
+#else
+#define QBUEM_TARGET_V16 __attribute__((target("ssse3")))
+#endif
+#if defined(QBUEM_ARCH_ARM64)
+struct V16 {
+  uint8x16_t v;
+  static QBUEM_INLINE V16 load(const char *p) noexcept {
+    return {vld1q_u8(reinterpret_cast<const uint8_t *>(p))};
+  }
+  static QBUEM_INLINE V16 of(uint8_t c) noexcept { return {vdupq_n_u8(c)}; }
+  static QBUEM_INLINE V16 of(uint64_t lo, uint64_t hi) noexcept {
+    return {vcombine_u8(vcreate_u8(lo), vcreate_u8(hi))};
+  }
+  QBUEM_INLINE void store(char *p) const noexcept {
+    vst1q_u8(reinterpret_cast<uint8_t *>(p), v);
+  }
+  QBUEM_INLINE V16 operator|(V16 o) const noexcept { return {vorrq_u8(v, o.v)}; }
+  QBUEM_INLINE V16 operator&(V16 o) const noexcept { return {vandq_u8(v, o.v)}; }
+  QBUEM_INLINE V16 operator^(V16 o) const noexcept { return {veorq_u8(v, o.v)}; }
+  QBUEM_INLINE V16 equals(uint8_t c) const noexcept { return {vceqq_u8(v, vdupq_n_u8(c))}; }
+  QBUEM_INLINE V16 below(uint8_t c) const noexcept { return {vcltq_u8(v, vdupq_n_u8(c))}; }
+  QBUEM_INLINE V16 min(V16 o) const noexcept { return {vminq_u8(v, o.v)}; }
+  QBUEM_INLINE V16 minus(uint8_t c) const noexcept { return {vqsubq_u8(v, vdupq_n_u8(c))}; }
+  QBUEM_INLINE V16 high_nibbles() const noexcept { return {vshrq_n_u8(v, 4)}; }
+  QBUEM_INLINE V16 lookup(const uint8_t (&table)[16]) const noexcept { // bytes below 16
+    return {vqtbl1q_u8(vld1q_u8(table), v)};
+  }
+  template <int N> QBUEM_INLINE V16 before(V16 prev) const noexcept { // N bytes earlier
+    return {vextq_u8(prev.v, v, 16 - N)};
+  }
+  QBUEM_INLINE bool any_high() const noexcept { return vmaxvq_u8(v) >= 0x80; }
+  QBUEM_INLINE bool any() const noexcept { return vmaxvq_u8(v) != 0; }
+  // Index of the first 0xFF where all bytes are 0 or 0xFF; 16 if there is none.
+  QBUEM_INLINE int first() const noexcept {
+    return static_cast<int>(QBUEM_CTZ(vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
+                                vreinterpretq_u16_u8(v), 4)), 0)) >> 2);
+  }
+};
+#else
+struct V16 {
+  __m128i v;
+  static QBUEM_INLINE V16 load(const char *p) noexcept {
+    return {_mm_loadu_si128(reinterpret_cast<const __m128i *>(p))};
+  }
+  static QBUEM_INLINE V16 of(uint8_t c) noexcept {
+    return {_mm_set1_epi8(static_cast<char>(c))};
+  }
+  static QBUEM_INLINE V16 of(uint64_t lo, uint64_t hi) noexcept {
+    return {_mm_set_epi64x(static_cast<long long>(hi), static_cast<long long>(lo))};
+  }
+  QBUEM_INLINE void store(char *p) const noexcept {
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(p), v);
+  }
+  QBUEM_INLINE V16 operator|(V16 o) const noexcept { return {_mm_or_si128(v, o.v)}; }
+  QBUEM_INLINE V16 operator&(V16 o) const noexcept { return {_mm_and_si128(v, o.v)}; }
+  QBUEM_INLINE V16 operator^(V16 o) const noexcept { return {_mm_xor_si128(v, o.v)}; }
+  QBUEM_INLINE V16 equals(uint8_t c) const noexcept { return {_mm_cmpeq_epi8(v, of(c).v)}; }
+  QBUEM_INLINE V16 below(uint8_t c) const noexcept { // unsigned
+    return {_mm_cmpgt_epi8(_mm_set1_epi8(static_cast<char>(c ^ 0x80)),
+                           _mm_xor_si128(v, _mm_set1_epi8(-128)))};
+  }
+  QBUEM_INLINE V16 min(V16 o) const noexcept { return {_mm_min_epu8(v, o.v)}; }
+  QBUEM_INLINE V16 minus(uint8_t c) const noexcept { return {_mm_subs_epu8(v, of(c).v)}; }
+  QBUEM_INLINE V16 high_nibbles() const noexcept {
+    return {_mm_and_si128(_mm_srli_epi16(v, 4), _mm_set1_epi8(0x0F))};
+  }
+  QBUEM_TARGET_V16 QBUEM_INLINE V16 lookup(const uint8_t (&table)[16]) const noexcept {
+    return {_mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(table)), v)};
+  }
+  template <int N> QBUEM_TARGET_V16 QBUEM_INLINE V16 before(V16 prev) const noexcept {
+    return {_mm_alignr_epi8(v, prev.v, 16 - N)};
+  }
+  QBUEM_INLINE bool any_high() const noexcept { return _mm_movemask_epi8(v) != 0; }
+  QBUEM_INLINE bool any() const noexcept {
+    return _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())) != 0xFFFF;
+  }
+  QBUEM_INLINE int first() const noexcept {
+    return static_cast<int>(QBUEM_CTZ(static_cast<unsigned>(_mm_movemask_epi8(v)) | 0x10000u));
+  }
+};
+#endif
+
 // Block-wise validation: Keiser and Lemire, "Validating UTF-8 In Less Than One
 // Instruction Per Byte" (https://arxiv.org/abs/2010.03090). Three nibble lookups
-// classify every pair of adjacent bytes; zero bytes after the text expose a sequence
-// that is cut off.
+// classify every pair of adjacent bytes; anything else after the text exposes a
+// sequence that is cut off.
 struct Utf8Blocks {
-  uint8x16_t prev = vdupq_n_u8(0), error = vdupq_n_u8(0);
-  QBUEM_INLINE void add(uint8x16_t in) noexcept {
-    add(in, vextq_u8(prev, in, 15), vextq_u8(prev, in, 14), vextq_u8(prev, in, 13));
+  V16 prev = V16::of(0), error = V16::of(0);
+  QBUEM_TARGET_V16 QBUEM_INLINE void add(V16 in) noexcept {
+    add(in, in.before<1>(prev), in.before<2>(prev), in.before<3>(prev));
   }
   // |p1|..|p3|: the bytes one to three places before those of |in|.
-  QBUEM_INLINE void add(uint8x16_t in, uint8x16_t p1, uint8x16_t p2,
-                        uint8x16_t p3) noexcept {
+  QBUEM_TARGET_V16 QBUEM_INLINE void add(V16 in, V16 p1, V16 p2, V16 p3) noexcept {
     enum : uint8_t {
       kShort = 1, kLong = 2, kOver3 = 4, kLarge = 8, kSurrogate = 16, kOver2 = 32,
       kLarge1000 = 64, kOver4 = 64, kTwoConts = 128, kCarry = kShort | kLong | kTwoConts
@@ -2894,30 +2984,23 @@ struct Utf8Blocks {
         kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
         kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
         kShort, kShort, kShort, kShort};
-    const uint8x16_t special = vandq_u8(
-        vandq_u8(vqtbl1q_u8(vld1q_u8(kLead), vshrq_n_u8(p1, 4)),
-                 vqtbl1q_u8(vld1q_u8(kLeadLow), vandq_u8(p1, vdupq_n_u8(0x0F)))),
-        vqtbl1q_u8(vld1q_u8(kNext), vshrq_n_u8(in, 4)));
+    const V16 special = p1.high_nibbles().lookup(kLead) &
+                        (p1 & V16::of(0x0F)).lookup(kLeadLow) &
+                        in.high_nibbles().lookup(kNext);
     // The third and fourth byte of a sequence must be continuations as well.
-    const uint8x16_t third = vqsubq_u8(p2, vdupq_n_u8(0xE0 - 0x80));
-    const uint8x16_t fourth = vqsubq_u8(p3, vdupq_n_u8(0xF0 - 0x80));
-    const uint8x16_t must = vandq_u8(vorrq_u8(third, fourth), vdupq_n_u8(0x80));
-    error = vorrq_u8(error, veorq_u8(must, special));
+    const V16 must = (p2.minus(0xE0 - 0x80) | p3.minus(0xF0 - 0x80)) & V16::of(0x80);
+    error = error | (must ^ special);
     prev = in;
   }
-  QBUEM_INLINE bool ok() const noexcept { return vmaxvq_u8(error) == 0; }
+  QBUEM_INLINE bool ok() const noexcept { return !error.any(); }
 };
 
-QBUEM_INLINE uint8x16_t load16(const char *p) noexcept {
-  return vld1q_u8(reinterpret_cast<const uint8_t *>(p));
-}
 // 0xFF for every byte that has to be escaped.
-QBUEM_INLINE uint8x16_t to_escape(uint8x16_t v) noexcept {
-  return vorrq_u8(vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
-                  vcltq_u8(v, vdupq_n_u8(0x20)));
+QBUEM_INLINE V16 to_escape(V16 v) noexcept {
+  return v.equals('"') | v.equals('\\') | v.below(0x20);
 }
 // The |n| < 16 bytes at p, then spaces. Overlapping loads: no loop, no call.
-QBUEM_INLINE uint8x16_t load_short(const char *p, size_t n) noexcept {
+QBUEM_INLINE V16 load_short(const char *p, size_t n) noexcept {
   constexpr uint64_t kSpaces = 0x2020202020202020ULL;
   uint64_t lo, hi = kSpaces;
   if (n >= 8) {
@@ -2935,71 +3018,75 @@ QBUEM_INLINE uint8x16_t load_short(const char *p, size_t n) noexcept {
     for (size_t i = 0; i < n; ++i)
       lo |= static_cast<uint64_t>(static_cast<unsigned char>(p[i])) << (8 * i);
   }
-  return vcombine_u8(vcreate_u8(lo), vcreate_u8(hi));
+  return V16::of(lo, hi);
 }
-QBUEM_NOINLINE inline bool utf8_blocks_ok(const char *p, size_t n) noexcept { // n >= 16
-  static constexpr uint8_t kFrom[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10,
-                                        11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-                                        22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
+QBUEM_TARGET_V16 QBUEM_NOINLINE inline bool utf8_blocks_ok(const char *p,
+                                                           size_t n) noexcept {
   Utf8Blocks b;
   size_t i = 0;
-  b.add(load16(p));
-  for (i = 16; i + 16 <= n; i += 16) {
-    const char *q = p + i;
-    b.add(load16(q), load16(q - 1), load16(q - 2), load16(q - 3));
+  if (n >= 16) {
+    b.add(V16::load(p));
+    for (i = 16; i + 16 <= n; i += 16) {
+      const char *q = p + i;
+      b.add(V16::load(q), V16::load(q - 1), V16::load(q - 2), V16::load(q - 3));
+    }
   }
-  // The rest, moved to the front; zeros follow.
-  b.add(vqtbl1q_u8(load16(p + n - 16), vld1q_u8(kFrom + (16 - (n - i)))));
+  b.add(load_short(p + i, n - i));
   return b.ok();
+}
+inline bool utf8_ok(std::string_view s) noexcept;
+// Whether the n < 16 bytes at p are UTF-8; |v| holds them, and ASCII after them.
+QBUEM_INLINE bool utf8_ok_short(V16 v, const char *p, size_t n) noexcept {
+#if QBUEM_HAS_UTF8_V16
+  (void)p, (void)n;
+  Utf8Blocks b;
+  b.add(v);
+  return b.ok();
+#else
+  (void)v;
+  return utf8_ok({p, n});
+#endif
 }
 enum class Plain : uint8_t { Ok, Escape, BadUtf8 };
 // Copies text to d, 16 bytes at least, and tells whether it can stand there as it is.
 template <bool kLong>
 QBUEM_INLINE Plain plain_text_(char *d, const char *p, size_t n) noexcept {
-  uint8x16_t v, esc, all;
-  auto store = [](char *q, uint8x16_t x) { vst1q_u8(reinterpret_cast<uint8_t *>(q), x); };
+  V16 v, esc, all;
   if (n < 16) {
     v = all = load_short(p, n);
-    store(d, v);
+    v.store(d);
     esc = to_escape(v);
   } else {
-    all = esc = vdupq_n_u8(0);
+    all = esc = V16::of(0);
     size_t i = 0;
     for (; kLong && i + 64 < n; i += 64) {
-      const uint8x16_t a = load16(p + i), b = load16(p + i + 16);
-      const uint8x16_t c = load16(p + i + 32), e = load16(p + i + 48);
-      store(d + i, a);
-      store(d + i + 16, b);
-      store(d + i + 32, c);
-      store(d + i + 48, e);
+      const V16 a = V16::load(p + i), b = V16::load(p + i + 16);
+      const V16 c = V16::load(p + i + 32), e = V16::load(p + i + 48);
+      a.store(d + i);
+      b.store(d + i + 16);
+      c.store(d + i + 32);
+      e.store(d + i + 48);
       // The smallest byte finds control characters for all four at once.
-      const uint8x16_t low = vminq_u8(vminq_u8(a, b), vminq_u8(c, e));
-      auto quote = [](uint8x16_t x) {
-        return vorrq_u8(vceqq_u8(x, vdupq_n_u8('"')), vceqq_u8(x, vdupq_n_u8('\\')));
-      };
-      esc = vorrq_u8(esc, vorrq_u8(vcltq_u8(low, vdupq_n_u8(0x20)),
-                                   vorrq_u8(vorrq_u8(quote(a), quote(b)),
-                                            vorrq_u8(quote(c), quote(e)))));
-      all = vorrq_u8(all, vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, e)));
+      auto quote = [](V16 x) { return x.equals('"') | x.equals('\\'); };
+      esc = esc | a.min(b).min(c.min(e)).below(0x20) | (quote(a) | quote(b)) |
+            (quote(c) | quote(e));
+      all = all | ((a | b) | (c | e));
     }
     for (; i + 16 < n; i += 16) {
-      v = load16(p + i);
-      store(d + i, v);
-      esc = vorrq_u8(esc, to_escape(v));
-      all = vorrq_u8(all, v);
+      v = V16::load(p + i);
+      v.store(d + i);
+      esc = esc | to_escape(v);
+      all = all | v;
     }
-    v = load16(p + n - 16);
-    store(d + n - 16, v);
-    esc = vorrq_u8(esc, to_escape(v));
-    all = vorrq_u8(all, v);
+    v = V16::load(p + n - 16);
+    v.store(d + n - 16);
+    esc = esc | to_escape(v);
+    all = all | v;
   }
-  if (QBUEM_LIKELY(vmaxvq_u8(vorrq_u8(esc, all)) < 0x80)) return Plain::Ok;
-  if (vmaxvq_u8(esc) != 0) return Plain::Escape;
+  if (QBUEM_LIKELY(!(esc | all).any_high())) return Plain::Ok;
+  if (esc.any_high()) return Plain::Escape;
   if (kRelaxed) return Plain::Ok;
-  if (n >= 16) return utf8_blocks_ok(p, n) ? Plain::Ok : Plain::BadUtf8;
-  Utf8Blocks b;
-  b.add(v);
-  return b.ok() ? Plain::Ok : Plain::BadUtf8;
+  return (n >= 16 ? utf8_ok({p, n}) : utf8_ok_short(v, p, n)) ? Plain::Ok : Plain::BadUtf8;
 }
 QBUEM_NOINLINE inline Plain plain_text_long(char *d, const char *p, size_t n) noexcept {
   return plain_text_<true>(d, p, n);
@@ -3009,22 +3096,8 @@ QBUEM_INLINE Plain plain_text(char *d, const char *p, size_t n) noexcept {
 }
 #endif
 
-QBUEM_NOINLINE inline bool utf8_ok(std::string_view s) noexcept {
+inline bool utf8_ok_scalar(std::string_view s) noexcept {
   const char *p = s.data(), *e = p + s.size();
-#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
-  if (e - p >= 16) {
-    while (e - p > 64) { // ASCII prefix, 64 bytes at a time
-      const uint8x16_t any = vorrq_u8(vorrq_u8(load16(p), load16(p + 16)),
-                                      vorrq_u8(load16(p + 32), load16(p + 48)));
-      if (vmaxvq_u8(any) >= 0x80) break;
-      p += 64;
-    }
-    if (e - p >= 16) return utf8_blocks_ok(p, static_cast<size_t>(e - p));
-  }
-  Utf8Blocks b;
-  b.add(load_short(p, static_cast<size_t>(e - p)));
-  return b.ok();
-#endif
   for (;;) {
     for (uint64_t w; e - p >= 8; p += 8) {
       std::memcpy(&w, p, 8);
@@ -3043,6 +3116,16 @@ QBUEM_NOINLINE inline bool utf8_ok(std::string_view s) noexcept {
     if (n == 0) return false;
     p += n;
   }
+}
+inline bool utf8_ok(std::string_view s) noexcept {
+#if QBUEM_HAS_UTF8_V16
+  return utf8_blocks_ok(s.data(), s.size());
+#elif QBUEM_HAS_V16
+  static const bool vector = __builtin_cpu_supports("ssse3");
+  return vector ? utf8_blocks_ok(s.data(), s.size()) : utf8_ok_scalar(s);
+#else
+  return utf8_ok_scalar(s);
+#endif
 }
 // Every byte that is not part of a well-formed sequence becomes U+FFFD, as in decoded().
 inline std::string utf8_repaired(std::string_view s) {
@@ -8411,28 +8494,13 @@ struct StrictScan {
   QBUEM_NOINLINE const char *text_end(const char *p) const noexcept {
     if (QBUEM_UNLIKELY(static_cast<unsigned char>(*p) < 0x80))
       return nullptr; // a control byte: the caller must not come back to it
-#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
-    static constexpr uint8_t kLane[16] = {0, 1, 2,  3,  4,  5,  6,  7,
-                                          8, 9, 10, 11, 12, 13, 14, 15};
-    const char *const s = p;
-    detail::Utf8Blocks b;
-    while (QBUEM_LIKELY(p + 16 <= lim_)) {
-      const uint8x16_t v = vld1q_u8(reinterpret_cast<const uint8_t *>(p));
-      const uint8x16_t m = vorrq_u8(
-          vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
-          vcltq_u8(v, vdupq_n_u8(0x20)));
-      const uint64_t hit = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
-                               vreinterpretq_u16_u8(m), 4)), 0);
-      if (hit != 0) {
-        const int n = static_cast<int>(QBUEM_CTZ(hit) >> 2);
-        // Zeros from the stop byte on end the text for the validator.
-        b.add(vandq_u8(v, vcltq_u8(vld1q_u8(kLane), vdupq_n_u8(static_cast<uint8_t>(n)))));
-        return b.ok() ? p + n : nullptr;
+#if QBUEM_HAS_V16
+    for (const char *q = p; QBUEM_LIKELY(lim_ - q >= 16); q += 16)
+      if (const int n = detail::to_escape(detail::V16::load(q)).first(); n < 16) {
+        q += n;
+        return detail::utf8_ok({p, static_cast<size_t>(q - p)}) ? q : nullptr;
       }
-      b.add(v);
-      p += 16;
-    }
-    p = s; // no stop byte in the last 16 bytes: the byte-wise way decides
+    // No stop byte in the last 16 bytes: the byte-wise way decides.
 #endif
     return special(p);
   }
@@ -10295,7 +10363,7 @@ struct FastWriter {
   // Writes "in" with its quotes if it is short and needs no escaping. The bytes
   // are copied and checked together, in overlapping blocks (no per-byte loop).
   QBUEM_INLINE bool plain_string(const char *in, size_t n) noexcept {
-#if !(defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON)
+#if !QBUEM_HAS_V16
     if (n > kPlain) return false;
 #endif
     char *e = copy_plain(room(n + 18), in, n);
@@ -10305,37 +10373,11 @@ struct FastWriter {
   // First byte in [p, e) that needs escaping, or e. |high| becomes true if a byte
   // before that point may be non-ASCII.
   static const char *plain_end(const char *p, const char *e, bool &high) noexcept {
-#if defined(QBUEM_HAS_NEON) || defined(QBUEM_ARCH_X86_64)
-#if defined(QBUEM_HAS_NEON)
-    auto load = [](const char *q) { return vld1q_u8(reinterpret_cast<const uint8_t *>(q)); };
-    auto bad = [](uint8x16_t v) {
-      return vorrq_u8(vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
-                      vcltq_u8(v, vdupq_n_u8(0x20)));
-    };
-    auto any = [](uint8x16_t v) { // the top bit of some byte is set
-      return (vgetq_lane_u64(vreinterpretq_u64_u8(v), 0) |
-              vgetq_lane_u64(vreinterpretq_u64_u8(v), 1)) & 0x8080808080808080ULL;
-    };
-    auto both = [](uint8x16_t a, uint8x16_t b) { return vorrq_u8(a, b); };
-#else
-    auto load = [](const char *q) { return _mm_loadu_si128(reinterpret_cast<const __m128i *>(q)); };
-    auto bad = [](__m128i v) { // unsigned v < 0x20 is min(v, 0x1F) == v
-      return _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')),
-                                       _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))),
-                          _mm_cmpeq_epi8(_mm_min_epu8(v, _mm_set1_epi8(0x1F)), v));
-    };
-    auto any = [](__m128i v) { return _mm_movemask_epi8(v); };
-    auto both = [](__m128i a, __m128i b) { return _mm_or_si128(a, b); };
-#endif
-    for (; e - p >= 64; p += 64) {
-      const auto a = load(p), b = load(p + 16), c = load(p + 32), d = load(p + 48);
-      if (any(both(both(bad(a), bad(b)), both(bad(c), bad(d))))) break;
-      high |= any(both(both(a, b), both(c, d))) != 0;
-    }
+#if QBUEM_HAS_V16
     for (; e - p >= 16; p += 16) {
-      const auto a = load(p);
-      if (any(bad(a))) break;
-      high |= any(a) != 0;
+      const V16 v = V16::load(p);
+      if (to_escape(v).any_high()) break;
+      high |= v.any_high();
     }
 #endif
     for (; p < e; ++p) {
@@ -10426,9 +10468,9 @@ struct FastWriter {
   }
 
   // Writes the quoted string at d and returns its end, or nullptr if it needs
-  // escaping or is not UTF-8. Writes up to n + 18 bytes. Without NEON, n <= kPlain.
+  // escaping or is not UTF-8. Writes up to n + 18 bytes. Without V16, n <= kPlain.
   static QBUEM_INLINE char *copy_plain(char *d, const char *in, size_t n) noexcept {
-#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+#if QBUEM_HAS_V16
     if (plain_text(d + 1, in, n) != Plain::Ok) return nullptr;
     d[0] = '"';
     d[n + 1] = '"';
@@ -12688,19 +12730,14 @@ private:
 
   // p is just past the opening quote; returns the byte after the closing one.
   QBUEM_NOINLINE const char *string(const char *p, std::string &out) {
-#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+#if QBUEM_HAS_V16
     if (QBUEM_LIKELY(lim_ - p >= 16)) { // up to 15 bytes in one step, any script
-      const uint8x16_t v = load16(p);
-      const uint64_t hit = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
-                               vreinterpretq_u16_u8(to_escape(v)), 4)), 0);
-      const int n = static_cast<int>(QBUEM_CTZ(hit) >> 2); // 16: none
+      const V16 v = V16::load(p);
+      const int n = to_escape(v).first();
       if (n < 16 && p[n] == '"') {
-        const uint8x16_t t = first_bytes(v, n);
-        if (vmaxvq_u8(t) >= 0x80) {
-          Utf8Blocks b;
-          b.add(t);
-          if (QBUEM_UNLIKELY(!b.ok())) return nullptr;
-        }
+        const V16 t = first_bytes(v, n);
+        if (t.any_high() && QBUEM_UNLIKELY(!utf8_ok_short(t, p, static_cast<size_t>(n))))
+          return nullptr;
         out.assign(p, static_cast<size_t>(n));
         return p + n + 1;
       }
@@ -12708,42 +12745,29 @@ private:
 #endif
     return long_string(p, out);
   }
-#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
-  static QBUEM_INLINE uint8x16_t first_bytes(uint8x16_t v, int n) noexcept { // then zeros
-    static constexpr uint8_t kLane[16] = {0, 1, 2,  3,  4,  5,  6,  7,
-                                          8, 9, 10, 11, 12, 13, 14, 15};
-    return vandq_u8(v, vcltq_u8(vld1q_u8(kLane), vdupq_n_u8(static_cast<uint8_t>(n))));
+#if QBUEM_HAS_V16
+  static QBUEM_INLINE V16 first_bytes(V16 v, int n) noexcept { // then zeros
+    static constexpr char kLane[17] = "\0\1\2\3\4\5\6\7\10\11\12\13\14\15\16\17";
+    return v & V16::load(kLane).below(static_cast<uint8_t>(n));
   }
 #endif
   QBUEM_NOINLINE const char *long_string(const char *p, std::string &out) {
     const char *s = p;
-#if defined(QBUEM_ARCH_ARM64) && QBUEM_HAS_NEON
+#if QBUEM_HAS_V16
     // Find the end in 16-byte steps, any script; then check the UTF-8 if there is any.
-    uint8x16_t all = vdupq_n_u8(0);
+    V16 all = V16::of(0);
     while (QBUEM_LIKELY(lim_ - p >= 16)) {
-      const uint8x16_t v = load16(p);
-      const uint64_t hit = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
-                               vreinterpretq_u16_u8(to_escape(v)), 4)), 0);
-      if (hit == 0) {
-        all = vorrq_u8(all, v);
+      const V16 v = V16::load(p);
+      const int k = to_escape(v).first();
+      if (k == 16) {
+        all = all | v;
         p += 16;
         continue;
       }
-      const int k = static_cast<int>(QBUEM_CTZ(hit) >> 2);
-      const uint8x16_t last = first_bytes(v, k);
       p += k;
       const size_t n = static_cast<size_t>(p - s);
-      if (vmaxvq_u8(vorrq_u8(all, last)) >= 0x80) {
-        bool ok;
-        if (n >= 16) {
-          ok = utf8_blocks_ok(s, n);
-        } else {
-          Utf8Blocks b;
-          b.add(last);
-          ok = b.ok();
-        }
-        if (QBUEM_UNLIKELY(!ok)) return nullptr;
-      }
+      if ((all | first_bytes(v, k)).any_high() && QBUEM_UNLIKELY(!utf8_ok({s, n})))
+        return nullptr;
       if (QBUEM_LIKELY(*p == '"')) {
         out.assign(s, n);
         return p + 1;

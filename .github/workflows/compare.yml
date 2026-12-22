@@ -28,7 +28,7 @@ jobs:
         include:
           - { name: "x86-64 GCC 14 native",   os: ubuntu-24.04,     cc: gcc-14,   cxx: g++-14,     arch: native }
           - { name: "x86-64 GCC 14 baseline", os: ubuntu-24.04,     cc: gcc-14,   cxx: g++-14,     arch: x86-64 }
-          - { name: "x86-64 Clang 18 native", os: ubuntu-24.04,     cc: clang-18, cxx: clang++-18, arch: native }
+          - { name: "x86-64 Clang 20 native", os: ubuntu-24.04,     cc: clang-20, cxx: clang++-20, arch: native }
           - { name: "Arm64 GCC 14 native",    os: ubuntu-24.04-arm, cc: gcc-14,   cxx: g++-14,     arch: native }
           - { name: "Apple Silicon LLVM",     os: macos-latest,     cc: clang,    cxx: clang++,    arch: native }
     steps:
@@ -42,6 +42,7 @@ jobs:
             echo "CXX=$LLVM/bin/clang++" >> "$GITHUB_ENV"
             echo "LDFLAGS=-L$LLVM/lib/c++ -Wl,-rpath,$LLVM/lib/c++" >> "$GITHUB_ENV"
           else
+            command -v ${{ matrix.cxx }} || { sudo apt-get update -qq; sudo apt-get install -y ${{ matrix.cc }}; }
             echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
             echo "CXX=${{ matrix.cxx }}" >> "$GITHUB_ENV"
           fi

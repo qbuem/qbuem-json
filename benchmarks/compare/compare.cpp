@@ -5,6 +5,9 @@
 //     best round counts, so a noisy moment does not hit one library only.
 //   * Same result: every contender returns a checksum of what it read, and the program
 //     stops if two disagree. Nobody wins by skipping work.
+//   * Every parser keeps its memory between calls where its API allows that: Document,
+//     simdjson's parser, yyjson's dynamic allocator. (Fresh memory per call would cost
+//     page faults that have nothing to do with parsing.)
 //   * Default settings, with what the defaults do NOT check stated in the label.
 //   * Workloads we lose stay in.
 #include <qbuem_json/qbuem_json.hpp>
@@ -30,6 +33,9 @@
 #include <optional>
 #include <string>
 #include <vector>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 using Clock = std::chrono::steady_clock;
 using std::string;
@@ -186,6 +192,11 @@ static string load(const string &name) {
   return s;
 }
 
+static yyjson_doc *yy_read(const string &s) {
+  static yyjson_alc *const memory = yyjson_alc_dyn_new();
+  return yyjson_read_opts(const_cast<char *>(s.data()), s.size(), 0, memory, nullptr);
+}
+
 constexpr unsigned kRapidChecked =
     rapidjson::kParseFullPrecisionFlag | rapidjson::kParseValidateEncodingFlag;
 
@@ -197,7 +208,7 @@ static void documents() {
     qbuem::Document doc; // reused, as is the simdjson parser
     simdjson::dom::parser parser;
     auto y = [&](auto use) {
-      yyjson_doc *d = yyjson_read(s.data(), s.size(), 0);
+      yyjson_doc *d = yy_read(s);
       const uint64_t r = use(yyjson_doc_get_root(d));
       yyjson_doc_free(d);
       return r;
@@ -258,7 +269,7 @@ static void documents() {
             }},
            {"yyjson", [&] {
               uint64_t n = 0;
-              yyjson_doc *d = yyjson_read(s.data(), s.size(), 0);
+              yyjson_doc *d = yy_read(s);
               yyjson_val *st;
               size_t i, max;
               yyjson_val *list = yyjson_obj_get(yyjson_doc_get_root(d), "statuses");
@@ -536,6 +547,10 @@ static void typed() {
 }
 
 int main() {
+#ifdef __GLIBC__ // do not hand big blocks back to the kernel after every document
+  mallopt(M_MMAP_THRESHOLD, 1 << 30);
+  mallopt(M_TRIM_THRESHOLD, 1 << 30);
+#endif
   std::printf("Libraries: %s. Compiler: %s. Flags: %s.\n\n", COMPARE_VERSIONS, __VERSION__,
               COMPARE_FLAGS);
   std::printf("Best of 60 rounds. MB/s: more is better. ns: less is better.\n");
