@@ -6,7 +6,7 @@
   <a href="https://github.com/qbuem/qbuem-json/actions/workflows/benchmark.yml"><img src="https://github.com/qbuem/qbuem-json/actions/workflows/benchmark.yml/badge.svg" alt="Benchmark CI" /></a>
   <a href="https://github.com/qbuem/qbuem-json/actions/workflows/codeql.yml"><img src="https://github.com/qbuem/qbuem-json/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" /></a>
   <img src="https://img.shields.io/badge/tests-over%20700-brightgreen" alt="over 700 tests" />
-  <img src="https://img.shields.io/badge/fuzz-19%20libFuzzer%20targets-orange" alt="19 libFuzzer targets" />
+  <img src="https://img.shields.io/badge/fuzz-20%20libFuzzer%20targets-orange" alt="20 libFuzzer targets" />
   <img src="https://img.shields.io/badge/RFC%208259-compliant-brightgreen" alt="RFC 8259" />
   <img src="https://img.shields.io/badge/RFC%206901-JSON%20Pointer-brightgreen" alt="RFC 6901" />
   <img src="https://img.shields.io/badge/RFC%206902-JSON%20Patch-brightgreen" alt="RFC 6902" />
@@ -32,7 +32,7 @@
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">sanitizers</div>
   </div>
   <div>
-    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">19</div>
+    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">20</div>
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">fuzz targets</div>
   </div>
 </div>
@@ -299,9 +299,9 @@ ctest --test-dir build_tsan --output-on-failure
 
 ## Fuzz testing
 
-Seventeen [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets are maintained
-in `fuzz/`, providing exhaustive coverage of core parsing, struct mapping, and
-every higher-level surface (CBOR, JSONPath, NDJSON, SAX, diff/patch, reflection):
+Twenty [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets are maintained
+in `fuzz/` for parsing, struct mapping and
+the other parts (CBOR, JSONPath, NDJSON, SAX, diff/patch, reflection):
 
 | Target | Input | Functionality Tested |
 |:---|:---|:---|
@@ -313,7 +313,10 @@ every higher-level surface (CBOR, JSONPath, NDJSON, SAX, diff/patch, reflection)
 | `fuzz_nexus` | Arbitrary bytes | Nexus Fusion struct mapping |
 | `fuzz_api_stress` | Arbitrary bytes | DOM mutation, SafeValue, runtime API safety |
 | `fuzz_roundtrip` | Arbitrary bytes | Parse → serialize → re-parse identity |
-| `fuzz_diff` | Arbitrary bytes | Differential testing vs `nlohmann/json` |
+| `fuzz_diff` | Arbitrary bytes | Same acceptance and same values as `nlohmann/json`, doubles to the last bit |
+| `fuzz_direct_reader` | Arbitrary bytes | Typed readers against the DOM and the validator |
+| `fuzz_strict` | Arbitrary bytes | Every entry point against the RFC 8259 validator |
+| `fuzz_typed_strings` | Arbitrary bytes | Typed strings and escapes, both directions |
 | `fuzz_pmr` | Arbitrary bytes | Memory safety with `std::pmr` allocators |
 | `fuzz_patch` | Arbitrary bytes | JSON Pointer & in-place mutation |
 | `fuzz_cbor` | Arbitrary bytes | CBOR codec — decode hostile bytes + round-trip |
@@ -323,12 +326,12 @@ every higher-level surface (CBOR, JSONPath, NDJSON, SAX, diff/patch, reflection)
 | `fuzz_apply_patch` | Arbitrary bytes | RFC 6902 functional applier + diff generation |
 | `fuzz_reflect` | Arbitrary bytes | Macro-free aggregate reflection: JSON read + CBOR decode |
 
-### Coverage Results
+### In CI and before releases
 
-We achieved high-quality validation with a focus on logic density:
-- **Branch Coverage**: **64.02%**
-- **Region Coverage**: 62.00%
-- **Crashes Discovered**: 0 in latest 1.9M+ run (all previous bugs fixed)
+Every pull request that touches the parser runs each target for 45 seconds, a weekly job for 5 minutes.
+That is not enough for everything: a run of 15 minutes per target in December 2026 found a string
+reader that skipped the UTF-8 check when the first escape stood within 16 bytes of the end of the input.
+It never was in a release.
 
 A seed corpus in `fuzz/corpus/` seeds each target with valid JSON samples from
 the benchmark suite and specialized edge cases (Scientific notation, Unicode surrogate pairs, deep nesting).

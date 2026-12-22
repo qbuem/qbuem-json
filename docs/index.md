@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: "qbuem-json"
-  text: "Feel the Power of Ultimate JSON Speed"
-  tagline: "small changes, big future · C++20 · Single Header · Zero Dependencies · AVX-512 & NEON SIMD"
+  text: "Strict JSON, straight into your structs"
+  tagline: "small changes, big future · C++20 · Single Header · No Dependencies"
   actions:
     - theme: brand
       text: Get Started
@@ -13,17 +13,17 @@ hero:
       text: Benchmarks
       link: /guide/benchmarks
     - theme: alt
-      text: GitHub
-      link: https://github.com/qbuem/qbuem-json
+      text: Coming from RapidJSON
+      link: /guide/from-rapidjson
 
 features:
   - icon: ⚡
-    title: "Up to 2.9 GB/s Parsing"
-    details: "AVX-512 (x86) and ARM NEON SIMD structural scanning. Two-pass tape architecture eliminates all per-node allocation overhead. Numbers from live CI — see Benchmarks page."
+    title: "Fast where typed JSON is"
+    details: "Faster than Glaze at most struct mapping, and 3 to 8 times as fast as RapidJSON. The Benchmarks page also shows where other libraries win."
 
   - icon: 🎯
-    title: "Zero-Allocation Design"
-    details: "Flat tape DOM — no tree nodes, no pointer chasing. String views point directly into the input buffer. One contiguous array."
+    title: "Compact DOM for the rest"
+    details: "Eight bytes per value, memory kept between documents, defaults for missing members, no reference count in a loop."
 
   - icon: 🔷
     title: "Macro-Free Struct Mapping"
@@ -31,11 +31,11 @@ features:
 
   - icon: 🚀
     title: "Nexus Fusion Engine"
-    details: "Skip the tape entirely. FNV-1a compile-time dispatch maps JSON keys directly to struct fields — zero intermediate allocations."
+    details: "Skip the tape entirely. FNV-1a compile-time dispatch maps JSON keys directly to struct fields — no allocation in between."
 
   - icon: 🔒
     title: "RFC Compliant & Hardened"
-    details: "RFC 6901 JSON Pointer. RFC 6902 JSON Patch with transactional rollback. 100% JSONTestSuite conformance. 675 tests · ASan, UBSan, TSan run on every commit · 17 libFuzzer targets."
+    details: "RFC 6901 JSON Pointer. RFC 6902 JSON Patch with transactional rollback. 100% JSONTestSuite conformance. Over 700 tests · ASan, UBSan, TSan on every pull request · 20 libFuzzer targets."
 
   - icon: 📦
     title: "Single Header · Apache 2.0"
@@ -69,8 +69,8 @@ features:
   <!-- Row 3: Testing -->
   <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 0.5rem;">
     <span style="font-size: 0.68rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: #999; min-width: 5.5rem; flex-shrink: 0;">Testing</span>
-    <a href="/qbuem-json/guide/correctness"><img src="https://img.shields.io/badge/tests-675%20passing-brightgreen" alt="675 tests passing" /></a>
-    <a href="/qbuem-json/guide/correctness#fuzz-testing"><img src="https://img.shields.io/badge/fuzz-17%20libFuzzer%20targets-orange" alt="17 libFuzzer targets" /></a>
+    <a href="/qbuem-json/guide/correctness"><img src="https://img.shields.io/badge/tests-over%20700-brightgreen" alt="over 700 tests" /></a>
+    <a href="/qbuem-json/guide/correctness#fuzz-testing"><img src="https://img.shields.io/badge/fuzz-20%20libFuzzer%20targets-orange" alt="20 libFuzzer targets" /></a>
     <a href="/qbuem-json/guide/correctness#jsontestsuite-conformance"><img src="https://img.shields.io/badge/JSONTestSuite-100%25%20(283%2F283)-brightgreen" alt="JSONTestSuite 100% (283/283 mandatory cases)" /></a>
   </div>
 
@@ -86,53 +86,14 @@ features:
 
 </div>
 
-## Why qbuem-json?
+## Is it for you?
 
-**qbuem-json** is the JSON/CBOR serialization layer for high-performance C++ backends on Linux — parsing request bodies into typed DTOs, serializing responses, and exchanging compact binary with a web client, all where latency and allocation count. Every design decision is measurable: benchmarks run on CI across three architectures, 675 automated tests guard correctness, and the library ships as a single header with zero dependencies.
+**Yes**, if your program knows the shape of its JSON: request bodies, responses, messages. Especially if
+it comes from people you do not trust, or if you use RapidJSON or nlohmann/json today.
 
-<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1.25rem; margin: 2rem 0;">
-
-<div style="background: #f5f0e8; border: 1px solid rgba(30,46,92,0.15); border-radius: 10px; padding: 1.25rem;">
-  <div style="font-size: 1.5rem; margin-bottom: 0.5rem;">📊</div>
-  <div style="font-weight: 800; color: #1e2e5c; font-size: 1.1rem; margin-bottom: 0.35rem;">Parsing throughput</div>
-  <div style="color: rgba(30,46,92,0.65); font-size: 0.88rem; line-height: 1.55;">
-    twitter.json (617 KB) · from <a href="/qbuem-json/guide/benchmarks">live CI results</a>:<br>
-    x86_64 GCC 13: <strong>2.9 GB/s</strong><br>
-    Linux aarch64 GCC 14: <strong>2.4 GB/s</strong><br>
-    Apple Silicon: <strong>2.5 GB/s</strong>
-  </div>
-</div>
-
-<div style="background: #f5f0e8; border: 1px solid rgba(30,46,92,0.15); border-radius: 10px; padding: 1.25rem;">
-  <div style="font-size: 1.5rem; margin-bottom: 0.5rem;">🏎️</div>
-  <div style="font-weight: 800; color: #1e2e5c; font-size: 1.1rem; margin-bottom: 0.35rem;">Serialization throughput</div>
-  <div style="color: rgba(30,46,92,0.65); font-size: 0.88rem; line-height: 1.55;">
-    twitter.json (617 KB) · from <a href="/qbuem-json/guide/benchmarks">live CI results</a>:<br>
-    x86_64 GCC 13: <strong>5.3 GB/s</strong><br>
-    Linux aarch64 GCC 14: <strong>6.1 GB/s</strong><br>
-    Apple Silicon: <strong>7.2 GB/s</strong>
-  </div>
-</div>
-
-<div style="background: #f5f0e8; border: 1px solid rgba(30,46,92,0.15); border-radius: 10px; padding: 1.25rem;">
-  <div style="font-size: 1.5rem; margin-bottom: 0.5rem;">🧵</div>
-  <div style="font-weight: 800; color: #1e2e5c; font-size: 1.1rem; margin-bottom: 0.35rem;">Zero-copy strings</div>
-  <div style="color: rgba(30,46,92,0.65); font-size: 0.88rem; line-height: 1.55;"><code>string_view</code> fields point into the original input buffer. No heap allocations during access.</div>
-</div>
-
-<div style="background: #f5f0e8; border: 1px solid rgba(30,46,92,0.15); border-radius: 10px; padding: 1.25rem;">
-  <div style="font-size: 1.5rem; margin-bottom: 0.5rem;">🔬</div>
-  <div style="font-weight: 800; color: #1e2e5c; font-size: 1.1rem; margin-bottom: 0.35rem;">IEEE 754 round-trip</div>
-  <div style="color: rgba(30,46,92,0.65); font-size: 0.88rem; line-height: 1.55;">
-    Three-stage parsing pipeline:<br>
-    ① <strong>Eisel-Lemire</strong> (~98.8 %) — 128-bit table, two-multiply<br>
-    ② <strong>Exact integer comparison</strong> — (near-)ties, subnormals, long literals
-    Serialization: <strong>Schubfach</strong> (Giulietti 2020) — shortest decimal, no trailing zeros.<br>
-    <code>parse(serialize(x)) == x</code> for all finite doubles. <a href="/qbuem-json/guide/correctness#ieee-754-floating-point-correctness">Details →</a>
-  </div>
-</div>
-
-</div>
+**Rather [simdjson](https://github.com/simdjson/simdjson)** for a few fields of large documents on x86-64,
+**[yyjson](https://github.com/ibireme/yyjson)** to visit every value of documents of unknown shape, and either of them for Windows.
+The [benchmarks](/guide/benchmarks) say by how much, and why.
 
 ## Quick Start
 
@@ -161,18 +122,18 @@ std::string json = qbuem::write(player);
 
 qbuem-json ships **two complementary engines** in a single header:
 
-| Engine | Use Case | Allocation | Throughput (twitter.json) |
-|---|---|---|---|
-| **DOM (Tape)** | Exploratory access, partial reads, dynamic keys | Single arena | [2.0–2.5 GB/s](/guide/benchmarks) |
-| **Nexus Fusion** | Struct mapping, HFT, embedded | Zero tape | Compile-time dispatch |
+| Engine | Use it for | Memory |
+|---|---|---|
+| **DOM (tape)** | Dynamic keys, partial reads, changes | One block, reused with the `Document` |
+| **Direct mapping** | Known shapes | Only what your struct needs |
 
-Choose the DOM engine when key names are dynamic or unknown at compile time. Switch to Nexus when you know your schema upfront and want maximum throughput with deterministic latency.
+Choose the DOM engine when key names are dynamic or unknown at compile time. Map to structs whenever you know the shape: it is faster and shorter.
 
 ## Platform Support
 
 | Platform | Compiler | SIMD |
 |---|---|---|
-| Linux x86_64 | GCC 13+, Clang 18+ | AVX-512 / SSE4.2 |
+| Linux x86_64 | GCC 13+, Clang 18+ | SSE2, SSSE3 at run time; more with `-march` |
 | Linux aarch64 | GCC 14+, Clang 18+ | ARM NEON |
 | macOS Apple Silicon | Apple Clang | ARM NEON |
 
@@ -183,7 +144,7 @@ Choose the DOM engine when key names are dynamic or unknown at compile time. Swi
 include(FetchContent)
 FetchContent_Declare(qbuem_json
     GIT_REPOSITORY https://github.com/qbuem/qbuem-json.git
-    GIT_TAG        v1.15.0
+    GIT_TAG        main   # better: a fixed commit or release tag
 )
 FetchContent_MakeAvailable(qbuem_json)
 target_link_libraries(my_target PRIVATE qbuem_json::qbuem_json)
@@ -197,7 +158,7 @@ cp include/qbuem_json/qbuem_json.hpp /path/to/your/project/
 
 **Compile flags**
 ```bash
-g++ -std=c++20 -O3 -march=native my_app.cpp -o my_app
+g++ -std=c++20 -O3 my_app.cpp -o my_app
 ```
 
 ## Correctness & Safety
@@ -208,8 +169,8 @@ to CI you can inspect:
 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin: 1.5rem 0 2rem;">
 
 <div style="background: #f0f4ff; border: 1px solid rgba(30,46,92,0.15); border-radius: 10px; padding: 1.1rem;">
-  <div style="font-weight: 700; color: #1e2e5c; margin-bottom: 0.4rem;">675 tests · 29 files</div>
-  <div style="color: rgba(30,46,92,0.7); font-size: 0.86rem; line-height: 1.55;">5,556 lines of C++ tests covering DOM, Nexus, STL mapping, error handling, Unicode, and edge cases.  <a href="/qbuem-json/guide/correctness">Details →</a></div>
+  <div style="font-weight: 700; color: #1e2e5c; margin-bottom: 0.4rem;">Over 700 tests · 34 files</div>
+  <div style="color: rgba(30,46,92,0.7); font-size: 0.86rem; line-height: 1.55;">9,000 lines of C++ tests covering DOM, Nexus, STL mapping, error handling, Unicode, and edge cases.  <a href="/qbuem-json/guide/correctness">Details →</a></div>
 </div>
 
 <div style="background: #f0f4ff; border: 1px solid rgba(30,46,92,0.15); border-radius: 10px; padding: 1.1rem;">
@@ -223,7 +184,7 @@ to CI you can inspect:
 </div>
 
 <div style="background: #f0f4ff; border: 1px solid rgba(30,46,92,0.15); border-radius: 10px; padding: 1.1rem;">
-  <div style="font-weight: 700; color: #1e2e5c; margin-bottom: 0.4rem;">17 libFuzzer targets</div>
+  <div style="font-weight: 700; color: #1e2e5c; margin-bottom: 0.4rem;">20 libFuzzer targets</div>
   <div style="color: rgba(30,46,92,0.7); font-size: 0.86rem; line-height: 1.55;">fuzz_dom · fuzz_parse · fuzz_rfc8259.  Seed corpus from real-world benchmark datasets.  <a href="/qbuem-json/guide/correctness#fuzz-testing">Details →</a></div>
 </div>
 
@@ -234,7 +195,7 @@ to CI you can inspect:
 
 <div style="background: #f0f4ff; border: 1px solid rgba(30,46,92,0.15); border-radius: 10px; padding: 1.1rem;">
   <div style="font-weight: 700; color: #1e2e5c; margin-bottom: 0.4rem;">IEEE 754 round-trip</div>
-  <div style="color: rgba(30,46,92,0.7); font-size: 0.86rem; line-height: 1.55;"><code>parse(serialize(x)) == x</code> for all finite doubles. Parsing: Eisel-Lemire (~98.8 %) → Russ Cox Unrounded Scaling (~1.2 %) → <code>strtod</code> (subnormals). Serialization: Schubfach (Giulietti 2020).  <a href="/qbuem-json/guide/correctness#ieee-754-floating-point-correctness">Details →</a></div>
+  <div style="color: rgba(30,46,92,0.7); font-size: 0.86rem; line-height: 1.55;"><code>parse(serialize(x)) == x</code> for all finite doubles. Parsing: Eisel-Lemire, then an exact integer comparison where that is inconclusive. Serialization: Schubfach (Giulietti 2020).  <a href="/qbuem-json/guide/correctness#ieee-754-floating-point-correctness">Details →</a></div>
 </div>
 
 </div>

@@ -359,7 +359,7 @@ export default withMermaid(
                                 name: 'Can qbuem-json serialize to binary (CBOR)?',
                                 acceptedAnswer: {
                                     '@type': 'Answer',
-                                    text: 'Yes. The same QBUEM_JSON_FIELDS registration also drives a CBOR (RFC 8949) binary codec: qbuem::cbor::encode<T>() and qbuem::cbor::decode<T>(). CBOR is self-describing, so the bytes decode in any language (for example the JavaScript cbor-x library) with no shared schema. Payloads are about 40% smaller than JSON and decode several times faster; the decoder is fully bounds-checked and fuzzed for untrusted network input.'
+                                    text: 'Yes. The same QBUEM_JSON_FIELDS registration also drives a CBOR (RFC 8949) binary codec: qbuem::cbor::encode<T>() and qbuem::cbor::decode<T>(). CBOR is self-describing, so the bytes decode in any language (for example the JavaScript cbor-x library) with no shared schema. Payloads are smaller than JSON; the decoder is fully bounds-checked and fuzzed for untrusted network input.'
                                 }
                             },
                             {

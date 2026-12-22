@@ -100,6 +100,6 @@ Multi-byte integer heads and IEEE-754 doubles are read and written with `memcpy`
 | + hot/cold `read_head`, short-key verify, bswap | ~1005 ns |
 | + positional fast path | **~570 ns** |
 
-The all-scalar case now lands a hair above the **473 ns key-less floor** — i.e. close to the theoretical limit for reading these values at all, while keeping the cross-language map format, full bounds checking, and the spoofing-resistant verify. See [Benchmarks → CBOR](../guide/benchmarks#cbor-binary-codec) for end-to-end numbers and a comparison against other CBOR libraries.
+The all-scalar case now lands a hair above the **473 ns key-less floor** — i.e. close to the theoretical limit for reading these values at all, while keeping the cross-language map format, full bounds checking, and the spoofing-resistant verify. See [Benchmarks → CBOR](../guide/benchmarks#cbor) for a comparison against other libraries.
 
 Every byte advance in the decoder is bounds-checked and the recursion depth is capped at 1024, so the same code is safe on untrusted network input — validated by a dedicated libFuzzer target under ASan/UBSan.

@@ -36,7 +36,7 @@ arbitrary third-party CBOR is out of scope — decode into a known type.
 CBOR is a standardized, self-describing binary format — think "binary JSON" with an IETF spec. qbuem-json chose it over a hand-rolled custom binary format for three reasons:
 
 - **Cross-language by design.** The bytes carry their own type tags, so any RFC 8949 decoder reads them without a shared schema file. A C++ server can emit a frame that a TypeScript browser client decodes with `cbor-x` — no IDL, no codegen, no version drift between two hand-written codecs.
-- **Smaller and faster than JSON.** No quotes, no field-name repetition bloat beyond the keys themselves, integers and floats stored in their native binary width. Typical payloads are **~40% smaller** and decode **several times faster** than the equivalent JSON (see [Benchmarks](./benchmarks#cbor-binary-codec)).
+- **Smaller than JSON.** No quotes and separators, and numbers in binary: about a quarter smaller for an order with many strings, more if it is mostly numbers. It is not much faster than our JSON. See [Benchmarks](./benchmarks#cbor) for sizes and times.
 - **Zero new maintenance surface.** It reuses the existing field reflection and the same concept-based type dispatch as the JSON path. Registering a field once gets you JSON *and* CBOR; there is no second list to keep in sync.
 
 > **Rule of thumb.** Use **JSON** for config files, logs, debugging, and human-facing or REST surfaces. Use **CBOR** for hot-path machine-to-machine traffic — real-time WebSocket frames, game state deltas, bandwidth-constrained mobile links, and on-device binary persistence.

@@ -154,17 +154,10 @@ The most important thing to understand about qbuem-json strings:
 
 **Lifetime rule:** A `string_view` from qbuem-json is valid only while **both** the `Document` and the input buffer are alive. The moment either is destroyed, every `string_view` from that parse becomes a dangling pointer.
 
-### Integer Storage: Fully Inline
+### Numbers: Converted When You Ask
 
-```cpp
-// How 42 is stored in tape[2] as INT64:
-uint64_t raw = (uint64_t(0x08) << 56) | uint64_t(42);
-//             ↑ type tag               ↑ value
-
-// How .as<int64_t>() recovers it:
-int64_t value = static_cast<int64_t>(raw << 8) >> 8;  // sign-extend 56 bits
-// Result: 42  — zero allocations, zero heap access
-```
+A node holds the type, the length and the offset of a number, not its value. `as<int64_t>()` converts
+the digits in your buffer each time you call it, so keep the result if you need it more than once.
 
 ### Jump Indices: O(1) Skip
 

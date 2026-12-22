@@ -6,7 +6,7 @@ qbuem-json ships two complementary engines in one header (`qbuem_json.hpp`):
 - **DOM engine** — a flat tape, 8 bytes per value, for JSON whose shape is not known at compile time
 - **Direct mapping** — `read<T>` / `fuse<T>` / `write` between JSON and structs without a DOM; the fastest way to use the library
 
-It also includes a **CBOR (RFC 8949) binary codec** driven by the same `QBUEM_JSON_FIELDS` registration: `qbuem::cbor::encode<T>()` / `decode<T>()`. CBOR is self-describing, so the bytes decode in any language (e.g. JavaScript `cbor-x`) with no shared schema — ~40% smaller than JSON and several times faster to decode, with a fully bounds-checked, fuzzed reader for untrusted input.
+It also includes a **CBOR (RFC 8949) binary codec** driven by the same `QBUEM_JSON_FIELDS` registration: `qbuem::cbor::encode<T>()` / `decode<T>()`. CBOR is self-describing, so the bytes decode in any language (e.g. JavaScript `cbor-x`) with no shared schema — smaller than JSON, with a fully bounds-checked, fuzzed reader for untrusted input.
 
 Minimum requirements: C++20, GCC 13+ or Clang 18+ or Apple Clang. Supported platforms: Linux x86_64, Linux aarch64, macOS Apple Silicon. Windows is not supported.
 
@@ -17,7 +17,7 @@ Minimum requirements: C++20, GCC 13+ or Clang 18+ or Apple Clang. Supported plat
 - [Coming from RapidJSON](https://qbuem.com/qbuem-json/guide/from-rapidjson): side-by-side code, and what differs in safety and memory
 - [Parsing & Access](https://qbuem.com/qbuem-json/guide/parsing): DOM parsing, value access, JSON Pointer, iteration, error handling
 - [Serialization](https://qbuem.com/qbuem-json/guide/serialization): Struct-to-JSON, STL container support, custom serialization hooks
-- [CBOR (Binary Serialization)](https://qbuem.com/qbuem-json/guide/cbor): RFC 8949 binary codec — qbuem::cbor::encode/decode from the same QBUEM_JSON_FIELDS list; cross-language (JS cbor-x), ~40% smaller than JSON, bounds-checked for untrusted input
+- [CBOR (Binary Serialization)](https://qbuem.com/qbuem-json/guide/cbor): RFC 8949 binary codec — qbuem::cbor::encode/decode from the same QBUEM_JSON_FIELDS list; cross-language (JS cbor-x), smaller than JSON, bounds-checked for untrusted input
 - [Object Mapping (Macros)](https://qbuem.com/qbuem-json/guide/mapping): QBUEM_JSON_FIELDS macro, nested structs, optional fields, STL type mappings
 - [Error Handling](https://qbuem.com/qbuem-json/guide/errors): ParseError, typed exceptions, safe vs. unsafe access patterns
 - [Custom Allocators](https://qbuem.com/qbuem-json/guide/allocators): Arena allocators, stack allocators, custom memory strategies

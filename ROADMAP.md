@@ -141,7 +141,7 @@ boundary with a dedicated library, then parse with qbuem-json for speed. See the
 
 Tier 1 + Tier 2 + the curated subset of Tier 3 are shipped through **v1.13.0**. Every remaining
 candidate is consciously **declined / deferred / gated** above (not forgotten). The library is
-feature-complete for its identity — *fastest + safest single-header C++20 JSON, dual-engine, with
+feature-complete for its identity — *strict and fast single-header C++20 JSON, dual-engine, with
 a cross-language binary (CBOR) story*. Further work is demand-driven, not roadmap-driven.
 
 ### Sources
