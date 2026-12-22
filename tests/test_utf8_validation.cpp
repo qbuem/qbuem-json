@@ -69,3 +69,43 @@ TEST(Utf8Typed, MalformedTextBeforeAnEscapeNearTheEnd) {
           ASSERT_THROW((void)qbuem::parse(doc, json), qbuem::parse_error) << json;
         }
 }
+
+#if QBUEM_HAS_V16
+// Every register width against the byte-wise check, at all alignments of the edges.
+TEST(Utf8Wide, EveryWidthAgreesWithTheBytewiseCheck) {
+  using namespace qbuem::json::detail;
+  const char *const parts[] = {"\xED\x95\x9C", "\xC3\xA9", "\xF0\x9F\x98\x80", "a", "\xE4\xB8\xAD",
+                               "\xED\x9F\xBF", "\n", "\"", "\\", "\xFF", "\xED\xA0", "\xF4\x90",
+                               "\xE0\x80", "\xC0"};
+  uint64_t seed = 88172645463325252ULL;
+  auto next = [&] { return seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17; };
+  int good = 0;
+  for (int round = 0; round < 40000; ++round) {
+    std::string s;
+    const size_t size = 64 + next() % 260, kinds = next() % 4 ? 6 : 14;
+    while (s.size() < size) s += parts[next() % kinds];
+    if (next() % 4 == 0) s[next() % s.size()] = static_cast<char>(next());
+    if (next() % 4 == 0) s.resize(size);
+    const std::string exact(s.data(), s.size());
+    bool escape = false;
+    for (const unsigned char c : exact) escape |= c < 0x20 || c == '"' || c == '\\';
+    const bool valid = utf8_ok_scalar(exact);
+    const Plain want = escape ? Plain::Escape : valid ? Plain::Ok : Plain::BadUtf8;
+    good += want == Plain::Ok;
+    auto check = [&](auto copy, auto look) {
+      std::string out(exact.size() + 1, '#');
+      ASSERT_EQ(copy(out.data(), exact.data(), exact.size()), want);
+      ASSERT_EQ(out.back(), '#');
+      if (want == Plain::Ok) ASSERT_EQ(out.substr(0, exact.size()), exact);
+      ASSERT_EQ(look(nullptr, exact.data(), exact.size()) == Plain::Ok, valid);
+    };
+    check(long_text<true, true>, long_text<false, false>);
+#if defined(QBUEM_ARCH_X86_64)
+    if (__builtin_cpu_supports("ssse3")) check(text_v16_<true, true>, text_v16_<false, false>);
+    if (wide_level() >= 1) check(text_avx2_<true, true>, text_avx2_<false, false>);
+    if (wide_level() >= 2) check(text_avx512_<true, true>, text_avx512_<false, false>);
+#endif
+  }
+  EXPECT_GT(good, 10000);
+}
+#endif

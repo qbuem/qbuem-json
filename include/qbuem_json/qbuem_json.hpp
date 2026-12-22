@@ -3063,36 +3063,40 @@ struct V16 {
 // Instruction Per Byte" (https://arxiv.org/abs/2010.03090). Three nibble lookups
 // classify every pair of adjacent bytes; anything else after the text exposes a
 // sequence that is cut off.
-struct Utf8Blocks {
+// The tables: which errors the high and the low half of a byte, and the high half of the
+// byte after it, allow for. An error all three allow for is one.
+struct Utf8Tables {
+  enum : uint8_t {
+    kShort = 1, kLong = 2, kOver3 = 4, kLarge = 8, kSurrogate = 16, kOver2 = 32,
+    kLarge1000 = 64, kOver4 = 64, kTwoConts = 128, kCarry = kShort | kLong | kTwoConts
+  };
+  static constexpr uint8_t kLead[16] = {
+      kLong, kLong, kLong, kLong, kLong, kLong, kLong, kLong,
+      kTwoConts, kTwoConts, kTwoConts, kTwoConts, kShort | kOver2, kShort,
+      kShort | kOver3 | kSurrogate, kShort | kLarge | kLarge1000 | kOver4};
+  static constexpr uint8_t kLeadLow[16] = {
+      kCarry | kOver3 | kOver2 | kOver4, kCarry | kOver2, kCarry, kCarry,
+      kCarry | kLarge, kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
+      kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
+      kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
+      kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
+      kCarry | kLarge | kLarge1000 | kSurrogate, kCarry | kLarge | kLarge1000,
+      kCarry | kLarge | kLarge1000};
+  static constexpr uint8_t kNext[16] = {
+      kShort, kShort, kShort, kShort, kShort, kShort, kShort, kShort,
+      kLong | kOver2 | kTwoConts | kOver3 | kLarge1000 | kOver4,
+      kLong | kOver2 | kTwoConts | kOver3 | kLarge,
+      kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
+      kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
+      kShort, kShort, kShort, kShort};
+};
+struct Utf8Blocks : Utf8Tables {
   V16 prev = V16::of(0), error = V16::of(0);
   QBUEM_TARGET_V16 QBUEM_INLINE void add(V16 in) noexcept {
     add(in, in.before<1>(prev), in.before<2>(prev), in.before<3>(prev));
   }
   // |p1|..|p3|: the bytes one to three places before those of |in|.
   QBUEM_TARGET_V16 QBUEM_INLINE void add(V16 in, V16 p1, V16 p2, V16 p3) noexcept {
-    enum : uint8_t {
-      kShort = 1, kLong = 2, kOver3 = 4, kLarge = 8, kSurrogate = 16, kOver2 = 32,
-      kLarge1000 = 64, kOver4 = 64, kTwoConts = 128, kCarry = kShort | kLong | kTwoConts
-    };
-    static constexpr uint8_t kLead[16] = {
-        kLong, kLong, kLong, kLong, kLong, kLong, kLong, kLong,
-        kTwoConts, kTwoConts, kTwoConts, kTwoConts, kShort | kOver2, kShort,
-        kShort | kOver3 | kSurrogate, kShort | kLarge | kLarge1000 | kOver4};
-    static constexpr uint8_t kLeadLow[16] = {
-        kCarry | kOver3 | kOver2 | kOver4, kCarry | kOver2, kCarry, kCarry,
-        kCarry | kLarge, kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
-        kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
-        kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
-        kCarry | kLarge | kLarge1000, kCarry | kLarge | kLarge1000,
-        kCarry | kLarge | kLarge1000 | kSurrogate, kCarry | kLarge | kLarge1000,
-        kCarry | kLarge | kLarge1000};
-    static constexpr uint8_t kNext[16] = {
-        kShort, kShort, kShort, kShort, kShort, kShort, kShort, kShort,
-        kLong | kOver2 | kTwoConts | kOver3 | kLarge1000 | kOver4,
-        kLong | kOver2 | kTwoConts | kOver3 | kLarge,
-        kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
-        kLong | kOver2 | kTwoConts | kSurrogate | kLarge,
-        kShort, kShort, kShort, kShort};
     const V16 special = p1.high_nibbles().lookup(kLead) &
                         (p1 & V16::of(0x0F)).lookup(kLeadLow) &
                         in.high_nibbles().lookup(kNext);
@@ -3144,6 +3148,7 @@ QBUEM_TARGET_V16 QBUEM_NOINLINE inline bool utf8_blocks_ok(const char *p,
   return b.ok();
 }
 inline bool utf8_ok(std::string_view s) noexcept;
+inline bool utf8_ok_scalar(std::string_view s) noexcept;
 // Whether the n < 16 bytes at p are UTF-8; |v| holds them, and ASCII after them.
 QBUEM_INLINE bool utf8_ok_short(V16 v, const char *p, size_t n) noexcept {
 #if QBUEM_HAS_UTF8_V16
@@ -3157,6 +3162,125 @@ QBUEM_INLINE bool utf8_ok_short(V16 v, const char *p, size_t n) noexcept {
 #endif
 }
 enum class Plain : uint8_t { Ok, Escape, BadUtf8 };
+
+// Long text that is not ASCII, in one pass: checks it, looks for what has to be escaped
+// if kEscapes, and copies it to d if kCopy. At least 64 bytes.
+#if defined(QBUEM_ARCH_X86_64)
+// Vector extensions instead of <immintrin.h>, which would add a third to the compile time.
+#if defined(__clang__)
+#define QBUEM_PSHUFB64(table, v) __builtin_ia32_pshufb512(table, v)
+#else
+#define QBUEM_PSHUFB64(table, v) __builtin_ia32_pshufb512_mask(table, v, table, ~0ULL)
+#endif
+#define QBUEM_PSHUFB32(table, v) __builtin_ia32_pshufb256(table, v)
+#define QBUEM_WIDE_TEXT(NAME, TARGET, W, LOOKUP)                                          \
+  template <bool kCopy, bool kEscapes>                                                    \
+  __attribute__((target(TARGET))) QBUEM_NOINLINE inline Plain NAME(char *d, const char *p, \
+                                                                   size_t n) noexcept {   \
+    typedef unsigned char Reg __attribute__((vector_size(W)));                            \
+    typedef char Table __attribute__((vector_size(W)));                                   \
+    Reg lead_, lead_low_, next_;                                                          \
+    for (int i = 0; i < W; ++i) {                                                         \
+      lead_[i] = Utf8Tables::kLead[i % 16];                                               \
+      lead_low_[i] = Utf8Tables::kLeadLow[i % 16];                                        \
+      next_[i] = Utf8Tables::kNext[i % 16];                                               \
+    }                                                                                     \
+    const Table lead = Table(lead_), lead_low = Table(lead_low_), next = Table(next_);    \
+    Reg error{}, escape{};                                                                \
+    char edge[W + 3]; /* the first and the last bytes, with spaces around them */         \
+    std::memset(edge, ' ', 3);                                                            \
+    std::memcpy(edge + 3, p, W);                                                          \
+    const char *q = edge + 3;                                                             \
+    for (size_t i = 0;;) {                                                                \
+      Reg in, p1, p2, p3;                                                                 \
+      std::memcpy(&in, q, W);                                                             \
+      std::memcpy(&p1, q - 1, W);                                                         \
+      std::memcpy(&p2, q - 2, W);                                                         \
+      std::memcpy(&p3, q - 3, W);                                                         \
+      const Reg special = Reg(LOOKUP(lead, Table(p1 >> 4))) &                             \
+                          Reg(LOOKUP(lead_low, Table(p1 & 0x0F))) &                       \
+                          Reg(LOOKUP(next, Table(in >> 4)));                              \
+      const Reg must = Reg(p2 >= 0xE0) | Reg(p3 >= 0xF0);                                 \
+      error |= (must & 0x80) ^ special;                                                   \
+      if constexpr (kEscapes) escape |= Reg(in == '"') | Reg(in == '\\') | Reg(in < 0x20); \
+      if (i > n - W) break; /* that was the end, with spaces after it */                  \
+      if constexpr (kCopy) std::memcpy(d + i, &in, W);                                    \
+      i += W;                                                                             \
+      q = p + i;                                                                          \
+      if (i > n - W) {                                                                    \
+        std::memset(edge, ' ', sizeof edge);                                              \
+        std::memcpy(edge, q - 3, n - i + 3);                                              \
+        std::memcpy(&in, p + n - W, W);                                                   \
+        if constexpr (kCopy) std::memcpy(d + n - W, &in, W);                              \
+        q = edge + 3;                                                                     \
+      }                                                                                   \
+    }                                                                                     \
+    uint64_t bad[W / 8], esc[W / 8];                                                      \
+    std::memcpy(bad, &error, W);                                                          \
+    std::memcpy(esc, &escape, W);                                                         \
+    for (int i = 1; i < W / 8; ++i) bad[0] |= bad[i], esc[0] |= esc[i];                   \
+    return esc[0] ? Plain::Escape : bad[0] ? Plain::BadUtf8 : Plain::Ok;                  \
+  }
+QBUEM_WIDE_TEXT(text_avx2_, "avx2", 32, QBUEM_PSHUFB32)
+QBUEM_WIDE_TEXT(text_avx512_, "avx512f,avx512bw", 64, QBUEM_PSHUFB64)
+#undef QBUEM_WIDE_TEXT
+#undef QBUEM_PSHUFB64
+#undef QBUEM_PSHUFB32
+// 0: no wide registers, 1: AVX2, 2: AVX-512 on processors that do not slow down for it.
+inline int wide_level() noexcept {
+  static const int level = [] {
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vbmi") ? 2
+           : __builtin_cpu_supports("avx2")                                           ? 1
+                                                                                      : 0;
+  }();
+  return level;
+}
+#endif
+// The same with 16 bytes at a time.
+template <bool kCopy, bool kEscapes>
+QBUEM_TARGET_V16 QBUEM_NOINLINE inline Plain text_v16_(char *d, const char *p,
+                                                       size_t n) noexcept {
+  Utf8Blocks b;
+  V16 esc = V16::of(0), v = V16::load(p);
+  b.add(v);
+  if constexpr (kCopy) v.store(d);
+  if constexpr (kEscapes) esc = to_escape(v);
+  size_t i = 16;
+  for (; i + 16 <= n; i += 16) {
+    const char *q = p + i;
+    v = V16::load(q);
+    if constexpr (kCopy) v.store(d + i);
+    if constexpr (kEscapes) esc = esc | to_escape(v);
+    b.add(v, V16::load(q - 1), V16::load(q - 2), V16::load(q - 3));
+  }
+  v = load_short(p + i, n - i);
+  b.add(v);
+  if constexpr (kEscapes) esc = esc | to_escape(v);
+  if constexpr (kCopy) V16::load(p + n - 16).store(d + n - 16);
+  if (esc.any_high()) return Plain::Escape;
+  return b.ok() ? Plain::Ok : Plain::BadUtf8;
+}
+template <bool kCopy, bool kEscapes>
+QBUEM_INLINE Plain long_text(char *d, const char *p, size_t n) noexcept {
+#if defined(QBUEM_ARCH_X86_64)
+  const int level = wide_level();
+  if (level == 2) return text_avx512_<kCopy, kEscapes>(d, p, n);
+  if (level == 1) return text_avx2_<kCopy, kEscapes>(d, p, n);
+#if !QBUEM_HAS_UTF8_V16
+  if (!__builtin_cpu_supports("ssse3")) {
+    if constexpr (kCopy) std::memcpy(d, p, n);
+    V16 esc = V16::of(0);
+    if constexpr (kEscapes) {
+      for (size_t i = 0; i + 16 < n; i += 16) esc = esc | to_escape(V16::load(p + i));
+      esc = esc | to_escape(V16::load(p + n - 16));
+    }
+    return esc.any_high() ? Plain::Escape : utf8_ok_scalar({p, n}) ? Plain::Ok : Plain::BadUtf8;
+  }
+#endif
+#endif
+  return text_v16_<kCopy, kEscapes>(d, p, n);
+}
 // Copies text to d, 16 bytes at least, and tells whether it can stand there as it is.
 template <bool kLong>
 QBUEM_INLINE Plain plain_text_(char *d, const char *p, size_t n) noexcept {
@@ -3198,6 +3322,9 @@ QBUEM_INLINE Plain plain_text_(char *d, const char *p, size_t n) noexcept {
   return (n >= 16 ? utf8_ok({p, n}) : utf8_ok_short(v, p, n)) ? Plain::Ok : Plain::BadUtf8;
 }
 QBUEM_NOINLINE inline Plain plain_text_long(char *d, const char *p, size_t n) noexcept {
+  if (!kRelaxed && ((V16::load(p) | V16::load(p + 16)) | (V16::load(p + 32) | V16::load(p + 48)))
+                       .any_high())
+    return long_text<true, true>(d, p, n);
   return plain_text_<true>(d, p, n);
 }
 QBUEM_INLINE Plain plain_text(char *d, const char *p, size_t n) noexcept {
@@ -3227,6 +3354,9 @@ inline bool utf8_ok_scalar(std::string_view s) noexcept {
   }
 }
 inline bool utf8_ok(std::string_view s) noexcept {
+#if QBUEM_HAS_V16
+  if (s.size() >= 128) return long_text<false, false>(nullptr, s.data(), s.size()) == Plain::Ok;
+#endif
 #if QBUEM_HAS_UTF8_V16
   return utf8_blocks_ok(s.data(), s.size());
 #elif QBUEM_HAS_V16
