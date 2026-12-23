@@ -3280,27 +3280,24 @@ QBUEM_INLINE bool utf8_ok_short(V16 v, const char *p, size_t n) noexcept {
   return utf8_ok({p, n});
 #endif
 }
-// The first byte in [p, lim) that would have to be escaped, if everything before it is
-// UTF-8. One pass: the check covers the whole block of that byte, so text behind it can
-// make this give up. nullptr: not sure, find out in two steps.
-QBUEM_TARGET_V16 QBUEM_NOINLINE inline const char *text_end_v16_(const char *p, const char *lim) noexcept {
-  if (lim - p < 16) return nullptr;
+// Whether [p, e) is UTF-8, looking at whole blocks of 16 bytes, which must be readable: no
+// last piece to put together. |e| is an ASCII byte. False can also come from what is
+// behind it, so ask utf8_ok() then.
+QBUEM_TARGET_V16 QBUEM_NOINLINE inline bool utf8_ok_past_(const char *p, const char *e) noexcept {
   Utf8Blocks b;
-  V16 v = V16::load(p);
-  b.add(v);
-  for (;;) {
-    if (const int n = to_escape(v).first(); n < 16) return b.ok() ? p + n : nullptr;
-    p += 16;
-    if (lim - p < 16) return nullptr;
-    v = V16::load(p);
-    b.add(v, V16::load(p - 1), V16::load(p - 2), V16::load(p - 3));
-  }
+  b.add(V16::load(p));
+  for (p += 16; p <= e; p += 16)
+    b.add(V16::load(p), V16::load(p - 1), V16::load(p - 2), V16::load(p - 3));
+  return b.ok();
 }
-QBUEM_INLINE const char *checked_text_end(const char *p, const char *lim) noexcept {
+QBUEM_INLINE bool utf8_ok_before(const char *p, const char *e) noexcept {
+  const size_t n = static_cast<size_t>(e - p);
 #if defined(QBUEM_ARCH_X86_64) && !QBUEM_HAS_UTF8_V16
-  if (!__builtin_cpu_supports("ssse3")) return nullptr;
+  const bool can = __builtin_cpu_supports("ssse3");
+#else
+  constexpr bool can = true;
 #endif
-  return text_end_v16_(p, lim);
+  return (can && n <= 128 && utf8_ok_past_(p, e)) || utf8_ok({p, n});
 }
 enum class Plain : uint8_t { Ok, Escape, BadUtf8 };
 
@@ -9016,11 +9013,10 @@ struct StrictScan {
     if (QBUEM_UNLIKELY(static_cast<unsigned char>(*p) < 0x80))
       return nullptr; // a control byte: the caller must not come back to it
 #if QBUEM_HAS_V16
-    if (const char *q = detail::checked_text_end(p, lim_)) return q;
     for (const char *q = p; QBUEM_LIKELY(lim_ - q >= 16); q += 16)
       if (const int n = detail::to_escape(detail::V16::load(q)).first(); n < 16) {
         q += n;
-        return detail::utf8_ok({p, static_cast<size_t>(q - p)}) ? q : nullptr;
+        return detail::utf8_ok_before(p, q) ? q : nullptr;
       }
     // No stop byte in the last 16 bytes: the byte-wise way decides.
 #endif
