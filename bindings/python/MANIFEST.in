@@ -1,0 +1,3 @@
+include include/qbuem_json/qbuem_json.hpp
+include src/qbuem_json/*.pyi src/qbuem_json/py.typed
+recursive-include tests *.py

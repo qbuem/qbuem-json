@@ -20,6 +20,6 @@ em++ -std=c++20 -O3 \
   -sEXPORT_NAME=createQbuemJson \
   -sENVIRONMENT=web,node \
   -sALLOW_MEMORY_GROWTH=1 \
-  -fexceptions
+  -fwasm-exceptions
 
 echo "Built: $out/qbuem_json.mjs  +  $out/qbuem_json.wasm"

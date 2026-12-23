@@ -1,24 +1,34 @@
-// TypeScript definitions for the qbuem-json WebAssembly module.
+// Types of the qbuem-json WebAssembly module. All texts are JSON.
 
-export interface QbuemJson {
-  /** True iff `json` is well-formed per RFC 8259 (strict UTF-8). Never throws. */
-  validate(json: string): boolean;
-  /** Compact re-serialization (whitespace stripped). Throws on invalid input. */
-  minify(json: string): string;
-  /** Pretty-print with `indent` spaces per level. Throws on invalid input. */
-  prettify(json: string, indent: number): string;
-  /**
-   * Deterministic canonical form (sorted keys, shortest numbers) for hashing /
-   * signing / content-addressing — RFC 8785 (JCS) structure. Strict-parses input.
-   */
-  canonicalize(json: string): string;
-  /**
-   * JSONPath (RFC 9535 structural selectors) query. Returns a JSON array string
-   * of the selected values, in document order. Throws on a malformed query.
-   * Filter expressions (`[?...]`) are not supported.
-   */
-  query(json: string, path: string): string;
+/** What is thrown for a text that is not JSON. */
+export interface JsonSyntaxError extends SyntaxError {
+  /** Position of the wrong byte in the UTF-8 form of the text. */
+  offset: number;
+  /** From 1. */
+  line: number;
+  /** From 1, in bytes. */
+  column: number;
 }
 
-/** Instantiate the WASM module. Resolves to the API once the runtime is ready. */
+/** All functions but `validate` throw a JsonSyntaxError if a text is not valid JSON. */
+export interface QbuemJson {
+  /** Whether it is valid JSON (RFC 8259). Never throws. */
+  validate(json: string): boolean;
+  /** Does nothing if it is valid JSON, and throws an error with the position if not. */
+  check(json: string): void;
+  /** Without white space. */
+  minify(json: string): string;
+  /** Indented by 0 to 16 spaces per level. */
+  prettify(json: string, indent: number): string;
+  /** The one form for signatures and hashes (RFC 8785). */
+  canonicalize(json: string): string;
+  /** An array of all values that a JSONPath (RFC 9535) selects. Throws if the path is wrong. */
+  query(json: string, path: string): string;
+  /** The JSON Patch (RFC 6902) that turns one text into the other. */
+  diff(from: string, to: string): string;
+  /** Applies a JSON Patch (RFC 6902): all of it, or it throws. */
+  applyPatch(json: string, patch: string): string;
+}
+
+/** Loads the module. */
 export default function createQbuemJson(): Promise<QbuemJson>;

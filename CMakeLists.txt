@@ -84,7 +84,7 @@ if(QBUEM_JSON_BUILD_FUZZ)
 endif()
 
 # Language bindings (Optional)
-option(QBUEM_JSON_BUILD_BINDINGS "Build C shared library + language bindings" OFF)
+option(QBUEM_JSON_BUILD_BINDINGS "Build the C library (bindings/c)" OFF)
 if(QBUEM_JSON_BUILD_BINDINGS)
     add_subdirectory(bindings)
 endif()

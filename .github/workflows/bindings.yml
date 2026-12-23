@@ -1,0 +1,152 @@
+name: Bindings
+
+# Tests the C, Python, Go and Rust interfaces as their users get them, and measures them
+# next to the usual library of each language. WebAssembly has its own workflow.
+on:
+  push:
+    branches: [main]
+    paths: ['bindings/**', 'include/**', 'CMakeLists.txt', '.github/workflows/bindings.yml']
+  pull_request:
+    paths: ['bindings/**', 'include/**', 'CMakeLists.txt', '.github/workflows/bindings.yml']
+  workflow_dispatch:
+  workflow_call: # by the release
+
+permissions:
+  contents: read
+
+jobs:
+  c:
+    name: C · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test the library
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DQBUEM_JSON_BUILD_BINDINGS=ON \
+                -DQBUEM_JSON_BUILD_BENCHMARKS=OFF
+          cmake --build build --target qbuem_json_c_test -j4
+          ctest --test-dir build -R CInterface --output-on-failure
+      - name: Under AddressSanitizer and UBSan
+        run: |
+          F="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all"
+          c++ -std=c++20 $F -Wall -Wextra -Iinclude -c bindings/c/qbuem_json_c.cpp -o c.o
+          cc -std=c11 $F -Wall -Wextra -pedantic -c bindings/c/test.c -o t.o
+          c++ $F c.o t.o -o c_test && ./c_test
+
+  go:
+    name: Go ${{ matrix.go }} · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+        go: ['1.24', stable]
+        exclude:
+          - { os: macos-latest, go: '1.24' }
+          - { os: ubuntu-24.04-arm, go: '1.24' }
+    defaults:
+      run:
+        working-directory: bindings/go
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: The copies of the C++ files are up to date
+        run: ../sync-go.sh --check
+      - run: test -z "$(gofmt -l .)" && go vet .
+      - run: go test -race .
+      - name: Fuzz against encoding/json
+        run: go test -run '^$' -fuzz FuzzUnmarshal -fuzztime 40s .
+      - name: Measure
+        run: go test -run '^$' -bench . -benchtime 500ms . | tee "$RUNNER_TEMP/result.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-go-${{ matrix.go }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/result.txt
+
+  rust:
+    name: Rust ${{ matrix.rust }} · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+        rust: [stable]
+        include:
+          - { os: ubuntu-24.04, rust: '1.71' }
+    defaults:
+      run:
+        working-directory: bindings/rust
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          components: clippy
+      - name: The oldest compiler builds the crate
+        if: matrix.rust != 'stable'
+        run: |
+          rm Cargo.lock # written for the newest one; the tests need newer crates as well
+          sed -i '/^\[dev-dependencies\]/,/^\[\[bench/{/^\[\[bench/!d}' Cargo.toml
+          sed -i '/^\[\[bench/,$d' Cargo.toml
+          cargo update -p serde --precise 1.0.219 && cargo build
+      - name: Test
+        if: matrix.rust == 'stable'
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --no-default-features
+          cargo package --locked
+      - name: Measure
+        if: matrix.rust == 'stable'
+        run: cargo bench --locked 2>/dev/null | grep -v '^Bench' | tee "$RUNNER_TEMP/result.txt"
+      - uses: actions/upload-artifact@v7
+        if: matrix.rust == 'stable'
+        with:
+          name: bench-rust-${{ matrix.os }}
+          path: ${{ runner.temp }}/result.txt
+
+  python:
+    name: Python ${{ matrix.python }} · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+        python: ['3.10', '3.14']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build the packages, install the one from source and test it
+        run: |
+          python -m pip install -q build pytest orjson
+          python -m build --outdir packages bindings/python
+          python -m pip install packages/*.tar.gz
+          python -m pytest -q bindings/python/tests
+      - name: Under AddressSanitizer and UBSan
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.14'
+        run: |
+          python -m pip uninstall -qy qbuem-json
+          CFLAGS="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all" \
+          LDFLAGS="-fsanitize=address,undefined" python -m pip install bindings/python
+          LD_PRELOAD="$(gcc -print-file-name=libasan.so) $(gcc -print-file-name=libubsan.so) $(gcc -print-file-name=libstdc++.so)" \
+          ASAN_OPTIONS=detect_leaks=0 PYTHONMALLOC=malloc \
+            python -m pytest -q -p no:cacheprovider bindings/python/tests -k 'not leak'
+          python -m pip uninstall -qy qbuem-json && python -m pip install packages/*.whl
+      - name: Measure
+        run: |
+          curl -fsSL --retry 3 -o twitter.json \
+            https://raw.githubusercontent.com/simdjson/simdjson-data/master/jsonexamples/twitter.json
+          python bindings/python/bench/bench.py twitter.json | tee "$RUNNER_TEMP/result.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-python-${{ matrix.python }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/result.txt

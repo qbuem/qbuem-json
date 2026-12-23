@@ -23,6 +23,7 @@ compile_commands.json
 # Programming Languages Artifacts
 # Python
 bindings/python/build/
+*.egg-info/
 **/__pycache__/
 *.so
 *.dylib
@@ -35,10 +36,7 @@ venv/
 # Rust
 bindings/rust/target/
 **/Cargo.lock
-# ...but commit the binding crate's lock so CI resolves the cxx / cxx-build
-# family to a single, internally-consistent version. Without it, cargo re-resolves
-# them to drifting 1.0.x patches and the cxxbridge mangling numbers mismatch
-# (undefined `qbuem$rust$cxxbridge1$NNN$*` symbols → bench fails to link).
+# ...but the one of the crate is kept: CI builds with the versions that were tested
 !bindings/rust/Cargo.lock
 
 # Node.js
@@ -47,8 +45,7 @@ dist/
 out/
  
  # Go
- bindings/go/bin/
- bindings/go/vendor/
+ bindings/go/testdata/
  *.test
  *.exe
  *.out
@@ -87,6 +84,7 @@ docs/api/reference/
 # __pycache__/ - Covered above
 # **/node_modules - Covered above
 bindings/python/build/
+*.egg-info/
 bindings/rust/target/
 bindings/go/qbuem_json.test
 

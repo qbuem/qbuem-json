@@ -6,7 +6,6 @@ on:
     paths:
       - 'include/**'
       - 'benchmarks/**'
-      - 'bindings/**'
       - '.github/workflows/benchmark.yml'
   workflow_dispatch:
 
@@ -79,18 +78,6 @@ jobs:
           fi
         done
 
-    # Set up Python BEFORE CMake configure so nanobind is built against the correct interpreter.
-    # Without this, nanobind gets compiled for the system Python (wrong ABI) and import fails.
-    - name: Setup Python
-      uses: actions/setup-python@v6
-      with:
-        python-version: '3.11'
-
-    - name: Install Python dependencies
-      run: |
-        python3 -m pip install --upgrade pip
-        python3 -m pip install orjson nanobind scikit-build-core
-
     - name: Clean build directory
       run: rm -rf build_bench
 
@@ -103,7 +90,6 @@ jobs:
         -DCMAKE_BUILD_TYPE=Release
         -DQBUEM_JSON_BUILD_TESTS=OFF
         -DQBUEM_JSON_BUILD_BENCHMARKS=ON
-        -DQBUEM_JSON_BUILD_BINDINGS=ON
         -DQBUEM_DISABLE_LTO=ON
         -DCMAKE_C_COMPILER_LAUNCHER=ccache
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -131,108 +117,6 @@ jobs:
           exit 0
         fi
         ./bench --quick --all 2>&1 | tee bench_output.txt || true
-
-    - name: Setup Go for benchmarks
-      uses: actions/setup-go@v6
-      with:
-        go-version: '1.24'
-        cache: false
-
-    - name: Run Go benchmarks
-      working-directory: bindings/go
-      run: |
-        echo "##section bindings" >> ../../build_bench/benchmarks/bench_output.txt
-        echo "=== Go Bindings ===" >> ../../build_bench/benchmarks/bench_output.txt
-        # Set paths for linking and runtime
-        export CGO_CFLAGS="-I$(pwd)/../c"
-        export CGO_LDFLAGS="-L$(pwd)/../../build_bench/bindings/c -lqbuem_json_c"
-        export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$(pwd)/../../build_bench/bindings/c
-        export DYLD_LIBRARY_PATH=$DYLD_LIBRARY_PATH:$(pwd)/../../build_bench/bindings/c
-        go test -bench=. -benchmem . | \
-        awk '
-          /BenchmarkQbuemJSON/ { p=$3 }
-          /BenchmarkQbuemDump/ { s=$3 }
-          /BenchmarkStandardJSON/ { sp=$3 }
-          /BenchmarkStandardMarshal/ { ss=$3 }
-          END {
-            if (p>0) printf "qbuem-json (Go) | Parse: %.2f us | Serialize: %.2f us | Alloc: 0 KB\n", p/1000, s/1000;
-            if (sp>0) printf "encoding/json (Go) | Parse: %.2f us | Serialize: %.2f us | Alloc: 0 KB\n", sp/1000, ss/1000;
-          }' \
-        >> ../../build_bench/benchmarks/bench_output.txt || true
-
-    - name: Setup Rust
-      uses: dtolnay/rust-toolchain@stable
-
-    - name: Run Rust benchmarks
-      working-directory: bindings/rust
-      # The cxx-bridge shim that build.rs compiles must link, so point cc/cxx at
-      # the real system compiler — the ccache-action wraps cc/c++ on PATH, which
-      # previously left libqbuem_rust_shim.a unlinked and the bench un-built.
-      # Redirect BOTH streams to the file (build/link errors go to stderr) so a
-      # failure is captured rather than silently producing zero rows.
-      env:
-        CC: /usr/bin/cc
-        CXX: /usr/bin/c++
-      run: |
-        echo "##section bindings" >> ../../build_bench/benchmarks/bench_output.txt
-        echo "=== Rust Bindings ===" >> ../../build_bench/benchmarks/bench_output.txt
-        export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$(pwd)/../../build_bench/bindings/c
-        export DYLD_LIBRARY_PATH=$DYLD_LIBRARY_PATH:$(pwd)/../../build_bench/bindings/c
-        # --locked: use the committed Cargo.lock verbatim. The cxx / cxx-build
-        # codegen must come from the SAME version or the cxxbridge mangling
-        # numbers mismatch and the bench fails to link; --locked makes a drifted
-        # lock a loud error instead of a silent re-resolve.
-        cargo bench --locked --bench qbuem_bench > /tmp/rust_bench_raw.txt 2>&1 || true
-        if ! grep -q "time:" /tmp/rust_bench_raw.txt; then
-          echo "::warning::Rust benchmarks produced no results — build/link likely failed:"
-          tail -40 /tmp/rust_bench_raw.txt
-        fi
-        python3 << 'PYEOF'
-        import re, sys
-        text = open("/tmp/rust_bench_raw.txt").read()
-        # Criterion 0.5 two-line format: bench name on one line, time: [...] on next.
-        # Mean is the SECOND value in the [lo mean hi] triplet.
-        TIME_RE = re.compile(r'time:\s+\[\s*[\d.]+\s+\S+\s+([\d.]+)\s+(\S+)')
-        def to_us(v, u):
-            v = float(v)
-            u = u.lower().rstrip(']').replace('\u03bc', 'u')
-            if 'ns' in u: return v / 1000.0
-            if 'ms' in u: return v * 1000.0
-            return v
-        parse_times, ser_times, cur_name, cur_group = {}, {}, None, None
-        for line in text.splitlines():
-            m = re.search(r'\b(Parsing|Serialization)/(\S+)', line)
-            if m:
-                cur_group = m.group(1)
-                cur_name = 'serde_json (Rust)' if 'serde' in m.group(2) else 'qbuem-json (Rust)'
-                # Do NOT continue: Criterion may put name and time: on the same line
-            if cur_name is None:
-                continue
-            m2 = TIME_RE.search(line)
-            if m2:
-                us = to_us(m2.group(1), m2.group(2))
-                if cur_group == 'Parsing': parse_times[cur_name] = us
-                elif cur_group == 'Serialization': ser_times[cur_name] = us
-                cur_name = None
-        out_path = "../../build_bench/benchmarks/bench_output.txt"
-        with open(out_path, "a") as f:
-            for lib in sorted(set(list(parse_times) + list(ser_times))):
-                p = parse_times.get(lib, 0.0)
-                s = ser_times.get(lib, 0.0)
-                f.write(f"{lib} | Parse: {p:.2f} us | Serialize: {s:.2f} us | Alloc: 0 KB\n")
-        PYEOF
-
-    - name: Run Python benchmarks
-      run: |
-        export PYTHONPATH=$(pwd)/bindings/python:$(pwd)/build_bench/bindings/python
-        export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$(pwd)/build_bench/bindings/c
-        export DYLD_LIBRARY_PATH=$DYLD_LIBRARY_PATH:$(pwd)/build_bench/bindings/c
-        # Show which .so files were built (helps debug ABI/path issues)
-        echo "=== nanobind .so files in build ==="
-        find build_bench/bindings/python -name "*.so" -o -name "*.pyd" 2>/dev/null || echo "(none found)"
-        echo "=== Python import check ==="
-        python3 -c "import qbuem_json_native; print('nanobind OK:', qbuem_json_native.__file__)" 2>&1 || echo "nanobind import FAILED"
-        python3 bindings/python/bench/bench.py 2>&1 | tee -a build_bench/benchmarks/bench_output.txt || true
 
     # Run even if the benchmark step failed/crashed — we still upload partial results.
     - name: Parse results into JSON artifact
@@ -453,8 +337,6 @@ jobs:
             lines.extend(make_table(p.get("general", []), "general"))
             lines.append("#### 🧱 Struct Binding (C++ structs ↔ JSON)")
             lines.extend(make_table(p.get("structs", []), "structs"))
-            lines.append("#### 🔗 Language Binding Benchmarks (Python/Go/Rust)")
-            lines.extend(make_table(p.get("bindings", []), "bindings"))
 
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null")
         with open(summary_path, "a", encoding="utf-8") as f:

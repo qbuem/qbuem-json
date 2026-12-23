@@ -1,6 +1,6 @@
 // Node smoke test for the qbuem-json WASM module. Run after build.sh:
 //   node test/smoke.mjs
-import createQbuemJson from '../dist/qbuem_json.mjs';
+import createQbuemJson from '../index.mjs';
 
 const Q = await createQbuemJson();
 let fails = 0;
@@ -22,9 +22,24 @@ eq(Q.query(doc, '$.n[-1]'), '[30]', 'query negative index');
 eq(Q.query(doc, '$..t'), '["A","B"]', 'query recursive descent');
 eq(Q.query(doc, '$.nope'), '[]', 'query no match');
 
-let threw = false;
-try { Q.minify('{bad}'); } catch (e) { threw = true; }
-eq(threw, true, 'minify throws on bad input');
+// Errors are errors, with a message and a position.
+const thrown = (f) => { try { f(); } catch (e) { return e; } };
+const e = thrown(() => Q.minify('[1,\n x]'));
+eq(e instanceof SyntaxError, true, 'SyntaxError');
+eq(`${e?.line}:${e?.column}`, '2:2', 'position');
+eq(/line 2/.test(e?.message), true, `message: ${e?.message}`);
+eq(thrown(() => Q.check('[1,]')) instanceof SyntaxError, true, 'check');
+eq(thrown(() => Q.check('[1]')), undefined, 'check ok');
+eq(thrown(() => Q.query('[]', '$[')) instanceof Error, true, 'wrong path');
+eq(thrown(() => Q.prettify('[]', -1)) instanceof Error, true, 'wrong indent');
+eq(thrown(() => Q.applyPatch('[]', '[{"op":"remove","path":"/0"}]')) instanceof Error, true, 'patch');
+
+const patch = Q.diff('{"a":1}', '{"a":"한😀"}');
+eq(Q.applyPatch('{"a":1}', patch), '{"a":"한😀"}', 'diff and applyPatch');
+
+// Failing does not cost memory for good.
+for (let i = 0; i < 20000; i++) thrown(() => Q.minify('[' + 'x'.repeat(5000)));
+eq(Q.minify('[ 1 ]'), '[1]', 'still works');
 
 console.log(fails ? `\n${fails} FAILED` : 'ALL WASM SMOKE TESTS PASSED');
 process.exit(fails ? 1 : 0);

@@ -1,73 +1,99 @@
-// WebAssembly (Emscripten/Embind) surface for qbuem-json.
+// qbuem_wasm.cpp: qbuem-json for JavaScript, with Emscripten's Embind.
 //
-// Exposes the operations a browser most wants from a native JSON engine and that
-// the platform does NOT provide itself: fast RFC 8259 validation, compact
-// re-serialization (minify), RFC 8785-style canonicalization (for hashing /
-// signing), and JSONPath (RFC 9535) querying. All operate on arbitrary JSON
-// strings — no schema needed.
-//
-// Build: see CMakeLists.txt / build.sh in this directory. Produces an ES module
-// (qbuem_json.mjs + qbuem_json.wasm) usable from the browser and Node.
+// It has what the platform lacks: canonical JSON (RFC 8785), JSONPath (RFC 9535), JSON
+// Patch (RFC 6902), and validation that says where the mistake is. Build it with build.sh.
 #include <qbuem_json/qbuem_json.hpp>
 
 #include <emscripten/bind.h>
+#include <emscripten/val.h>
 
 #include <string>
 
 namespace {
 
-// Returns true iff `json` is well-formed per RFC 8259 (strict UTF-8). Never throws.
+using emscripten::val;
+
+// The text that f() returns, or an error object, which index.mjs throws. Throwing it here
+// would leave the C++ functions without cleaning up after them.
+template <typename F> val guarded(F f) {
+  try {
+    return val(f());
+  } catch (const qbuem::parse_error &e) {
+    val error = val::global("SyntaxError").new_(std::string(e.what()));
+    error.set("offset", static_cast<double>(e.offset()));
+    error.set("line", static_cast<double>(e.line()));
+    error.set("column", static_cast<double>(e.column()));
+    return error;
+  } catch (const std::exception &e) {
+    return val::global("Error").new_(std::string(e.what()));
+  }
+}
+
 bool validate(const std::string &json) {
   try {
     qbuem::rfc8259::validate(json);
     return true;
-  } catch (...) {
+  } catch (const std::exception &) {
     return false;
   }
 }
 
-// Compact re-serialization (strips insignificant whitespace). Throws on invalid
-// input — Embind surfaces the throw as a JS exception.
-std::string minify(const std::string &json) {
-  qbuem::Document doc;
-  qbuem::Value root = qbuem::parse(doc, json);
-  return root.dump();
+val check(const std::string &json) {
+  return guarded([&] {
+    qbuem::rfc8259::validate(json);
+    return std::string();
+  });
 }
 
-// Pretty-print with `indent` spaces per level.
-std::string prettify(const std::string &json, int indent) {
-  qbuem::Document doc;
-  qbuem::Value root = qbuem::parse(doc, json);
-  return root.dump(indent);
+val minify(const std::string &json) {
+  return guarded([&] {
+    qbuem::Document doc;
+    return qbuem::parse_strict(doc, std::string_view(json)).dump();
+  });
 }
 
-// Deterministic canonical form (sorted keys, shortest numbers) — for hashing,
-// signing, content-addressing. RFC 8785 (JCS) structure. Strict-parses input.
-std::string canonicalize(const std::string &json) {
-  return qbuem::canonicalize(json);
+val prettify(const std::string &json, int indent) {
+  return guarded([&] {
+    if (indent < 0 || indent > 16) throw std::runtime_error("indent must be from 0 to 16");
+    qbuem::Document doc;
+    return qbuem::parse_strict(doc, std::string_view(json)).dump(indent);
+  });
 }
 
-// JSONPath (RFC 9535 structural selectors). Returns a JSON array string of the
-// selected values, in document order. Throws on a malformed query.
-std::string query(const std::string &json, const std::string &path) {
-  qbuem::Document doc;
-  qbuem::Value root = qbuem::parse(doc, json);
-  auto matches = qbuem::query(root, path);
-  std::string out = "[";
-  for (std::size_t i = 0; i < matches.size(); ++i) {
-    if (i) out += ',';
-    out += matches[i].dump();
-  }
-  out += ']';
-  return out;
+val canonicalize(const std::string &json) {
+  return guarded([&] { return qbuem::canonicalize(json); });
+}
+
+val query(const std::string &json, const std::string &path) {
+  return guarded([&] {
+    qbuem::Document doc;
+    const qbuem::Value root = qbuem::parse_strict(doc, std::string_view(json));
+    std::string out = "[";
+    for (const qbuem::Value &match : qbuem::query(root, path)) {
+      if (out.size() > 1) out += ',';
+      out += match.dump();
+    }
+    return out += ']';
+  });
+}
+
+val diff(const std::string &from, const std::string &to) {
+  return guarded([&] { return qbuem::diff(from, to); });
+}
+
+val apply_patch(const std::string &json, const std::string &patch) {
+  return guarded([&] { return qbuem::apply_patch(json, patch); });
 }
 
 } // namespace
 
 EMSCRIPTEN_BINDINGS(qbuem_json) {
   emscripten::function("validate", &validate);
+  emscripten::function("check", &check);
   emscripten::function("minify", &minify);
   emscripten::function("prettify", &prettify);
   emscripten::function("canonicalize", &canonicalize);
   emscripten::function("query", &query);
+  emscripten::function("diff", &diff);
+  emscripten::function("applyPatch", &apply_patch);
 }

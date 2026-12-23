@@ -2,7 +2,7 @@
 // exposes the native library's RFC behaviour, including the v1.16.0 RFC 9535 /
 // RFC 8785 fixes. Self-contained (no external suites); run after build.sh:
 //   node test/strict.mjs
-import createQbuemJson from '../dist/qbuem_json.mjs';
+import createQbuemJson from '../index.mjs';
 
 const Q = await createQbuemJson();
 let fails = 0;

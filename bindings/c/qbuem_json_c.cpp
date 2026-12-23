@@ -1,297 +1,401 @@
-/**
- * qbuem_json_c.cpp — qbuem-json C API implementation
- */
+// qbuem_json_c.cpp: implementation of the C interface
 
 #include "qbuem_json_c.h"
 #include <qbuem_json/qbuem_json.hpp>
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <string>
-#include <vector>
+#include <variant>
 
-// ── Internal Helpers ─────────────────────────────────────────────────────────
+namespace {
 
-static qbuem::Value to_cpp(QbuemJSONValue v) {
-  return qbuem::Value(static_cast<qbuem::json::DocumentState*>(v._internal_doc), v._internal_idx);
+namespace core = qbuem::json;
+
+QbuemJSONError &last_error() {
+  thread_local QbuemJSONError error{};
+  return error;
 }
 
-static QbuemJSONValue from_cpp(qbuem::Value v) {
+void fail(const char *message, std::size_t offset = 0, std::size_t line = 0,
+          std::size_t column = 0) noexcept {
+  QbuemJSONError &e = last_error();
+  e.offset = offset;
+  e.line = line;
+  e.column = column;
+  std::snprintf(e.message, sizeof e.message, "%s", message);
+}
+
+// Runs f() and returns what it returns, or `otherwise` if it throws.
+template <typename R, typename F> R guarded(R otherwise, F f) noexcept {
+  try {
+    return f();
+  } catch (const qbuem::parse_error &e) {
+    fail(e.what(), e.offset(), e.line(), e.column());
+  } catch (const std::bad_alloc &) {
+    fail("out of memory");
+  } catch (const std::exception &e) {
+    fail(e.what());
+  } catch (...) {
+    fail("unknown error");
+  }
+  return otherwise;
+}
+
+std::string_view view(const char *text, std::size_t len) {
+  return len ? std::string_view(text, len) : std::string_view("", 0);
+}
+
+qbuem::Value value(QbuemJSONValue v) {
+  return qbuem::Value(static_cast<core::DocumentState *>(v._state), v._index);
+}
+
+QbuemJSONValue handle(const qbuem::Value &v) {
+  if (!v.is_valid()) return {nullptr, 0};
   return {v.state(), v.index()};
 }
 
-static QbuemJSONValue invalid_val() {
-  return {nullptr, 0};
+template <typename F> char *text(std::size_t *out_len, F make) noexcept {
+  return guarded(static_cast<char *>(nullptr), [&] {
+    const std::string s = make();
+    char *copy = static_cast<char *>(std::malloc(s.size() + 1));
+    if (!copy) throw std::bad_alloc();
+    std::memcpy(copy, s.c_str(), s.size() + 1);
+    if (out_len) *out_len = s.size();
+    return copy;
+  });
 }
+
+// Changes `v`; f() may return false if there was nothing to change.
+template <typename F> int change(QbuemJSONValue v, F f) noexcept {
+  return guarded(0, [&] {
+    qbuem::Value target = value(v);
+    if (!target.is_valid()) {
+      fail("there is no such value");
+      return 0;
+    }
+    if constexpr (std::is_same_v<decltype(f(target)), bool>) {
+      if (f(target)) return 1;
+      fail("there is no such member or element");
+      return 0;
+    } else {
+      f(target);
+      return 1;
+    }
+  });
+}
+
+template <typename T> int number(QbuemJSONValue v, T *out) noexcept {
+  return guarded(0, [&] {
+    if (auto n = value(v).try_as<T>()) {
+      *out = *n;
+      return 1;
+    }
+    fail("not a number that fits");
+    return 0;
+  });
+}
+
+} // namespace
 
 struct QbuemJSONDocument_ {
   qbuem::Document doc;
-  qbuem::Value    root;
-  std::string     source;
-  std::string     last_error;
-  std::string     dump_buf;
+  qbuem::Value root;
+  std::string source;
+  std::string dumped;
+  std::deque<std::string> strings; // given out by qbuem_json_get_string()
 };
 
-// ── Document lifecycle ────────────────────────────────────────────────────────
+const char *qbuem_json_version(void) {
+  static const std::string version = std::to_string(QBUEM_JSON_VERSION / 10000) + '.' +
+                                     std::to_string(QBUEM_JSON_VERSION / 100 % 100) + '.' +
+                                     std::to_string(QBUEM_JSON_VERSION % 100);
+  return version.c_str();
+}
+const QbuemJSONError *qbuem_json_last_error(void) { return &last_error(); }
 
-QbuemJSONDocument* qbuem_json_doc_create() {
-  try { return new QbuemJSONDocument_(); }
-  catch (...) { return nullptr; }
+// -- Text ---------------------------------------------------------------------------------
+
+int qbuem_json_validate(const char *json, size_t len) {
+  return guarded(0, [&] {
+    qbuem::rfc8259::validate(view(json, len));
+    return 1;
+  });
 }
 
-void qbuem_json_doc_destroy(QbuemJSONDocument* doc) {
-  delete doc;
+char *qbuem_json_format(const char *json, size_t len, int indent, size_t *out_len) {
+  return text(out_len, [&] {
+    qbuem::Document doc;
+    const qbuem::Value root = qbuem::parse_strict(doc, view(json, len));
+    return indent > 0 ? root.dump(indent) : root.dump();
+  });
 }
 
-// ── Parsing ───────────────────────────────────────────────────────────────────
-
-QbuemJSONValue qbuem_json_parse(QbuemJSONDocument* doc,
-                       const char* json_data, size_t json_len) {
-  if (!doc || !json_data) return invalid_val();
-  try {
-    doc->source.assign(json_data, json_len);
-    doc->last_error.clear();
-    qbuem::Value root = qbuem::parse(doc->doc, doc->source);
-    doc->root = root;
-    return from_cpp(root);
-  } catch (const std::exception& e) {
-    doc->last_error = e.what();
-    return invalid_val();
-  }
+char *qbuem_json_canonicalize(const char *json, size_t len, size_t *out_len) {
+  return text(out_len, [&] { return qbuem::canonicalize(view(json, len)); });
 }
 
-QbuemJSONValue qbuem_json_parse_strict(QbuemJSONDocument* doc,
-                              const char* json_data, size_t json_len) {
-  if (!doc || !json_data) return invalid_val();
-  try {
-    doc->last_error.clear();
-    qbuem::Value root = qbuem::parse_strict(doc->doc,
-                                             std::string_view(json_data, json_len));
-    return from_cpp(root);
-  } catch (const std::exception& e) {
-    doc->last_error = e.what();
-    return invalid_val();
-  }
+char *qbuem_json_query(const char *json, size_t len, const char *path, size_t path_len,
+                       size_t *out_len) {
+  return text(out_len, [&] {
+    qbuem::Document doc;
+    const qbuem::Value root = qbuem::parse_strict(doc, view(json, len));
+    std::string out = "[";
+    for (const qbuem::Value &match : qbuem::query(root, view(path, path_len))) {
+      if (out.size() > 1) out += ',';
+      out += match.dump();
+    }
+    return out += ']';
+  });
 }
 
-const char* qbuem_json_last_error(const QbuemJSONDocument* doc) {
-  if (!doc) return "null document";
-  return doc->last_error.c_str();
+char *qbuem_json_diff(const char *from, size_t from_len, const char *to, size_t to_len,
+                      size_t *out_len) {
+  return text(out_len, [&] { return qbuem::diff(view(from, from_len), view(to, to_len)); });
 }
 
-QbuemJSONValue qbuem_json_doc_get_root(const QbuemJSONDocument* doc) {
-  if (!doc) return invalid_val();
-  return from_cpp(doc->root);
+char *qbuem_json_patch(const char *json, size_t len, const char *patch, size_t patch_len,
+                       size_t *out_len) {
+  return text(out_len, [&] { return qbuem::apply_patch(view(json, len), view(patch, patch_len)); });
 }
 
-// ── Value introspection ───────────────────────────────────────────────────────
+void qbuem_json_free(char *text) { std::free(text); }
+
+// -- Document -----------------------------------------------------------------------------
+
+QbuemJSONDocument *qbuem_json_doc_create(void) {
+  return guarded(static_cast<QbuemJSONDocument *>(nullptr), [] { return new QbuemJSONDocument_(); });
+}
+
+void qbuem_json_doc_destroy(QbuemJSONDocument *doc) { delete doc; }
+
+QbuemJSONValue qbuem_json_parse(QbuemJSONDocument *doc, const char *json, size_t len) {
+  return guarded(QbuemJSONValue{nullptr, 0}, [&] {
+    doc->root = {};
+    doc->strings.clear();
+    doc->source.assign(view(json, len));
+    doc->root = qbuem::parse_strict(doc->doc, std::string_view(doc->source));
+    return handle(doc->root);
+  });
+}
+
+QbuemJSONValue qbuem_json_root(const QbuemJSONDocument *doc) { return handle(doc->root); }
 
 QbuemJSONType qbuem_json_type(QbuemJSONValue val) {
-  auto v = to_cpp(val);
-  if (!v.is_valid()) return QBUEM_JSON_TYPE_INVALID;
-  if (v.is_null())   return QBUEM_JSON_TYPE_NULL;
-  if (v.is_bool())   return QBUEM_JSON_TYPE_BOOL;
-  if (v.is_int())    return QBUEM_JSON_TYPE_INT;
-  if (v.is_double()) return QBUEM_JSON_TYPE_DOUBLE;
-  if (v.is_string()) return QBUEM_JSON_TYPE_STRING;
-  if (v.is_array())  return QBUEM_JSON_TYPE_ARRAY;
-  if (v.is_object()) return QBUEM_JSON_TYPE_OBJECT;
-  return QBUEM_JSON_TYPE_INVALID;
+  return guarded(QBUEM_JSON_TYPE_INVALID, [&] {
+    const qbuem::Value v = value(val);
+    if (!v.is_valid()) return QBUEM_JSON_TYPE_INVALID;
+    if (v.is_string()) return QBUEM_JSON_TYPE_STRING;
+    if (v.is_object()) return QBUEM_JSON_TYPE_OBJECT;
+    if (v.is_array()) return QBUEM_JSON_TYPE_ARRAY;
+    if (v.is_int()) return QBUEM_JSON_TYPE_INT;
+    if (v.is_double()) return QBUEM_JSON_TYPE_DOUBLE;
+    if (v.is_bool()) return QBUEM_JSON_TYPE_BOOL;
+    return QBUEM_JSON_TYPE_NULL;
+  });
 }
 
-const char* qbuem_json_type_name(QbuemJSONValue val) {
-  auto v = to_cpp(val);
-  if (!v.is_valid()) return "invalid";
-  return v.type_name().data();
+int qbuem_json_is_valid(QbuemJSONValue val) { return val._state != nullptr; }
+
+int qbuem_json_get_bool(QbuemJSONValue val, int *out) {
+  return guarded(0, [&] {
+    if (auto b = value(val).try_as<bool>()) {
+      *out = *b;
+      return 1;
+    }
+    fail("not a boolean");
+    return 0;
+  });
 }
 
-int qbuem_json_is_valid(QbuemJSONValue val) {
-  return to_cpp(val).is_valid() ? 1 : 0;
+int qbuem_json_get_int64(QbuemJSONValue val, int64_t *out) { return number(val, out); }
+int qbuem_json_get_uint64(QbuemJSONValue val, uint64_t *out) { return number(val, out); }
+int qbuem_json_get_double(QbuemJSONValue val, double *out) { return number(val, out); }
+
+const char *qbuem_json_get_string(QbuemJSONDocument *doc, QbuemJSONValue val, size_t *out_len) {
+  return guarded(static_cast<const char *>(nullptr), [&]() -> const char * {
+    const qbuem::Value v = value(val);
+    if (!v.is_string()) {
+      fail("not a string");
+      return nullptr;
+    }
+    const std::string &s = doc->strings.emplace_back(v.decoded());
+    if (out_len) *out_len = s.size();
+    return s.c_str();
+  });
 }
-
-// ── Scalar extraction ─────────────────────────────────────────────────────────
-
-int qbuem_json_as_bool(QbuemJSONValue val) {
-  auto v = to_cpp(val);
-  try { return v.as<bool>() ? 1 : 0; } catch (...) { return 0; }
-}
-
-int64_t qbuem_json_as_int(QbuemJSONValue val) {
-  auto v = to_cpp(val);
-  try { return v.as<int64_t>(); } catch (...) { return 0; }
-}
-
-double qbuem_json_as_double(QbuemJSONValue val) {
-  auto v = to_cpp(val);
-  try {
-    if (v.is_int()) return static_cast<double>(v.as<int64_t>());
-    return v.as<double>();
-  } catch (...) { return 0.0; }
-}
-
-const char* qbuem_json_as_string(QbuemJSONValue val, size_t* out_len) {
-  auto v = to_cpp(val);
-  try {
-    auto sv = v.as<std::string_view>();
-    if (out_len) *out_len = sv.size();
-    return sv.data();
-  } catch (...) { return nullptr; }
-}
-
-// ── Container access ──────────────────────────────────────────────────────────
 
 size_t qbuem_json_size(QbuemJSONValue val) {
-  auto v = to_cpp(val);
-  try { return v.size(); } catch (...) { return 0; }
+  return guarded(size_t{0}, [&] {
+    const qbuem::Value v = value(val);
+    return v.is_array() || v.is_object() ? v.size() : size_t{0};
+  });
 }
 
-int qbuem_json_empty(QbuemJSONValue val) {
-  return qbuem_json_size(val) == 0 ? 1 : 0;
+QbuemJSONValue qbuem_json_at_index(QbuemJSONValue val, size_t index) {
+  return guarded(QbuemJSONValue{nullptr, 0}, [&] {
+    const qbuem::Value v = value(val);
+    return v.is_array() ? handle(v[index]) : QbuemJSONValue{nullptr, 0};
+  });
 }
 
-QbuemJSONValue qbuem_json_get_idx(QbuemJSONValue val, size_t idx) {
-  auto v = to_cpp(val);
-  try { return from_cpp(v[static_cast<int>(idx)]); } catch (...) { return invalid_val(); }
+QbuemJSONValue qbuem_json_at_key(QbuemJSONValue val, const char *key) {
+  return guarded(QbuemJSONValue{nullptr, 0}, [&] {
+    const qbuem::Value v = value(val);
+    return v.is_object() ? handle(v[std::string_view(key)]) : QbuemJSONValue{nullptr, 0};
+  });
 }
 
-QbuemJSONValue qbuem_json_get_key(QbuemJSONValue val, const char* key) {
-  if (!key) return invalid_val();
-  auto v = to_cpp(val);
-  try { return from_cpp(v[key]); } catch (...) { return invalid_val(); }
+QbuemJSONValue qbuem_json_at_pointer(QbuemJSONValue val, const char *pointer) {
+  return guarded(QbuemJSONValue{nullptr, 0},
+                 [&] { return handle(value(val).at(std::string_view(pointer))); });
 }
-
-QbuemJSONValue qbuem_json_at_path(QbuemJSONValue val, const char* pointer) {
-  if (!pointer) return invalid_val();
-  auto v = to_cpp(val);
-  try { return from_cpp(v.at(std::string_view(pointer))); } catch (...) { return invalid_val(); }
-}
-
-// ── Object key iteration ──────────────────────────────────────────────────────
 
 struct QbuemJSONIter_ {
-  qbuem::Value::ObjectIterator current;
-  qbuem::Value::ObjectIterator end;
-  std::pair<std::string_view, qbuem::Value> last;
-  bool started = false;
+  using Members = decltype(std::declval<const qbuem::Value &>().items());
+  using Elements = decltype(std::declval<const qbuem::Value &>().elements());
+  template <typename Range> struct Walk {
+    Range range;
+    decltype(std::declval<Range &>().begin()) at = range.begin();
+    decltype(std::declval<Range &>().end()) end = range.end();
+    explicit Walk(Range r) : range(std::move(r)) {}
+    Walk(const Walk &) = delete;
+  };
+  std::variant<std::monostate, Walk<Members>, Walk<Elements>> walk;
+  std::string key;
+  qbuem::Value current;
 };
 
-QbuemJSONIter* qbuem_json_iter_create(QbuemJSONValue obj) {
-  auto v = to_cpp(obj);
-  if (!v.is_object()) return nullptr;
-  try {
-    auto range = v.items();
-    return new QbuemJSONIter_{range.begin(), range.end(), {}, false};
-  } catch (...) { return nullptr; }
+QbuemJSONIter *qbuem_json_iter_create(QbuemJSONValue container) {
+  return guarded(static_cast<QbuemJSONIter *>(nullptr), [&]() -> QbuemJSONIter * {
+    const qbuem::Value v = value(container);
+    if (!v.is_array() && !v.is_object()) {
+      fail("neither an array nor an object");
+      return nullptr;
+    }
+    auto it = std::make_unique<QbuemJSONIter_>();
+    if (v.is_object())
+      it->walk.emplace<1>(v.items());
+    else
+      it->walk.emplace<2>(v.elements());
+    return it.release();
+  });
 }
 
-int qbuem_json_iter_next(QbuemJSONIter* it) {
-  if (!it) return 0;
-  if (!it->started) {
-    it->started = true;
-  } else {
-    if (it->current == it->end) return 0;
-    ++it->current;
+int qbuem_json_iter_next(QbuemJSONIter *it) {
+  return guarded(0, [&] {
+    if (auto *members = std::get_if<1>(&it->walk)) {
+      if (members->at == members->end) return 0;
+      const auto &[key, val] = *members->at;
+      qbuem::json::detail::assign_decoded(it->key, key);
+      it->current = val;
+      ++members->at;
+    } else {
+      auto &elements = std::get<2>(it->walk);
+      if (elements.at == elements.end) return 0;
+      it->current = *elements.at;
+      ++elements.at;
+    }
+    return 1;
+  });
+}
+
+const char *qbuem_json_iter_key(const QbuemJSONIter *it, size_t *out_len) {
+  if (it->walk.index() != 1) return nullptr;
+  if (out_len) *out_len = it->key.size();
+  return it->key.c_str();
+}
+
+QbuemJSONValue qbuem_json_iter_value(const QbuemJSONIter *it) { return handle(it->current); }
+void qbuem_json_iter_destroy(QbuemJSONIter *it) { delete it; }
+
+const char *qbuem_json_dump(QbuemJSONDocument *doc, QbuemJSONValue val, int indent,
+                            size_t *out_len) {
+  return guarded(static_cast<const char *>(nullptr), [&]() -> const char * {
+    const qbuem::Value v = value(val);
+    if (!v.is_valid()) {
+      fail("there is no such value");
+      return nullptr;
+    }
+    doc->dumped = indent > 0 ? v.dump(indent) : v.dump();
+    if (out_len) *out_len = doc->dumped.size();
+    return doc->dumped.c_str();
+  });
+}
+
+// -- Changing a document --------------------------------------------------------------------
+
+int qbuem_json_set_null(QbuemJSONValue val) {
+  return change(val, [](qbuem::Value &v) { v.set(nullptr); });
+}
+int qbuem_json_set_bool(QbuemJSONValue val, int b) {
+  return change(val, [&](qbuem::Value &v) { v.set(b != 0); });
+}
+int qbuem_json_set_int64(QbuemJSONValue val, int64_t number) {
+  return change(val, [&](qbuem::Value &v) { v.set(number); });
+}
+int qbuem_json_set_double(QbuemJSONValue val, double number) {
+  return change(val, [&](qbuem::Value &v) { v.set(number); });
+}
+int qbuem_json_set_string(QbuemJSONValue val, const char *text, size_t len) {
+  return change(val, [&](qbuem::Value &v) { v.set(view(text, len)); });
+}
+int qbuem_json_set_json(QbuemJSONValue val, const char *json, size_t len) {
+  return change(val, [&](qbuem::Value &v) { v.set_json(view(json, len)); });
+}
+int qbuem_json_set_member(QbuemJSONValue object, const char *key, const char *json, size_t len) {
+  return change(object, [&](qbuem::Value &v) {
+    if (!v.is_object()) throw std::runtime_error("not an object");
+    const std::string_view name(key);
+    if (qbuem::Value member = v[name]; member.is_valid())
+      member.set_json(view(json, len));
+    else
+      v.insert_json(name, view(json, len));
+  });
+}
+int qbuem_json_append(QbuemJSONValue array, const char *json, size_t len) {
+  return change(array, [&](qbuem::Value &v) { v.push_back_json(view(json, len)); });
+}
+int qbuem_json_erase_key(QbuemJSONValue object, const char *key) {
+  return change(object, [&](qbuem::Value &v) { return bool(v.erase(std::string_view(key))); });
+}
+int qbuem_json_erase_index(QbuemJSONValue array, size_t index) {
+  return change(array, [&](qbuem::Value &v) { return bool(v.erase(index)); });
+}
+
+// -- Tape -----------------------------------------------------------------------------------
+
+size_t qbuem_json_tape(const char *json, size_t len, uint64_t *tape, size_t room) {
+  using Node = core::TapeNode;
+  static_assert(sizeof(Node) == sizeof(uint64_t) && alignof(Node) <= alignof(uint64_t));
+  static_assert(int(core::TapeNodeType::Integer) == QBUEM_JSON_NODE_INT &&
+                int(core::TapeNodeType::StringRaw) == QBUEM_JSON_NODE_STRING &&
+                int(core::TapeNodeType::NumberRaw) == QBUEM_JSON_NODE_NUMBER &&
+                int(core::TapeNodeType::ArrayStart) == QBUEM_JSON_NODE_ARRAY &&
+                int(core::TapeNodeType::ObjectEnd) == QBUEM_JSON_NODE_OBJECT_END);
+  if (room < QBUEM_JSON_TAPE_ROOM(len)) {
+    fail("not enough room for the tape");
+    return 0;
   }
-  if (it->current == it->end) return 0;
-  it->last = *(it->current);
-  return 1;
-}
-
-const char* qbuem_json_iter_key(const QbuemJSONIter* it, size_t* out_len) {
-  if (!it || !it->started || it->current == it->end) return nullptr;
-  if (out_len) *out_len = it->last.first.size();
-  return it->last.first.data();
-}
-
-QbuemJSONValue qbuem_json_iter_value(QbuemJSONIter* it) {
-  if (!it || !it->started || it->current == it->end) return invalid_val();
-  return from_cpp(it->last.second);
-}
-
-void qbuem_json_iter_destroy(QbuemJSONIter* it) {
-  delete it;
-}
-
-// ── Serialization ─────────────────────────────────────────────────────────────
-
-const char* qbuem_json_dump(QbuemJSONDocument* doc, QbuemJSONValue val, size_t* out_len) {
-  if (!doc) return nullptr;
-  auto v = to_cpp(val);
-  try {
-    doc->dump_buf = v.dump();
-    if (out_len) *out_len = doc->dump_buf.size();
-    return doc->dump_buf.c_str();
-  } catch (...) { return nullptr; }
-}
-
-const char* qbuem_json_dump_pretty(QbuemJSONDocument* doc, QbuemJSONValue val,
-                               int indent, size_t* out_len) {
-  if (!doc) return nullptr;
-  auto v = to_cpp(val);
-  try {
-    doc->dump_buf = v.dump(indent);
-    if (out_len) *out_len = doc->dump_buf.size();
-    return doc->dump_buf.c_str();
-  } catch (...) { return nullptr; }
-}
-
-// ── Mutation ──────────────────────────────────────────────────────────────────
-
-void qbuem_json_set_int(QbuemJSONValue val, int64_t v) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid()) try { cv.set(v); } catch (...) {}
-}
-void qbuem_json_set_double(QbuemJSONValue val, double v) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid()) try { cv.set(v); } catch (...) {}
-}
-void qbuem_json_set_string(QbuemJSONValue val, const char* str, size_t len) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid() && str)
-    try { cv.set(std::string_view(str, len)); } catch (...) {}
-}
-void qbuem_json_set_null(QbuemJSONValue val) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid()) try { cv.set(nullptr); } catch (...) {}
-}
-void qbuem_json_set_bool(QbuemJSONValue val, int b) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid()) try { cv.set(b != 0); } catch (...) {}
-}
-void qbuem_json_insert_raw(QbuemJSONValue val, const char* key, const char* raw_json) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid() && key && raw_json)
-    try {
-      cv.insert_json(std::string_view(key), std::string_view(raw_json));
-    } catch (...) {}
-}
-void qbuem_json_insert_val(QbuemJSONValue val, const char* key, QbuemJSONValue sub_val) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid() && key)
-    try {
-      cv.insert(std::string_view(key), to_cpp(sub_val));
-    } catch (...) {}
-}
-void qbuem_json_append_raw(QbuemJSONValue val, const char* raw_json) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid() && raw_json)
-    try {
-      cv.push_back_json(std::string_view(raw_json));
-    } catch (...) {}
-}
-void qbuem_json_append_val(QbuemJSONValue val, QbuemJSONValue sub_val) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid())
-    try {
-      cv.push_back(to_cpp(sub_val));
-    } catch (...) {}
-}
-void qbuem_json_erase_key(QbuemJSONValue val, const char* key) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid() && key)
-    try { cv.erase(std::string_view(key)); } catch (...) {}
-}
-void qbuem_json_erase_idx(QbuemJSONValue val, size_t idx) {
-  auto cv = to_cpp(val);
-  if (cv.is_valid())
-    try { cv.erase(static_cast<int>(idx)); } catch (...) {}
+  return guarded(size_t{0}, [&] {
+    thread_local qbuem::Document doc; // for what the parser needs besides the tape
+    core::TapeArena &arena = doc.state()->tape;
+    // The arena has the memory of the caller for this call, and never frees it.
+    struct Lend {
+      core::TapeArena &arena;
+      core::TapeArena own;
+      Lend(core::TapeArena &a, Node *base, std::size_t n) : arena(a), own(std::move(a)) {
+        arena.base = arena.head = base;
+        arena.cap = base + n;
+      }
+      ~Lend() {
+        arena.base = arena.head = arena.cap = nullptr;
+        arena = std::move(own);
+      }
+    } lend(arena, reinterpret_cast<Node *>(tape), room - 2);
+    qbuem::parse_strict(doc, view(json, len));
+    return arena.size();
+  });
 }

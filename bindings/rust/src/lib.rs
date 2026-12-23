@@ -1,217 +1,173 @@
-#[cxx::bridge(namespace = "qbuem::rust")]
-mod ffi {
-    unsafe extern "C++" {
-        include!("qbuem_rust_shim.hpp");
+#![doc = include_str!("../README.md")]
+#![deny(missing_docs)]
 
-        type PyDocument;
-        type Value;
-        type ObjectIterator;
+use std::borrow::Cow;
+use std::fmt;
 
-        fn create_doc() -> UniquePtr<PyDocument>;
-        fn parse(doc: Pin<&mut PyDocument>, json: &str) -> Result<()>;
-        fn root(doc: &PyDocument) -> UniquePtr<Value>;
+#[cfg(feature = "serde")]
+mod de;
+mod ffi;
+mod value;
 
-        // Standalone functions for Value access (shim handles the dispatch)
-        fn is_valid(v: &Value) -> bool;
-        fn is_null(v: &Value) -> bool;
-        fn is_bool(v: &Value) -> bool;
-        fn is_int(v: &Value) -> bool;
-        fn is_double(v: &Value) -> bool;
-        fn is_string(v: &Value) -> bool;
-        fn is_array(v: &Value) -> bool;
-        fn is_object(v: &Value) -> bool;
-        
-        fn size(v: &Value) -> usize;
-        fn type_name(v: &Value) -> &str;
+#[cfg(feature = "serde")]
+pub use de::{from_slice, from_str};
+pub use value::{Elements, Kind, Members, Value};
 
-        fn get_key(v: &Value, key: &str) -> UniquePtr<Value>;
-        fn get_idx(v: &Value, idx: usize) -> UniquePtr<Value>;
-        fn at_path(v: &Value, path: &str) -> UniquePtr<Value>;
+/// Why a text was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(Box<Inner>);
 
-        // Iteration
-        fn create_iter(v: &Value) -> UniquePtr<ObjectIterator>;
-        fn iter_next(it: Pin<&mut ObjectIterator>) -> bool;
-        fn iter_key(it: &ObjectIterator) -> &str;
-        fn iter_value(it: &ObjectIterator) -> UniquePtr<Value>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Inner {
+    message: String,
+    offset: usize,
+    line: usize,
+    column: usize,
+}
 
-        fn as_bool(v: &Value) -> bool;
-        fn as_i64(v: &Value) -> i64;
-        fn as_f64(v: &Value) -> f64;
-        fn as_str(v: &Value) -> &str;
-        
-        fn dump(v: &Value, indent: i32) -> String;
-        // Buffer-reuse dump: reduces allocation pressure in serialization hot-loops.
-        fn dump_to(v: &Value, out: &mut String);
-
-        // Mutation
-        fn set_null(v: Pin<&mut Value>);
-        fn set_bool(v: Pin<&mut Value>, b: bool);
-        fn set_int(v: Pin<&mut Value>, i: i64);
-        fn set_double(v: Pin<&mut Value>, d: f64);
-        fn set_string(v: Pin<&mut Value>, s: &str);
-
-        fn insert_raw(v: Pin<&mut Value>, key: &str, raw_json: &str);
-        fn erase_key(v: Pin<&mut Value>, key: &str);
-        fn erase_idx(v: Pin<&mut Value>, idx: usize);
+impl Error {
+    pub(crate) fn new(message: String) -> Self {
+        Self::at(message, 0, 0, 0)
+    }
+    pub(crate) fn at(message: String, offset: usize, line: usize, column: usize) -> Self {
+        Error(Box::new(Inner { message, offset, line, column }))
+    }
+    /// Position of the wrong byte in the text. 0 if the text is not to blame.
+    pub fn offset(&self) -> usize {
+        self.0.offset
+    }
+    /// Its line, from 1. 0 if there is no position.
+    pub fn line(&self) -> usize {
+        self.0.line
+    }
+    /// Its column, from 1, in bytes. 0 if there is no position.
+    pub fn column(&self) -> usize {
+        self.0.column
     }
 }
 
-pub struct Document(cxx::UniquePtr<ffi::PyDocument>);
-
-impl Document {
-    pub fn new() -> Self {
-        Document(ffi::create_doc())
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.message)
     }
+}
+impl std::error::Error for Error {}
 
-    pub fn parse(&mut self, json: &str) -> Result<(), cxx::Exception> {
-        ffi::parse(self.0.pin_mut(), json)
+/// A text that has been checked and read.
+///
+/// It borrows the text, so the compiler makes sure that the text lives long enough.
+#[derive(Debug, Clone)]
+pub struct Document<'t> {
+    text: &'t str,
+    tape: Vec<u64>,
+}
+
+impl<'t> Document<'t> {
+    /// Reads a text, all of it.
+    pub fn parse(json: &'t str) -> Result<Self, Error> {
+        Self::parse_into(json, Vec::new())
     }
-
-    pub fn root(&self) -> Value {
-        Value(ffi::root(&self.0))
+    /// The same for bytes, which are checked to be UTF-8.
+    pub fn parse_slice(json: &'t [u8]) -> Result<Self, Error> {
+        let mut tape = Vec::new();
+        ffi::tape(json, &mut tape)?;
+        tape.shrink_to_fit();
+        Ok(Document { text: ffi::parsed_str(json), tape })
+    }
+    /// The same with memory from [`into_memory`](Self::into_memory), for many texts in a row.
+    pub fn parse_into(json: &'t str, memory: Vec<u64>) -> Result<Self, Error> {
+        let (fresh, mut tape) = (memory.capacity() == 0, memory);
+        ffi::tape(json.as_bytes(), &mut tape)?;
+        if fresh {
+            tape.shrink_to_fit(); // from the worst case to what it is
+        }
+        Ok(Document { text: json, tape })
+    }
+    /// The memory of the document, for the next one.
+    pub fn into_memory(self) -> Vec<u64> {
+        self.tape
+    }
+    /// The outermost value.
+    pub fn root(&self) -> Value<'_> {
+        Value::new(self.text, &self.tape, 0)
     }
 }
 
-pub struct Value(cxx::UniquePtr<ffi::Value>);
+/// Whether it is valid JSON, and if not, where the first mistake is.
+pub fn validate(json: &[u8]) -> Result<(), Error> {
+    ffi::validate(json)
+}
+/// Without white space.
+pub fn minify(json: &str) -> Result<String, Error> {
+    ffi::format(json, 0)
+}
+/// Indented by that many spaces per level.
+pub fn prettify(json: &str, indent: u8) -> Result<String, Error> {
+    ffi::format(json, indent)
+}
+/// The one form for signatures and hashes (RFC 8785).
+pub fn canonicalize(json: &str) -> Result<String, Error> {
+    ffi::canonicalize(json)
+}
+/// A JSON array of all values that a JSONPath (RFC 9535) selects.
+pub fn query(json: &str, path: &str) -> Result<String, Error> {
+    ffi::query(json, path)
+}
+/// The JSON Patch (RFC 6902) that turns one text into the other.
+pub fn diff(old: &str, new: &str) -> Result<String, Error> {
+    ffi::diff(old, new)
+}
+/// Applies a JSON Patch (RFC 6902): all of it, or it is an error.
+pub fn apply_patch(json: &str, patch: &str) -> Result<String, Error> {
+    ffi::patch(json, patch)
+}
 
-impl Value {
-    pub fn is_valid(&self) -> bool { ffi::is_valid(&self.0) }
-    pub fn is_null(&self) -> bool { ffi::is_null(&self.0) }
-    pub fn is_bool(&self) -> bool { ffi::is_bool(&self.0) }
-    pub fn is_int(&self) -> bool { ffi::is_int(&self.0) }
-    pub fn is_double(&self) -> bool { ffi::is_double(&self.0) }
-    pub fn is_string(&self) -> bool { ffi::is_string(&self.0) }
-    pub fn is_array(&self) -> bool { ffi::is_array(&self.0) }
-    pub fn is_object(&self) -> bool { ffi::is_object(&self.0) }
+/// The text of a string token. The parser has checked that the escapes are well-formed.
+pub(crate) fn decode(raw: &str) -> Cow<'_, str> {
+    match raw.find('\\') {
+        None => Cow::Borrowed(raw),
+        Some(at) => Cow::Owned(decode_from(raw, at)),
+    }
+}
 
-    pub fn size(&self) -> usize { ffi::size(&self.0) }
-    pub fn type_name(&self) -> &str { ffi::type_name(&self.0) }
-
-    pub fn get(&self, key: &str) -> Value { Value(ffi::get_key(&self.0, key)) }
-    pub fn index(&self, idx: usize) -> Value { Value(ffi::get_idx(&self.0, idx)) }
-    pub fn at(&self, path: &str) -> Value { Value(ffi::at_path(&self.0, path)) }
-
-    pub fn items(&self) -> ObjectItems {
-        ObjectItems {
-            iter: ffi::create_iter(&self.0),
+fn decode_from(raw: &str, mut at: usize) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    loop {
+        out.push_str(&rest[..at]);
+        let escape = rest.as_bytes()[at + 1];
+        rest = &rest[at + 2..];
+        match escape {
+            b'n' => out.push('\n'),
+            b't' => out.push('\t'),
+            b'r' => out.push('\r'),
+            b'b' => out.push('\u{8}'),
+            b'f' => out.push('\u{c}'),
+            b'u' => {
+                let mut unit = hex(rest);
+                rest = &rest[4..];
+                if (0xD800..0xDC00).contains(&unit) && rest.starts_with("\\u") {
+                    let low = hex(&rest[2..]);
+                    if (0xDC00..0xE000).contains(&low) {
+                        unit = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                        rest = &rest[6..];
+                    }
+                }
+                // Half of a pair alone is no character.
+                out.push(char::from_u32(unit).unwrap_or('\u{FFFD}'));
+            }
+            other => out.push(other as char), // " \ /
+        }
+        match rest.find('\\') {
+            Some(next) => at = next,
+            None => {
+                out.push_str(rest);
+                return out;
+            }
         }
     }
-
-    pub fn set_null(&mut self) { ffi::set_null(self.0.pin_mut()) }
-    pub fn set_bool(&mut self, b: bool) { ffi::set_bool(self.0.pin_mut(), b) }
-    pub fn set_int(&mut self, i: i64) { ffi::set_int(self.0.pin_mut(), i) }
-    pub fn set_double(&mut self, d: f64) { ffi::set_double(self.0.pin_mut(), d) }
-    pub fn set_string(&mut self, s: &str) { ffi::set_string(self.0.pin_mut(), s) }
-
-    pub fn insert_raw(&mut self, key: &str, raw_json: &str) {
-        ffi::insert_raw(self.0.pin_mut(), key, raw_json)
-    }
-    pub fn erase_key(&mut self, key: &str) {
-        ffi::erase_key(self.0.pin_mut(), key)
-    }
-    pub fn erase_idx(&mut self, idx: usize) {
-        ffi::erase_idx(self.0.pin_mut(), idx)
-    }
-
-    pub fn as_bool(&self) -> bool { ffi::as_bool(&self.0) }
-    pub fn as_i64(&self) -> i64 { ffi::as_i64(&self.0) }
-    pub fn as_f64(&self) -> f64 { ffi::as_f64(&self.0) }
-    pub fn as_str(&self) -> &str { ffi::as_str(&self.0) }
-
-    pub fn dump(&self, indent: i32) -> String { ffi::dump(&self.0, indent) }
-
-    /// Buffer-reuse serialization: writes compact JSON into `out` without allocating
-    /// a fresh String per call. Ideal for hot serialization loops.
-    pub fn dump_to(&self, out: &mut String) { ffi::dump_to(&self.0, out) }
 }
 
-pub struct ObjectItems {
-    iter: cxx::UniquePtr<ffi::ObjectIterator>,
-}
-
-impl Iterator for ObjectItems {
-    type Item = (String, Value);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.iter.is_null() {
-            return None;
-        }
-        if ffi::iter_next(self.iter.pin_mut()) {
-            let key = ffi::iter_key(&self.iter).to_string();
-            let val = Value(ffi::iter_value(&self.iter));
-            Some((key, val))
-        } else {
-            None
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_basic_parsing() {
-        let mut doc = Document::new();
-        doc.parse(r#"{"name": "Alice", "age": 30, "scores": [1, 2, 3]}"#).unwrap();
-        
-        let root = doc.root();
-        assert!(root.is_valid());
-        assert!(root.is_object());
-
-        let name = root.get("name");
-        assert!(name.is_string());
-        assert_eq!(name.as_str(), "Alice");
-
-        let age = root.get("age");
-        assert!(age.is_int());
-        assert_eq!(age.as_i64(), 30);
-
-        let scores = root.get("scores");
-        assert!(scores.is_array());
-        assert_eq!(scores.size(), 3);
-        assert_eq!(scores.index(0).as_i64(), 1);
-        assert_eq!(scores.index(2).as_i64(), 3);
-    }
-
-    #[test]
-    fn test_type_checks() {
-        let mut doc = Document::new();
-        doc.parse(r#"[null, true, 42, 3.14, "hello"]"#).unwrap();
-        let root = doc.root();
-        
-        assert!(root.index(0).is_null());
-        assert!(root.index(1).is_bool());
-        assert!(root.index(2).is_int());
-        assert!(root.index(3).is_double());
-        assert!(root.index(4).is_string());
-    }
-
-    #[test]
-    fn test_mutation_and_at() {
-        let mut doc = Document::new();
-        doc.parse(r#"{"a": 1, "b": {"c": 2}}"#).unwrap();
-        let mut root = doc.root();
-        
-        assert_eq!(root.at("/b/c").as_i64(), 2);
-        
-        root.set_string("modified");
-        assert_eq!(root.as_str(), "modified");
-    }
-
-    #[test]
-    fn test_iteration() {
-        let mut doc = Document::new();
-        doc.parse(r#"{"x": 10, "y": 20}"#).unwrap();
-        let root = doc.root();
-        
-        let mut items: Vec<(String, i64)> = root.items()
-            .map(|(k, v)| (k, v.as_i64()))
-            .collect();
-        items.sort_by(|a, b| a.0.cmp(&b.0));
-        
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0], ("x".to_string(), 10));
-        assert_eq!(items[1], ("y".to_string(), 20));
-    }
+fn hex(s: &str) -> u32 {
+    u32::from_str_radix(&s[..4], 16).unwrap_or(0xFFFD)
 }

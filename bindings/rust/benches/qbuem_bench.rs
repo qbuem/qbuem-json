@@ -1,93 +1,69 @@
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use qbuem_json::Document;
-use serde_json::Value as SerdeValue;
+//! cargo bench: serde_json and qbuem_json read the same texts into the same types.
+use criterion::{criterion_group, criterion_main, Criterion, Throughput};
+use serde::Deserialize;
+use std::hint::black_box;
 
-const BENCH_DATA: &str = r#"{
-    "users": [
-        {"id": 0, "name": "User 0", "active": true, "scores": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]},
-        {"id": 1, "name": "User 1", "active": false, "scores": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]},
-        {"id": 2, "name": "User 2", "active": true, "scores": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]},
-        {"id": 3, "name": "User 3", "active": false, "scores": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]},
-        {"id": 4, "name": "User 4", "active": true, "scores": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]}
-    ],
-    "meta": {"total": 5, "version": "1.0.7", "desc": "Benchmarking data"}
-}"#;
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct User<'a> {
+    id: u64,
+    name: &'a str,
+    score: f64,
+    active: bool,
+    #[serde(borrow)]
+    tags: Vec<&'a str>,
+}
 
-fn bench_parsing(c: &mut Criterion) {
-    let mut group = c.benchmark_group("Parsing");
+fn users(n: usize) -> String {
+    let user = |i: usize| {
+        format!(
+            r#"{{"id":{i},"name":"user{i}","score":{}.25,"active":{},"tags":["a","bc","def"]}}"#,
+            i * 7,
+            i % 3 == 0
+        )
+    };
+    format!("[{}]", (0..n).map(user).collect::<Vec<_>>().join(","))
+}
 
+fn reading(c: &mut Criterion) {
+    let korean = format!("[{}\"\"]", "\"오늘도 좋은 하루 되세요. 안녕하세요.\",".repeat(1000));
+    for (name, text) in [("one user", users(1)), ("1000 users", users(1000))] {
+        let mut group = c.benchmark_group(name);
+        group.throughput(Throughput::Bytes(text.len() as u64));
+        group.bench_function("serde_json", |b| {
+            b.iter(|| serde_json::from_slice::<Vec<User>>(black_box(text.as_bytes())).unwrap())
+        });
+        group.bench_function("qbuem_json", |b| {
+            b.iter(|| qbuem_json::from_slice::<Vec<User>>(black_box(text.as_bytes())).unwrap())
+        });
+        group.bench_function("serde_json, one field of Value", |b| {
+            b.iter(|| {
+                let v: serde_json::Value = serde_json::from_slice(black_box(text.as_bytes())).unwrap();
+                v[0]["id"].as_u64()
+            })
+        });
+        group.bench_function("qbuem_json, one field of Document", |b| {
+            b.iter(|| {
+                let doc = qbuem_json::Document::parse_slice(black_box(text.as_bytes())).unwrap();
+                doc.root().pointer("/0/id").unwrap().as_u64()
+            })
+        });
+    }
+    let mut group = c.benchmark_group("Korean strings");
+    group.throughput(Throughput::Bytes(korean.len() as u64));
     group.bench_function("serde_json", |b| {
-        b.iter(|| {
-            let _: SerdeValue = serde_json::from_str(black_box(BENCH_DATA)).unwrap();
-        })
+        b.iter(|| serde_json::from_slice::<Vec<&str>>(black_box(korean.as_bytes())).unwrap())
     });
-
     group.bench_function("qbuem_json", |b| {
-        let mut doc = Document::new();
-        b.iter(|| {
-            doc.parse(black_box(BENCH_DATA)).unwrap();
-        })
+        b.iter(|| qbuem_json::from_slice::<Vec<&str>>(black_box(korean.as_bytes())).unwrap())
     });
-
-    group.finish();
 }
 
-fn bench_access(c: &mut Criterion) {
-    let mut group = c.benchmark_group("Access");
-
-    // Serde
-    let v: SerdeValue = serde_json::from_str(BENCH_DATA).unwrap();
-    group.bench_function("serde_json", |b| {
-        b.iter(|| {
-            let _ = black_box(&v)["users"][2]["name"].as_str().unwrap();
-        })
-    });
-
-    // Qbuem
-    let mut doc = Document::new();
-    doc.parse(BENCH_DATA).unwrap();
-    let root = doc.root();
-    group.bench_function("qbuem_json", |b| {
-        b.iter(|| {
-            let _ = black_box(root.at("/users/2/name")).as_str();
-        })
-    });
-
-    group.finish();
+criterion_group! {
+    name = benches;
+    config = Criterion::default()
+        .warm_up_time(std::time::Duration::from_millis(300))
+        .measurement_time(std::time::Duration::from_secs(1));
+    targets = reading
 }
-
-fn bench_serialization(c: &mut Criterion) {
-    let mut group = c.benchmark_group("Serialization");
-
-    // serde_json serialization
-    let v: SerdeValue = serde_json::from_str(BENCH_DATA).unwrap();
-    group.bench_function("serde_json", |b| {
-        b.iter(|| {
-            let _ = serde_json::to_string(black_box(&v)).unwrap();
-        })
-    });
-
-    // qbuem dump (allocates fresh String each call)
-    let mut doc = Document::new();
-    doc.parse(BENCH_DATA).unwrap();
-    let root = doc.root();
-    group.bench_function("qbuem_json (dump)", |b| {
-        b.iter(|| {
-            let _ = black_box(&root).dump(0);
-        })
-    });
-
-    // qbuem dump_to (reuses buffer — lower allocation pressure)
-    group.bench_function("qbuem_json (dump_to)", |b| {
-        let mut buf = String::with_capacity(1024);
-        b.iter(|| {
-            buf.clear();
-            black_box(&root).dump_to(&mut buf);
-        })
-    });
-
-    group.finish();
-}
-
-criterion_group!(benches, bench_parsing, bench_access, bench_serialization);
 criterion_main!(benches);

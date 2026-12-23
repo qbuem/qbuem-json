@@ -1,11 +1,12 @@
 {
   "name": "@qbuem/json-wasm",
-  "version": "1.9.0",
-  "description": "qbuem-json compiled to WebAssembly — fast JSON validate/minify, RFC 8785 canonicalization, and RFC 9535 JSONPath in the browser and Node.",
+  "version": "2.0.0",
+  "description": "Canonical JSON (RFC 8785), JSONPath (RFC 9535), JSON Patch (RFC 6902) and strict validation for browsers and Node: qbuem-json as WebAssembly.",
   "type": "module",
-  "main": "dist/qbuem_json.mjs",
+  "main": "index.mjs",
   "types": "index.d.ts",
   "files": [
+    "index.mjs",
     "dist/qbuem_json.mjs",
     "dist/qbuem_json.wasm",
     "index.d.ts",
@@ -13,7 +14,7 @@
   ],
   "scripts": {
     "build": "./build.sh",
-    "test": "node test/smoke.mjs"
+    "test": "node test/smoke.mjs && node test/strict.mjs"
   },
   "keywords": [
     "json",
@@ -28,7 +29,17 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/qbuem/qbuem-json"
+    "url": "git+https://github.com/qbuem/qbuem-json.git",
+    "directory": "bindings/wasm"
   },
-  "homepage": "https://qbuem.com/qbuem-json/"
+  "homepage": "https://qbuem.com/qbuem-json/",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.mjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }
