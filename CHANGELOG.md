@@ -167,21 +167,6 @@ Strict by default, a new engine for structs, and public measurements against oth
   own unescape on such a member must drop it, or define `QBUEM_JSON_RAW_STRINGS`. In the DOM,
   `as<std::string>()` (and `value()`, `|`, implicit conversion) decodes as well;
   `as<std::string_view>()` stays the bytes in the document. Strings without a backslash keep the plain-copy fast path.
-- **Rust binding benchmark produced no numbers in CI.** `bindings/rust/build.rs`
-  was matched by an over-broad `build*` `.gitignore` rule and had never been
-  committed, so CI built the crate without its cxx-bridge build script — the C++
-  shim was never compiled and the bench failed to link
-  (`undefined symbol: qbuem$rust$cxxbridge1$…`). The `.gitignore` rule is now
-  `build*/` (directories only) and `build.rs` is tracked. The shim is linked with
-  `+whole-archive` so a single-pass linker with `--gc-sections` cannot drop the
-  bridge trampolines. Rust parse/serialize numbers now publish on all three
-  benchmark platforms.
-
-### Changed
-- **CI (`benchmark.yml`):** commit Rust `Cargo.lock` and run `cargo bench --locked`
-  for reproducible binding benchmarks; trigger the benchmark on `bindings/**`
-  changes; only commit aggregated results back to `main` from a `push` to `main`
-  (prevents a branch `workflow_dispatch` from pushing to `main`).
 
 ## [1.16.0] — 2026-06-22
 
