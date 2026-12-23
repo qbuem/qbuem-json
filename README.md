@@ -21,7 +21,6 @@
     <img src="https://img.shields.io/badge/CMake-find__package-064F8C" alt="CMake find_package">
     <img src="https://img.shields.io/badge/Conan-recipe-6699cb" alt="Conan recipe">
     <img src="https://img.shields.io/badge/vcpkg-overlay%20port-2596be" alt="vcpkg port">
-    <img src="https://img.shields.io/badge/WASM-browser%20%26%20Node-654ff0" alt="WebAssembly">
   </p>
 
   <!-- Compliance & Standards -->
@@ -203,12 +202,6 @@ FetchContent_MakeAvailable(qbuem_json)
 target_link_libraries(your_target PRIVATE qbuem_json::qbuem_json)
 ```
 
-### Python, Go, Rust, JavaScript, C
-
-There are packages for them at each [release](https://github.com/qbuem/qbuem-json/releases): `loads` and `dumps` for
-Python, `Unmarshal` for Go, `serde` types for Rust, JSONPath and canonical JSON for browsers, and a C interface.
-[How to install and use them, and how fast they are](https://qbuem.com/qbuem-json/guide/bindings).
-
 ---
 
 ## 🤖 AI / LLM Reference
@@ -231,7 +224,7 @@ Machine-readable documentation for AI agents and RAG pipelines. Always accessibl
 | Category | Topics |
 |:---|:---|
 | **Engineering Theory** | [Tape DOM](https://qbuem.com/qbuem-json/theory/architecture), [Nexus Fusion](https://qbuem.com/qbuem-json/theory/nexus-fusion), [SIMD](https://qbuem.com/qbuem-json/theory/simd), [Reading](https://qbuem.com/qbuem-json/theory/reading-numbers) and [Writing Numbers](https://qbuem.com/qbuem-json/theory/numeric-serialization) |
-| **Advanced Usage** | [Low-Latency Patterns](https://qbuem.com/qbuem-json/guide/low-latency-patterns), [Custom Allocators](https://qbuem.com/qbuem-json/guide/allocators), [Language Bindings](https://qbuem.com/qbuem-json/guide/bindings) |
+| **Advanced Usage** | [Low-Latency Patterns](https://qbuem.com/qbuem-json/guide/low-latency-patterns), [Custom Allocators](https://qbuem.com/qbuem-json/guide/allocators) |
 | **Guides** | [Getting Started](https://qbuem.com/qbuem-json/guide/getting-started), [Coming from RapidJSON](https://qbuem.com/qbuem-json/guide/from-rapidjson), [Object Mapping](https://qbuem.com/qbuem-json/guide/mapping), [Error Handling](https://qbuem.com/qbuem-json/guide/errors) |
 | **API Reference** | [Full C++ Doxygen Reference](https://qbuem.com/qbuem-json/api/reference/index.html) |
 

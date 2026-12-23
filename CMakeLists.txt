@@ -82,9 +82,3 @@ option(QBUEM_JSON_BUILD_FUZZ "Build libFuzzer fuzz targets (requires Clang)" OFF
 if(QBUEM_JSON_BUILD_FUZZ)
     add_subdirectory(fuzz)
 endif()
-
-# Language bindings (Optional)
-option(QBUEM_JSON_BUILD_BINDINGS "Build the C library (bindings/c)" OFF)
-if(QBUEM_JSON_BUILD_BINDINGS)
-    add_subdirectory(bindings)
-endif()

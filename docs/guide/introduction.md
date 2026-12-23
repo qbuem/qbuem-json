@@ -29,7 +29,6 @@ The two engines handle different shapes of work. DOM is the right choice when th
 - JSON Pointer (RFC 6901), JSON Patch / diff (RFC 6902), JSONPath (RFC 9535, incl. filter selectors)
 - CBOR (RFC 8949) binary codec from the same struct registration — cross-language
 - Macro-free struct mapping for plain aggregates; `read_strict` for required-field enforcement
-- Language bindings for Python, Go, Rust, C, and WebAssembly
 
 [Benchmarks](/guide/benchmarks) shows where it wins and where another library is the better choice.
 If you use RapidJSON today, see [Coming from RapidJSON](/guide/from-rapidjson).

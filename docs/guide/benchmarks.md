@@ -135,7 +135,7 @@ The bytes written are the same. Use it whenever you have a `Box<T>` / `Message<T
 
 ## Trend on `main`
 
-For the Python, Go and Rust packages see [Language Bindings](./bindings). An older suite runs on every push to `main`. Its
+An older suite runs on every push to `main`. Its
 [raw results](https://github.com/qbuem/qbuem-json/blob/main/docs/public/benchmark-results.json) are in
 the repository. Use it to see changes over time; for a comparison of libraries use the
 tables above.

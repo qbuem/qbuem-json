@@ -15,11 +15,11 @@ version of it is worth having.
   decode fast-path, generic/template types via `QBUEM_JSON_FIELDS_TPL`. Cross-language (e.g. JS `cbor-x`).
 - **Standards** — JSON Pointer (RFC 6901), JSON Patch (RFC 6902), Merge Patch (RFC 7396),
   RFC 8259 by default, a relaxed mode and comments on request.
-- **Integration** — `std::pmr` support; [packages](./bindings) for Python, Go, Rust and JavaScript, a C interface; single-header,
+- **Integration** — `std::pmr` support; single-header,
   zero-dependency; continuously fuzzed + ASan/UBSan/TSan across x86-64 / aarch64 / Apple Silicon.
 
 - **Queries and streams** — JSONPath with filters (RFC 9535), canonical JSON (RFC 8785), `diff` and
-  `apply_patch`, NDJSON, an event visitor, WebAssembly.
+  `apply_patch`, NDJSON, an event visitor.
 
 ## After 2.0
 

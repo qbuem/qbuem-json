@@ -39,18 +39,3 @@ updates:
     commit-message:
       prefix: "chore(docs)"
     open-pull-requests-limit: 3
-
-  # ── Rust crate ───────────────────────────────────────────────────────────
-  - package-ecosystem: "cargo"
-    directory: "/bindings/rust"
-    schedule:
-      interval: "monthly"
-      timezone: "Asia/Seoul"
-    groups:
-      cargo:
-        patterns: ["*"]
-    labels:
-      - "dependencies"
-    commit-message:
-      prefix: "chore(rust)"
-    open-pull-requests-limit: 1

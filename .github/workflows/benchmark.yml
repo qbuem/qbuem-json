@@ -155,13 +155,12 @@ jobs:
 
         general = []
         structs = []
-        bindings = []
         current_section = "general"
         current_item    = None
         current_results = []
 
         def flush():
-            global current_item, current_results, bindings
+            global current_item, current_results
             if current_item is not None:
                 # Basic normalization of the item name
                 name = current_item
@@ -170,8 +169,6 @@ jobs:
                         name = name[len(prefix):]
                 
                 # Categorization: Keep items distinct by language
-                if current_section == "bindings":
-                    bindings.append({"file": name, "results": current_results})
                 else:
                     entry = {"file": name, "results": current_results}
                     print(f"Flushing [{current_section}] -> {name} ({len(current_results)} results)")
@@ -239,13 +236,12 @@ jobs:
             "label":   "${{ matrix.label }}",
             "general": general,
             "structs": structs,
-            "bindings": bindings,
         }
         os.makedirs("bench_artifacts", exist_ok=True)
         out = "bench_artifacts/results-${{ matrix.arch }}.json"
         with open(out, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-        print(f"Wrote {len(general)} general + {len(structs)} struct + {len(bindings)} binding entries to {out}")
+        print(f"Wrote {len(general)} general + {len(structs)} struct entries to {out}")
         PYEOF
 
     # Upload even when benchmark step failed so aggregate always gets data.

@@ -148,13 +148,16 @@ jobs:
       env:
         CC: ${{ matrix.cc }}
         CXX: ${{ matrix.cxx }}
-      run: >
-        cmake -B build
-        -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-        -DQBUEM_JSON_BUILD_TESTS=ON
-        -DQBUEM_JSON_BUILD_BENCHMARKS=OFF
-        -DCMAKE_C_COMPILER_LAUNCHER=ccache
-        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      run: | # again if a download fails
+        configure() {
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DQBUEM_JSON_BUILD_TESTS=ON \
+            -DQBUEM_JSON_BUILD_BENCHMARKS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        }
+        configure || { sleep 20; configure; } || { sleep 60; configure; }
 
     # ── Build ────────────────────────────────────────────────────────────────
 
@@ -204,12 +207,15 @@ jobs:
       env:
         CC: clang-18
         CXX: clang++-18
-      run: >
-        cmake -B build-conformance
-        -DCMAKE_BUILD_TYPE=Debug
-        -DQBUEM_JSON_BUILD_TESTS=ON
-        -DQBUEM_JSON_BUILD_BENCHMARKS=OFF
-        -DQBUEM_JSON_SANITIZE=ON
+      run: | # again if a download fails
+        configure() {
+          cmake -B build-conformance \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DQBUEM_JSON_BUILD_TESTS=ON \
+            -DQBUEM_JSON_BUILD_BENCHMARKS=OFF \
+            -DQBUEM_JSON_SANITIZE=ON
+        }
+        configure || { sleep 20; configure; } || { sleep 60; configure; }
 
     - name: Build conformance tests
       run: cmake --build build-conformance --target test_jsontestsuite test_rfc_conformance -j2

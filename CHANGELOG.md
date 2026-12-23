@@ -34,17 +34,13 @@ Strict by default, a new engine for structs, and public measurements against oth
   `insert_json` and `push_back_json` is checked. (`QBUEM_JSON_RELAXED` keeps the old behaviour of
   this and the previous entry.)
 
-- **The packages for other languages are new**, and so are their interfaces. The old ones returned
-  strings with their escapes, turned integers beyond 64 bits into 0, and were slower than the
-  standard libraries; in Rust, a value could be used after its document had been freed. In the C
-  interface the functions have new names or report failure, and the library is `libqbuem_json_c.so.2`.
-  Go: `github.com/qbuem/qbuem-json/bindings/go/v2`. `Marshal` is gone from it: use `encoding/json`.
+- **The bindings for C, Python, Go, Rust and WebAssembly are gone.** They were experiments, never
+  published as packages, and had serious bugs: strings came back with their escapes, integers
+  beyond 64 bits as 0, and in Rust a value could be used after its document had been freed.
+  What is good about this library, reading straight into C++ structs, does not carry over to
+  other languages. This is a C++ library.
 
 ### Added
-- **Python, Go, Rust and JavaScript packages** at the release, tested and measured in CI against the
-  usual library of each language: [Language Bindings](https://qbuem.com/qbuem-json/guide/bindings).
-  `loads` and `dumps` for Python, `Unmarshal` with the rules of `encoding/json` for Go, `serde`
-  for Rust. `qbuem_json_tape()` is one C call to build a package for another language on.
 - `QBUEM_JSON_VERSION` (20000 for 2.0.0), to support 1.x and 2.x in one code base.
 - **Macro-free `fuse<T>` for aggregates.** The zero-tape Nexus engine now works on a
   plain aggregate with no `QBUEM_JSON_FIELDS` — including generic (template) and nested

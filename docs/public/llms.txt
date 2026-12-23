@@ -21,7 +21,6 @@ Minimum requirements: C++20, GCC 13+ or Clang 18+ or Apple Clang. Supported plat
 - [Object Mapping (Macros)](https://qbuem.com/qbuem-json/guide/mapping): QBUEM_JSON_FIELDS macro, nested structs, optional fields, STL type mappings
 - [Error Handling](https://qbuem.com/qbuem-json/guide/errors): ParseError, typed exceptions, safe vs. unsafe access patterns
 - [Custom Allocators](https://qbuem.com/qbuem-json/guide/allocators): Arena allocators, stack allocators, custom memory strategies
-- [Language Bindings](https://qbuem.com/qbuem-json/guide/bindings): C FFI, Python, Rust, Go, and WebAssembly (browser/Node) bindings
 - [Low-Latency Patterns](https://qbuem.com/qbuem-json/guide/low-latency-patterns): HFT tick data patterns, pre-allocated documents, reuse strategies
 - [Correctness & Safety](https://qbuem.com/qbuem-json/guide/correctness): RFC 8259/6901/6902/8949 compliance, IEEE 754 round-trip, rich parse errors (line/column/caret), enum support, macro-free aggregate reflection (no QBUEM_JSON_FIELDS needed for plain structs, GCC/Clang), strict deserialization (read_strict — missing required fields throw), field rename/skip, NDJSON streaming, canonical JSON, JSONPath query (RFC 9535, incl. filter selectors [?...]), SAX event visitor, JSON diff + RFC 6902 apply_patch, 100% JSONTestSuite conformance (283/283 mandatory cases under ASan+UBSan), over 700 tests, sanitizers, fuzzing
 - [Benchmarks](https://qbuem.com/qbuem-json/guide/benchmarks): Comparison with yyjson, simdjson, Glaze, RapidJSON and nlohmann/json, wins and losses

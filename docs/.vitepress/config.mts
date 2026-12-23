@@ -205,13 +205,11 @@ export default withMermaid(
                             'NDJSON / JSON Lines streaming (read_lines / write_lines) in bounded memory',
                             'Canonical JSON (qbuem::canonicalize) — deterministic bytes for hashing/signing (RFC 8785-style)',
                             'JSONPath query (qbuem::query, RFC 9535: structural selectors + filter selectors [?...] with comparisons, existence tests, &&/||/!, length()/count()/value())',
-                            'WebAssembly build (browser & Node): validate, canonicalize, JSONPath via Emscripten',
                             'SAX-style event visitor (qbuem::visit / sax_parse) for transcoding & inspection',
                             'JSON diff + complete RFC 6902 applier (qbuem::diff / apply_patch) for state sync',
                             'Generic/template types via QBUEM_JSON_FIELDS_TPL (one registration, all instantiations)',
                             'Published comparison with yyjson, simdjson, Glaze, RapidJSON and nlohmann/json, run in CI',
-                            'Apache 2.0 license — free for commercial use',
-                            'C, Python, Rust, Go, and WebAssembly bindings'
+                            'Apache 2.0 license — free for commercial use'
                         ],
                         screenshot: {
                             '@type': 'ImageObject',
@@ -435,7 +433,6 @@ export default withMermaid(
                         items: [
                             { text: 'Custom Allocators', link: '/guide/allocators' },
                             { text: 'Threads', link: '/guide/threads' },
-                            { text: 'Language Bindings', link: '/guide/bindings' },
                             { text: 'Low-Latency Patterns', link: '/guide/low-latency-patterns' },
                             { text: 'Compile-Time Performance', link: '/guide/compile-time' },
                             { text: 'Nexus Diagnostics', link: '/guide/nexus-diagnostics' },
