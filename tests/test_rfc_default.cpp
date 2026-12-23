@@ -264,3 +264,19 @@ TEST(Relaxed, IterationStaysInsideMismatchedContainers) {
       }
     }
 }
+
+// The writers get a buffer whose size the compiler knows. Forming a pointer in front of it
+// (for a leading zero) made programs built with _FORTIFY_SOURCE abort, depending on inlining.
+TEST(NumberWriter, StaysInsideABufferOfKnownSize) {
+  using qbuem::json::detail::qj_nc::to_chars;
+  uint64_t rnd = 88172645463325252ULL;
+  auto next = [&] { rnd ^= rnd << 13; rnd ^= rnd >> 7; return rnd ^= rnd << 17; };
+  for (uint64_t i = 0; i < 300000; ++i) {
+    const uint64_t v = i < 100000 ? i : next() >> (next() % 64);
+    char a[24], b[24], c[24], d[24];
+    ASSERT_EQ(std::string(a, to_chars(a, v)), std::to_string(v));
+    ASSERT_EQ(std::string(b, to_chars(b, static_cast<int64_t>(v))), std::to_string(static_cast<int64_t>(v)));
+    ASSERT_EQ(std::string(c, to_chars(c, static_cast<uint32_t>(v))), std::to_string(static_cast<uint32_t>(v)));
+    ASSERT_EQ(std::string(d, to_chars(d, static_cast<int32_t>(v))), std::to_string(static_cast<int32_t>(v)));
+  }
+}

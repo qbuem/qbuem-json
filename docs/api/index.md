@@ -1,6 +1,6 @@
 # API Reference
 
-A complete reference for all public APIs in qbuem-json v1.15.0.
+A complete reference for all public APIs in qbuem-json v2.0.0.
 
 > [!TIP]
 > Looking for auto-generated class/struct documentation? The **[Doxygen Reference](/qbuem-json/api/reference/index.html)** is rebuilt automatically whenever `qbuem_json.hpp` changes and deployed to Pages alongside this guide.
@@ -291,6 +291,9 @@ std::optional<double> score = root["score"].try_as<double>();
 
 if (id.has_value()) std::cout << "ID: " << *id << "\n";
 ```
+
+The one exception that still gets out, here and with `|` and `value()`, is `std::bad_alloc`: running
+out of memory is not the same as a missing value.
 
 ### `| default` — Pipe Fallback (Never Throws)
 

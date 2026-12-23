@@ -1,6 +1,11 @@
 /**
- * @brief qbuem-json v1.16.0 - High-Performance C++20 JSON Parser
- * @version 1.16.0
+ * @brief qbuem-json v2.0.0 - strict JSON and CBOR, straight into C++20 structs
+ * @version 2.0.0
+ *
+ * v2.0.0: RFC 8259 is the default for parse, read<T> and fuse<T>; what 1.x accepted
+ *         needs parse_relaxed() or QBUEM_JSON_RELAXED. Escapes in std::string members
+ *         are decoded (QBUEM_JSON_RAW_STRINGS keeps them raw). One pass reads JSON
+ *         into structs, without a tape. All changes: CHANGELOG.md.
  *
  * v1.16.0: RFC conformance hardening, verified against the official external
  *          test suites. (1) JSONPath (RFC 9535): qbuem::query now passes the full
@@ -274,6 +279,8 @@
 #ifndef QBUEM_JSON_HPP
 #define QBUEM_JSON_HPP
 
+#define QBUEM_JSON_VERSION 20000 // major * 10000 + minor * 100 + patch
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -288,6 +295,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <list>
@@ -981,18 +989,16 @@ using std::int32_t; using std::int64_t;
       if (val < 100) { /* 1-2 digits: aa */
          lz = val < 10;
          std::memcpy(buf, char_table + (val * 2 + lz), 2);
-         buf -= lz;
-         return buf + 2;
+         return buf + 2 - lz;
       }
       else if (val < 10000) { /* 3-4 digits: aabb */
          aa = (val * 5243) >> 19; /* (val / 100) */
          bb = val - aa * 100; /* (val % 100) */
          lz = aa < 10;
          std::memcpy(buf, char_table + (aa * 2 + lz), 2);
-         buf -= lz;
-         std::memcpy(&buf[2], char_table + (2 * bb), 2);
+         std::memcpy(buf + 2 - lz, char_table + (2 * bb), 2);
 
-         return buf + 4;
+         return buf + 4 - lz;
       }
       else if (val < 1000000) { /* 5-6 digits: aabbcc */
          aa = uint32_t((uint64_t(val) * 429497) >> 32); /* (val / 10000) */
@@ -1001,10 +1007,9 @@ using std::int32_t; using std::int64_t;
          cc = bbcc - bb * 100; /* (bbcc % 100) */
          lz = aa < 10;
          std::memcpy(buf, char_table + aa * 2 + lz, 2);
-         buf -= lz;
-         std::memcpy(buf + 2, char_table + bb * 2, 2);
-         std::memcpy(buf + 4, char_table + cc * 2, 2);
-         return buf + 6;
+         std::memcpy(buf + 2 - lz, char_table + bb * 2, 2);
+         std::memcpy(buf + 4 - lz, char_table + cc * 2, 2);
+         return buf + 6 - lz;
       }
       else if (val < 100000000) { /* 7~8 digits: aabbccdd */
          /* (val / 10000) */
@@ -1016,11 +1021,10 @@ using std::int32_t; using std::int64_t;
          dd = ccdd - cc * 100; /* (ccdd % 100) */
          lz = aa < 10;
          std::memcpy(buf, char_table + aa * 2 + lz, 2);
-         buf -= lz;
-         std::memcpy(buf + 2, char_table + bb * 2, 2);
-         std::memcpy(buf + 4, char_table + cc * 2, 2);
-         std::memcpy(buf + 6, char_table + dd * 2, 2);
-         return buf + 8;
+         std::memcpy(buf + 2 - lz, char_table + bb * 2, 2);
+         std::memcpy(buf + 4 - lz, char_table + cc * 2, 2);
+         std::memcpy(buf + 6 - lz, char_table + dd * 2, 2);
+         return buf + 8 - lz;
       }
       else { /* 9~10 digits: aabbccddee */
          /* (val / 10000) */
@@ -1035,12 +1039,11 @@ using std::int32_t; using std::int64_t;
          ee = ddee - dd * 100; /* (ddee % 100) */
          lz = aa < 10;
          std::memcpy(buf, char_table + aa * 2 + lz, 2);
-         buf -= lz;
-         std::memcpy(buf + 2, char_table + bb * 2, 2);
-         std::memcpy(buf + 4, char_table + cc * 2, 2);
-         std::memcpy(buf + 6, char_table + dd * 2, 2);
-         std::memcpy(buf + 8, char_table + ee * 2, 2);
-         return buf + 10;
+         std::memcpy(buf + 2 - lz, char_table + bb * 2, 2);
+         std::memcpy(buf + 4 - lz, char_table + cc * 2, 2);
+         std::memcpy(buf + 6 - lz, char_table + dd * 2, 2);
+         std::memcpy(buf + 8 - lz, char_table + ee * 2, 2);
+         return buf + 10 - lz;
       }
    }
 
@@ -1092,17 +1095,15 @@ using std::int32_t; using std::int64_t;
       if (val < 100) { /* 1-2 digits: aa */
          lz = val < 10;
          std::memcpy(buf, char_table + val * 2 + lz, 2);
-         buf -= lz;
-         return buf + 2;
+         return buf + 2 - lz;
       }
       else if (val < 10000) { /* 3-4 digits: aabb */
          aa = (val * 5243) >> 19; /* (val / 100) */
          bb = val - aa * 100; /* (val % 100) */
          lz = aa < 10;
          std::memcpy(buf, char_table + aa * 2 + lz, 2);
-         buf -= lz;
-         std::memcpy(buf + 2, char_table + bb * 2, 2);
-         return buf + 4;
+         std::memcpy(buf + 2 - lz, char_table + bb * 2, 2);
+         return buf + 4 - lz;
       }
       else if (val < 1000000) { /* 5-6 digits: aabbcc */
          aa = uint32_t((uint64_t(val) * 429497) >> 32); /* (val / 10000) */
@@ -1111,10 +1112,9 @@ using std::int32_t; using std::int64_t;
          cc = bbcc - bb * 100; /* (bbcc % 100) */
          lz = aa < 10;
          std::memcpy(buf, char_table + aa * 2 + lz, 2);
-         buf -= lz;
-         std::memcpy(buf + 2, char_table + bb * 2, 2);
-         std::memcpy(buf + 4, char_table + cc * 2, 2);
-         return buf + 6;
+         std::memcpy(buf + 2 - lz, char_table + bb * 2, 2);
+         std::memcpy(buf + 4 - lz, char_table + cc * 2, 2);
+         return buf + 6 - lz;
       }
       else { /* 7-8 digits: aabbccdd */
          /* (val / 10000) */
@@ -1126,11 +1126,10 @@ using std::int32_t; using std::int64_t;
          dd = ccdd - cc * 100; /* (ccdd % 100) */
          lz = aa < 10;
          std::memcpy(buf, char_table + aa * 2 + lz, 2);
-         buf -= lz;
-         std::memcpy(buf + 2, char_table + bb * 2, 2);
-         std::memcpy(buf + 4, char_table + cc * 2, 2);
-         std::memcpy(buf + 6, char_table + dd * 2, 2);
-         return buf + 8;
+         std::memcpy(buf + 2 - lz, char_table + bb * 2, 2);
+         std::memcpy(buf + 4 - lz, char_table + cc * 2, 2);
+         std::memcpy(buf + 6 - lz, char_table + dd * 2, 2);
+         return buf + 8 - lz;
       }
    }
 
@@ -1145,10 +1144,9 @@ using std::int32_t; using std::int64_t;
          const uint32_t cc = bbcc - bb * 100; /* (bbcc % 100) */
          const uint32_t lz = aa < 10;
          std::memcpy(buf, char_table + aa * 2 + lz, 2);
-         buf -= lz;
-         std::memcpy(buf + 2, char_table + bb * 2, 2);
-         std::memcpy(buf + 4, char_table + cc * 2, 2);
-         return buf + 6;
+         std::memcpy(buf + 2 - lz, char_table + bb * 2, 2);
+         std::memcpy(buf + 4 - lz, char_table + cc * 2, 2);
+         return buf + 6 - lz;
       }
       else { /* 7-8 digits: aabbccdd */
          /* (val / 10000) */
@@ -1160,11 +1158,10 @@ using std::int32_t; using std::int64_t;
          const uint32_t dd = ccdd - cc * 100; /* (ccdd % 100) */
          const uint32_t lz = aa < 10;
          std::memcpy(buf, char_table + aa * 2 + lz, 2);
-         buf -= lz;
-         std::memcpy(buf + 2, char_table + bb * 2, 2);
-         std::memcpy(buf + 4, char_table + cc * 2, 2);
-         std::memcpy(buf + 6, char_table + dd * 2, 2);
-         return buf + 8;
+         std::memcpy(buf + 2 - lz, char_table + bb * 2, 2);
+         std::memcpy(buf + 4 - lz, char_table + cc * 2, 2);
+         std::memcpy(buf + 6 - lz, char_table + dd * 2, 2);
+         return buf + 8 - lz;
       }
    }
 
@@ -2200,8 +2197,8 @@ using std::int32_t; using std::int64_t;
       buf += a > 0;
       bool lz = bb < 10 && a == 0; /* leading zero */
       std::memcpy(buf, char_table + (bb * 2 + lz), 2);
-      buf -= lz;
-      std::memcpy(buf + 2, char_table + 2 * cc, 2);
+      auto* const rest = buf + 2 - lz; // never a pointer in front of the buffer
+      std::memcpy(rest, char_table + 2 * cc, 2);
 
       if (ffgghhii) {
          uint32_t dd = (ddee * 5243) >> 19; /* (ddee / 100) */
@@ -2210,47 +2207,43 @@ using std::int32_t; using std::int64_t;
          uint32_t hhii = ffgghhii - ffgg * 10000; /* (val % 10000) */
          uint32_t ff = (ffgg * 5243) >> 19; /* (ffgg / 100) */
          uint32_t gg = ffgg - ff * 100; /* (ffgg % 100) */
-         std::memcpy(buf + 4, char_table + 2 * dd, 2);
-         std::memcpy(buf + 6, char_table + 2 * ee, 2);
-         std::memcpy(buf + 8, char_table + 2 * ff, 2);
-         std::memcpy(buf + 10, char_table + 2 * gg, 2);
+         std::memcpy(rest + 2, char_table + 2 * dd, 2);
+         std::memcpy(rest + 4, char_table + 2 * ee, 2);
+         std::memcpy(rest + 6, char_table + 2 * ff, 2);
+         std::memcpy(rest + 8, char_table + 2 * gg, 2);
          if (hhii) {
             uint32_t hh = (hhii * 5243) >> 19; /* (hhii / 100) */
             uint32_t ii = hhii - hh * 100; /* (hhii % 100) */
-            std::memcpy(buf + 12, char_table + 2 * hh, 2);
-            std::memcpy(buf + 14, char_table + 2 * ii, 2);
+            std::memcpy(rest + 10, char_table + 2 * hh, 2);
+            std::memcpy(rest + 12, char_table + 2 * ii, 2);
             tz1 = dec_trailing_zero_table[hh];
             tz2 = dec_trailing_zero_table[ii];
             tz = ii ? tz2 : (tz1 + 2);
-            buf += 16 - tz;
-            return buf;
+            return rest + 14 - tz;
          }
          else {
             tz1 = dec_trailing_zero_table[ff];
             tz2 = dec_trailing_zero_table[gg];
             tz = gg ? tz2 : (tz1 + 2);
-            buf += 12 - tz;
-            return buf;
+            return rest + 10 - tz;
          }
       }
       else {
          if (ddee) {
             uint32_t dd = (ddee * 5243) >> 19; /* (ddee / 100) */
             uint32_t ee = ddee - dd * 100; /* (ddee % 100) */
-            std::memcpy(buf + 4, char_table + 2 * dd, 2);
-            std::memcpy(buf + 6, char_table + 2 * ee, 2);
+            std::memcpy(rest + 2, char_table + 2 * dd, 2);
+            std::memcpy(rest + 4, char_table + 2 * ee, 2);
             tz1 = dec_trailing_zero_table[dd];
             tz2 = dec_trailing_zero_table[ee];
             tz = ee ? tz2 : (tz1 + 2);
-            buf += 8 - tz;
-            return buf;
+            return rest + 6 - tz;
          }
          else {
             tz1 = dec_trailing_zero_table[bb];
             tz2 = dec_trailing_zero_table[cc];
             tz = cc ? tz2 : (tz1 + tz2);
-            buf += 4 - tz;
-            return buf;
+            return rest + 2 - tz;
          }
       }
    }
@@ -3863,10 +3856,10 @@ public:
   //   int  id = root.get("user")["id"].value_or(-1);  // int with default
   //
   // These are declared here and defined out-of-line after SafeValue.
-  SafeValue get(std::string_view key) const noexcept;
-  SafeValue get(const char *key) const noexcept;
-  SafeValue get(size_t idx) const noexcept;
-  SafeValue get(int idx) const noexcept;
+  SafeValue get(std::string_view key) const;
+  SafeValue get(const char *key) const;
+  SafeValue get(size_t idx) const;
+  SafeValue get(int idx) const;
 
   // ── Internal: skip past the value at tape[idx], return next tape index ─────
   // O(n) walk for nested objects/arrays; O(1) for scalar types.
@@ -3908,7 +3901,7 @@ public:
   // duplicate differently.  Both are deterministic.  If duplicate keys carry
   // security meaning in untrusted input, reject or canonicalize upstream; do not
   // rely on cross-engine agreement.
-  Value operator[](std::string_view key) const noexcept {
+  Value operator[](std::string_view key) const {
     if (!is_object())
       return {};
     uint32_t i = idx_ + 1;
@@ -3947,17 +3940,17 @@ public:
 
   // int overload — prevents implicit conversion of int literals through
   // arithmetic operator T() to ambiguous built-in subscript.
-  Value operator[](int index) const noexcept {
+  Value operator[](int index) const {
     if (index < 0)
       return {};
     return (*this)[static_cast<size_t>(index)];
   }
   // unsigned int overload — resolves ambiguity between int and size_t
-  Value operator[](unsigned int index) const noexcept {
+  Value operator[](unsigned int index) const {
     return (*this)[static_cast<size_t>(index)];
   }
 
-  Value operator[](size_t index) const noexcept {
+  Value operator[](size_t index) const {
     if (!is_array())
       return {};
     uint32_t i = idx_ + 1;
@@ -4002,7 +3995,7 @@ private:
            detail::json_unescape(raw) == key;
   }
   // The tape index of a member whose key is |key| but written with escapes; 0 if none.
-  QBUEM_NOINLINE uint32_t escaped_key_(std::string_view key) const noexcept {
+  QBUEM_NOINLINE uint32_t escaped_key_(std::string_view key) const {
     const TapeNode *const base = doc_->tape.base;
     const auto size = static_cast<uint32_t>(doc_->tape.size());
     for (uint32_t i = idx_ + 1; i < size && base[i].type() != TapeNodeType::ObjectEnd;
@@ -4050,7 +4043,7 @@ public:
   }
 
   // find() — returns optional<Value>; respects deleted keys.
-  std::optional<Value> find(std::string_view key) const noexcept {
+  std::optional<Value> find(std::string_view key) const {
     if (!is_object())
       return std::nullopt;
     uint32_t i = idx_ + 1;
@@ -4296,11 +4289,14 @@ public:
     return buffer;
   }
 
-  // try_as<T>(): non-throwing variant — returns std::nullopt on any error.
+  // try_as<T>(): std::nullopt instead of an exception if the value is no T. Only
+  // std::bad_alloc still gets out: out of memory is not "no such value".
   // Constrained to JsonReadable types; ill-formed for unsupported T.
-  template <JsonReadable T> std::optional<T> try_as() const noexcept {
+  template <JsonReadable T> std::optional<T> try_as() const {
     try {
       return as<T>();
+    } catch (const std::bad_alloc &) {
+      throw;
     } catch (...) {
       return std::nullopt;
     }
@@ -5478,10 +5474,10 @@ public:
   // Equivalent to find(key).has_value() but reads more naturally.
   //
   // Usage: if (root.contains("name")) { ... }
-  bool contains(std::string_view key) const noexcept {
+  bool contains(std::string_view key) const {
     return find(key).has_value();
   }
-  bool contains(const char *key) const noexcept {
+  bool contains(const char *key) const {
     return contains(std::string_view(key));
   }
 
@@ -5496,37 +5492,37 @@ public:
   //   double x  = root.value(0, 0.0);   // first array element or 0.0
 
   template <JsonReadable T>
-  T value(std::string_view key, T def) const noexcept {
+  T value(std::string_view key, T def) const {
     auto opt = find(key);
     if (!opt)
       return def;
     auto r = opt->try_as<T>();
     return r ? *r : def;
   }
-  template <JsonReadable T> T value(const char *key, T def) const noexcept {
+  template <JsonReadable T> T value(const char *key, T def) const {
     return value(std::string_view(key), def);
   }
-  template <JsonReadable T> T value(size_t idx, T def) const noexcept {
+  template <JsonReadable T> T value(size_t idx, T def) const {
     auto v = (*this)[idx];
     if (!v)
       return def;
     auto r = v.try_as<T>();
     return r ? *r : def;
   }
-  template <JsonReadable T> T value(int idx, T def) const noexcept {
+  template <JsonReadable T> T value(int idx, T def) const {
     if (idx < 0)
       return def;
     return value(static_cast<size_t>(idx), def);
   }
   // String literal specializations (const char* → std::string)
-  std::string value(std::string_view key, const char *def) const noexcept {
+  std::string value(std::string_view key, const char *def) const {
     auto opt = find(key);
     if (!opt)
       return std::string(def);
     auto r = opt->try_as<std::string>();
     return r ? *r : std::string(def);
   }
-  std::string value(const char *key, const char *def) const noexcept {
+  std::string value(const char *key, const char *def) const {
     return value(std::string_view(key), def);
   }
 
@@ -5575,15 +5571,15 @@ public:
   // so `root["age"] | 42` correctly calls this operator rather than
   // converting Value to int first.
 
-  template <JsonReadable T> friend T operator|(const Value &v, T def) noexcept {
+  template <JsonReadable T> friend T operator|(const Value &v, T def) {
     auto r = v.try_as<T>();
     return r ? *r : def;
   }
-  friend std::string operator|(const Value &v, std::string_view def) noexcept {
+  friend std::string operator|(const Value &v, std::string_view def) {
     auto r = v.try_as<std::string>();
     return r ? *r : std::string(def);
   }
-  friend std::string operator|(const Value &v, const char *def) noexcept {
+  friend std::string operator|(const Value &v, const char *def) {
     auto r = v.try_as<std::string>();
     return r ? *r : std::string(def);
   }
@@ -5635,7 +5631,7 @@ public:
   //   root.at("")                  → root itself
   //   root.at("/missing/path")     → invalid Value{} (bool == false)
 
-  Value at(std::string_view path) const noexcept {
+  Value at(std::string_view path) const {
     if (path.empty())
       return *this;
     if (path[0] != '/')
@@ -5682,7 +5678,7 @@ public:
     std::string_view view() const noexcept { return {data, size}; }
   };
 
-  template <JsonPointerLiteral Path> Value at() const noexcept {
+  template <JsonPointerLiteral Path> Value at() const {
     return at(Path.view());
   }
 
@@ -5753,7 +5749,7 @@ private:
   // at_step_: advance one JSON Pointer token from cur.
   // Array: token must be a non-negative decimal integer index.
   // Object: token is the key string.
-  static Value at_step_(const Value &cur, std::string_view token) noexcept {
+  static Value at_step_(const Value &cur, std::string_view token) {
     if (cur.is_array()) {
       if (token == "-")
         return {}; // RFC 6901: end of array (invalid but representable)
@@ -9509,36 +9505,36 @@ public:
 
   // ── Chaining — absent propagates forward, never throws ───────────────────
 
-  SafeValue operator[](std::string_view key) const noexcept {
+  SafeValue operator[](std::string_view key) const {
     if (!has_)
       return {};
     return val_.get(key); // calls Value::get() defined below
   }
-  SafeValue operator[](const char *key) const noexcept {
+  SafeValue operator[](const char *key) const {
     return (*this)[std::string_view(key)];
   }
-  SafeValue operator[](size_t idx) const noexcept {
+  SafeValue operator[](size_t idx) const {
     if (!has_)
       return {};
     return val_.get(idx);
   }
-  SafeValue operator[](int idx) const noexcept {
+  SafeValue operator[](int idx) const {
     if (idx < 0 || !has_)
       return {};
     return val_.get(static_cast<size_t>(idx));
   }
   // unsigned int overload — resolves ambiguity between int and size_t
-  SafeValue operator[](unsigned int idx) const noexcept {
+  SafeValue operator[](unsigned int idx) const {
     return (*this)[static_cast<size_t>(idx)];
   }
 
   // Alias for further chaining (same as operator[]):
-  SafeValue get(std::string_view key) const noexcept { return (*this)[key]; }
-  SafeValue get(const char *key) const noexcept { return (*this)[key]; }
-  SafeValue get(size_t idx) const noexcept { return (*this)[idx]; }
-  SafeValue get(int idx) const noexcept { return (*this)[idx]; }
+  SafeValue get(std::string_view key) const { return (*this)[key]; }
+  SafeValue get(const char *key) const { return (*this)[key]; }
+  SafeValue get(size_t idx) const { return (*this)[idx]; }
+  SafeValue get(int idx) const { return (*this)[idx]; }
   // unsigned int overload — resolves ambiguity between int and size_t
-  SafeValue get(unsigned int idx) const noexcept { return (*this)[static_cast<size_t>(idx)]; }
+  SafeValue get(unsigned int idx) const { return (*this)[static_cast<size_t>(idx)]; }
 
   // ── Terminal: typed extraction ────────────────────────────────────────────
 
@@ -9550,7 +9546,7 @@ public:
   }
 
   // value_or(default) — direct T with fallback; never throws
-  template <JsonReadable T> T value_or(T def) const noexcept {
+  template <JsonReadable T> T value_or(T def) const {
     auto r = as<T>();
     return r ? *r : def;
   }
@@ -9565,13 +9561,13 @@ public:
   //   std::string s = root.get("name") | "anon";
 
   template <JsonReadable T>
-  friend T operator|(const SafeValue &sv, T def) noexcept {
+  friend T operator|(const SafeValue &sv, T def) {
     if (!sv.has_)
       return def;
     auto r = sv.val_.try_as<T>();
     return r ? *r : def;
   }
-  friend std::string operator|(const SafeValue &sv, const char *def) noexcept {
+  friend std::string operator|(const SafeValue &sv, const char *def) {
     if (!sv.has_)
       return std::string(def);
     auto r = sv.val_.try_as<std::string>();
@@ -9646,53 +9642,51 @@ DocumentState::get_synthetic(const ::std::string &json_str) const {
   auto [slot, inserted] = synthetic_docs_.try_emplace(json_str);
   const std::string &stable_key = slot->first;
 
-  DocumentView synth_handle(std::string_view{stable_key});
-  // parse_relaxed throws on unparseable input.  get_synthetic is reached from
-  // noexcept accessors (operator[], dump helpers), so an escape here would
-  // call std::terminate.  An inserted value can be unparseable when its
+  // parse_relaxed throws on unparseable input, which must not escape from a
+  // lookup (operator[], dump helpers).  An inserted value can be unparseable when its
   // serialized form exceeds the token limit (e.g. a short string whose
-  // escaped \uXXXX expansion crosses it) — erase the reserved slot
-  // and return nullptr so callers produce an invalid Value instead of crashing.
+  // escaped \uXXXX expansion crosses it) — return nullptr then, so callers produce
+  // an invalid Value.  Whatever is thrown, the reserved slot must not stay behind.
   try {
+    DocumentView synth_handle(std::string_view{stable_key});
     parse_relaxed(synth_handle, std::string_view{stable_key});
+    DocumentState *s = synth_handle.state();
+    // The handle holds one reference; this one is for the shared_ptr, whose
+    // constructor gives it back through the deleter if it cannot allocate.
+    s->ref();
+    slot->second = std::shared_ptr<DocumentState>(
+        s, [](DocumentState *ptr) { ptr->deref(); });
+    return s;
+  } catch (const std::bad_alloc &) {
+    synthetic_docs_.erase(slot);
+    throw; // out of memory is not "no such value"
   } catch (...) {
     synthetic_docs_.erase(slot);
     return nullptr;
   }
-
-  DocumentState *s = synth_handle.state();
-  // Transfer ownership to shared_ptr. The handle has 1 ref.
-  // We want the shared_ptr to own it too.
-  auto shared = std::shared_ptr<DocumentState>(
-      s, [](DocumentState *ptr) { ptr->deref(); });
-  // Increment ref for the shared_ptr so it doesn't delete when handle goes away
-  s->ref();
-
-  slot->second = std::move(shared);
-  return s;
 }
 
 // ── Value::get() out-of-line definitions (SafeValue now complete) ──────────
 
-inline SafeValue Value::get(::std::string_view key) const noexcept {
+inline SafeValue Value::get(::std::string_view key) const {
   Value v = this->operator[](key);
   if (v.idx_ == 0)
     return {};
   return SafeValue{v};
 }
 
-inline SafeValue Value::get(const char *key) const noexcept {
+inline SafeValue Value::get(const char *key) const {
   return get(::std::string_view(key));
 }
 
-inline SafeValue Value::get(size_t idx) const noexcept {
+inline SafeValue Value::get(size_t idx) const {
   Value v = this->operator[](idx);
   if (v.idx_ == 0)
     return {};
   return SafeValue{v};
 }
 
-inline SafeValue Value::get(int idx) const noexcept {
+inline SafeValue Value::get(int idx) const {
   if (idx < 0)
     return {};
   return get(static_cast<size_t>(idx));
@@ -10427,10 +10421,10 @@ template <typename T> void append_json(std::string &out, const T &in);
 
 // ── FastWriter forward declarations (full definition later) ──────────────────
 struct FastWriter;
-QBUEM_INLINE void json_put(std::string &s, char c)               noexcept;
-QBUEM_INLINE void json_write(std::string &s, const char *p, size_t n) noexcept;
-QBUEM_INLINE void json_put(FastWriter &w, char c)                noexcept;
-QBUEM_INLINE void json_write(FastWriter &w, const char *p, size_t n) noexcept;
+QBUEM_INLINE void json_put(std::string &s, char c);
+QBUEM_INLINE void json_write(std::string &s, const char *p, size_t n);
+QBUEM_INLINE void json_put(FastWriter &w, char c);
+QBUEM_INLINE void json_write(FastWriter &w, const char *p, size_t n);
 
 // ── Tuple/pair helpers
 
@@ -10751,9 +10745,16 @@ struct FastWriter {
   explicit FastWriter(std::string &s) noexcept : s(s) {}
   FastWriter(const FastWriter &) = delete;
   FastWriter &operator=(const FastWriter &) = delete;
-  ~FastWriter() noexcept { flush(); }
+  // May throw std::bad_alloc, like the writes; grow() leaves nothing to append then.
+  ~FastWriter() noexcept(false) {
+    try {
+      flush();
+    } catch (...) {
+      if (std::uncaught_exceptions() == 0) throw; // else another one is on its way
+    }
+  }
   // Hands everything to the string; what follows starts on the stack again.
-  QBUEM_INLINE void flush() noexcept {
+  QBUEM_INLINE void flush() {
     const size_t n = static_cast<size_t>(cur_ - begin_);
     if (begin_ == stack_) s.append(stack_, n);
     else s.resize(n);
@@ -10761,13 +10762,13 @@ struct FastWriter {
     end_ = stack_ + kBuf;
   }
 
-  QBUEM_INLINE void put(char c) noexcept {
+  QBUEM_INLINE void put(char c) {
     if (QBUEM_UNLIKELY(cur_ == end_)) grow(1);
     char *const d = cur_;
     cur_ = d + 1;
     *d = c;
   }
-  QBUEM_INLINE void write(const char *src, size_t n) noexcept {
+  QBUEM_INLINE void write(const char *src, size_t n) {
     char *const d = room(n);
     cur_ = d + n;
     std::memcpy(d, src, n);
@@ -10779,18 +10780,19 @@ struct FastWriter {
   }
 
   // Room for n more bytes; pass the new end to commit().
-  QBUEM_INLINE char *room(size_t n) noexcept {
+  QBUEM_INLINE char *room(size_t n) {
     if (QBUEM_UNLIKELY(static_cast<size_t>(end_ - cur_) < n)) grow(n);
     return cur_;
   }
   QBUEM_INLINE void commit(char *new_end) noexcept { cur_ = new_end; }
-  QBUEM_NOINLINE void grow(size_t n) noexcept {
+  QBUEM_NOINLINE void grow(size_t n) {
     const bool first = begin_ == stack_;
     const size_t used = static_cast<size_t>(cur_ - begin_);
     const size_t before = first ? s.size() : 0; // text that was there already
     const size_t need = before + used + n;
     size_t size = need + need + kBuf;
     if (size < s.capacity()) size = s.capacity();
+    if (first) cur_ = stack_; // if this throws, the destructor must not append
     resize_for_write_(s, size);
     begin_ = s.data();
     if (first) std::memcpy(begin_ + before, stack_, used);
@@ -10799,7 +10801,7 @@ struct FastWriter {
   }
   // Writes "in" with its quotes if it is short and needs no escaping. The bytes
   // are copied and checked together, in overlapping blocks (no per-byte loop).
-  QBUEM_INLINE bool plain_string(const char *in, size_t n) noexcept {
+  QBUEM_INLINE bool plain_string(const char *in, size_t n) {
 #if !QBUEM_HAS_V16
     if (n > kPlain) return false;
 #endif
@@ -10956,11 +10958,11 @@ struct FastWriter {
 };
 
 // Writer-agnostic adapter helpers
-QBUEM_INLINE void json_put(std::string &s, char c)              noexcept { s += c; }
-QBUEM_INLINE void json_write(std::string &s, const char *p, size_t n) noexcept { s.append(p, n); }
+QBUEM_INLINE void json_put(std::string &s, char c) { s += c; }
+QBUEM_INLINE void json_write(std::string &s, const char *p, size_t n) { s.append(p, n); }
 
-QBUEM_INLINE void json_put(FastWriter &w, char c)               noexcept { w.put(c); }
-QBUEM_INLINE void json_write(FastWriter &w, const char *p, size_t n) noexcept { w.write(p, n); }
+QBUEM_INLINE void json_put(FastWriter &w, char c) { w.put(c); }
+QBUEM_INLINE void json_write(FastWriter &w, const char *p, size_t n) { w.write(p, n); }
 
 // Concept: anything with json_put/json_write adapters
 template <typename W>

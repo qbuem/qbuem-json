@@ -156,7 +156,7 @@ bool        flag  = root["active"]; // operator bool()
 
 ### Non-Throwing Access with `.try_as<T>()`
 
-Returns `std::optional<T>` — never throws.
+Returns `std::optional<T>` instead of throwing if the value is missing or of another type.
 
 ```cpp
 std::optional<int>    id    = root["id"].try_as<int>();

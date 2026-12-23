@@ -10,6 +10,11 @@ Windows/MSVC is intentionally unsupported by design.
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-12-23
+
+Strict by default, a new engine for structs, and public measurements against other libraries.
+**Coming from 1.x:** read "Breaking" and the entry about string escapes under "Fixed".
+
 ### Breaking
 - **RFC 8259 is the default.** `parse`, `parse_reuse`, `parse_partial`, `read<T>` and
   `fuse<T>` reject what is not JSON: trailing or missing commas, leading zeros, control
@@ -23,6 +28,7 @@ Windows/MSVC is intentionally unsupported by design.
   errors now (also controlled by `QBUEM_JSON_RELAXED`).
 
 ### Added
+- `QBUEM_JSON_VERSION` (20000 for 2.0.0), to support 1.x and 2.x in one code base.
 - **Macro-free `fuse<T>` for aggregates.** The zero-tape Nexus engine now works on a
   plain aggregate with no `QBUEM_JSON_FIELDS` — including generic (template) and nested
   aggregates — completing the macro-free story (already true for `read` / `write` /
@@ -63,9 +69,25 @@ Windows/MSVC is intentionally unsupported by design.
   `auto` by value, or when an element is copied out, it still keeps the document alive.
   Together with a cheaper step this is about 4x faster than 1.16.
 - Integers of mixed lengths are written about 1.4x faster on Apple silicon.
+- **Structs without `QBUEM_JSON_FIELDS` are as fast as registered ones.** Writing them took 4 times
+  as long, and decoding CBOR into them 3 to 7 times.
+- Doubles with many digits are written with one exact 64 x 64-bit multiplication on every platform.
+- Long non-ASCII text is checked and copied 32 or 64 bytes at a time on x86-64 processors
+  with AVX2 or AVX-512, chosen at run time; short text in one pass instead of two.
+- Visiting every value of a document takes another 10 to 45 % less time: iterators do not check for
+  edits in a document that has none, and integers and reals of a known length are read without a loop.
 - `decoded(std::string &buffer)` returns a view and copies only if there are escapes.
 
 ### Fixed
+- **Running out of memory no longer ends the program.** `write`, `write_to`, `cbor::encode`, lookups
+  and `value()` were `noexcept` around allocations, so a failed one called `std::terminate`. They
+  throw `std::bad_alloc` now, and `try_as`, `value()` and `|` do not report it as a missing value.
+  A test makes every single allocation of 24 calls fail once.
+- Writing a number into a buffer whose size the compiler knows could abort with "buffer overflow
+  detected" in programs built with `_FORTIFY_SOURCE`: the code formed a pointer one byte in front
+  of the buffer (nothing was written there).
+- Iterating over a document that the relaxed parser made of brackets that do not match (`[}`) stays
+  inside the document.
 - **Strings longer than 64 KiB** (an image in base64, for example) were rejected by the DOM.
   The limit is 64 MiB now, with nodes of the same size; `read<T>` and `fuse<T>` have none.
 - **DOM keys are compared by meaning** (RFC 8259 section 8.3): `root["a"]` finds a member
