@@ -1273,34 +1273,53 @@ using std::int32_t; using std::int64_t;
    }
 #endif
 
+   QBUEM_INLINE uint64_t eight_digits(uint32_t v) noexcept;
+
+   // Five digits and more; apart from the short ones, so that those can be inlined.
+   template <class Buf>
+   QBUEM_NOINLINE Buf *put_long_(Buf *buf, uint64_t val) noexcept
+   {
+      if (val < 100000000) return to_chars_u64_len_5_8(buf, uint32_t(val));
+      if (val < 100000000ull * 100000000ull) { /* 9-16 digits */
+         const uint64_t hgh = val / 100000000;
+         buf = to_chars_u64_len_1_8(buf, uint32_t(hgh));
+         const uint64_t low = eight_digits(uint32_t(val - hgh * 100000000));
+         std::memcpy(buf, &low, 8);
+         return buf + 8;
+      }
+      /* 17-20 digits */
+      const uint64_t top = val / 10000000000000000ull;
+      const uint64_t rest = val - top * 10000000000000000ull;
+      const uint64_t hgh = rest / 100000000;
+      buf = to_chars_u64_len_1_8(buf, uint32_t(top));
+      const uint64_t a = eight_digits(uint32_t(hgh));
+      const uint64_t b = eight_digits(uint32_t(rest - hgh * 100000000));
+      std::memcpy(buf, &a, 8);
+      std::memcpy(buf + 8, &b, 8);
+      return buf + 16;
+   }
+
    template <class T>
       requires(std::same_as<std::remove_cvref_t<T>, uint64_t>)
-   auto* to_chars(auto* buf, T val) noexcept
+   QBUEM_INLINE auto* to_chars(auto* buf, T val) noexcept
    {
 #if defined(QBUEM_HAS_SIXTEEN_DIGITS) && defined(__APPLE__)
       if constexpr (std::is_same_v<decltype(buf), char*>) return put_u64_(buf, val);
 #endif
-      if (val < 100000000) { /* 1-8 digits */
-         buf = to_chars_u64_len_1_8(buf, uint32_t(val));
-         return buf;
+      if (val < 10000) {
+         const uint32_t v = uint32_t(val);
+         if (v < 100) {
+            const uint32_t lz = v < 10;
+            std::memcpy(buf, char_table + v * 2 + lz, 2);
+            return buf + 2 - lz;
+         }
+         const uint32_t aa = (v * 5243) >> 19; /* (v / 100) */
+         const uint32_t lz = aa < 10;
+         std::memcpy(buf, char_table + aa * 2 + lz, 2);
+         std::memcpy(buf + 2 - lz, char_table + (v - aa * 100) * 2, 2);
+         return buf + 4 - lz;
       }
-      else if (val < 100000000ull * 100000000ull) { /* 9-16 digits */
-         const uint64_t hgh = val / 100000000;
-         const auto low = uint32_t(val - hgh * 100000000); /* (val % 100000000) */
-         buf = to_chars_u64_len_1_8(buf, uint32_t(hgh));
-         buf = to_chars_u64_len_8(buf, low);
-         return buf;
-      }
-      else { /* 17-20 digits */
-         const uint64_t tmp = val / 100000000;
-         const auto low = uint32_t(val - tmp * 100000000); /* (val % 100000000) */
-         const auto hgh = uint32_t(tmp / 10000);
-         const auto mid = uint32_t(tmp - hgh * 10000); /* (tmp % 10000) */
-         buf = to_chars_u64_len_5_8(buf, hgh);
-         buf = to_chars_u64_len_4(buf, mid);
-         buf = to_chars_u64_len_8(buf, low);
-         return buf;
-      }
+      return put_long_(buf, val);
    }
 
    template <class T>
