@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |:--------|:----------|
-| 1.0.x (current) | ✅ Active |
-| < 1.0 | ❌ Not supported |
+| 2.x (current) | ✅ Active |
+| 1.x | ❌ Please update: `dump(buffer)` can write past its buffer, see the changelog |
 
 ## Reporting a Vulnerability
 
@@ -68,7 +68,7 @@ All parser/serializer entry points are designed to treat their input as
 - **Type confusion** — the Nexus engine verifies actual key bytes after its
   hash dispatch, so a hash-colliding untrusted key cannot be routed into the
   wrong struct field (field spoofing).
-- **Encoding** — strict mode (`parse_strict` / `rfc8259::validate`) rejects
+- **Encoding** — everything but `parse_relaxed()` rejects
   malformed UTF-8 (overlong encodings, UTF-8-encoded surrogates, code points
   beyond U+10FFFF, lone continuation/truncated sequences) per RFC 8259 §8.1;
   `decoded()` substitutes U+FFFD for lone surrogates so its output is always
@@ -87,12 +87,10 @@ ASan/UBSan and TSan run on every pull request and push to `main` across
 **x86_64, aarch64, and Apple Silicon** via the
 [Sanitizers CI workflow](https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml).
 
-Eleven [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets fuzz the parser,
-serializer, and struct-mapping paths; nine run as a blocking
-[Fuzz CI gate](https://github.com/qbuem/qbuem-json/actions/workflows/fuzz.yml) on
-every change (with a deeper weekly run), including `fuzz_parse`, `fuzz_dom`,
-`fuzz_nexus`, `fuzz_direct`, `fuzz_pmr`, `fuzz_patch`, `fuzz_api_stress`,
-`fuzz_rfc8259`, and `fuzz_float`.
+[libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets (`fuzz/`) cover the parsers, the
+serializer, struct mapping, editing and CBOR. The
+[Fuzz workflow](https://github.com/qbuem/qbuem-json/actions/workflows/fuzz.yml) runs all of them
+on every change, and longer once a week.
 
 ## Attribution
 

@@ -15,25 +15,25 @@ read the same values.
 ## Summary
 
 yyjson 0.13.0, simdjson 5.5.0, Glaze 9.1.0, nlohmann/json 3.12.0, RapidJSON master of 2025.
-Machines: Apple M1, Neoverse-N2 and AMD EPYC 9V45.
+Machines: Neoverse-N2, Intel Xeon Platinum 8370C, Intel Xeon 6975P-C and AMD EPYC 9V45.
 The range covers all of them and all inputs of the task; more than 1x means that qbuem-json is faster.
 
 | Task | Compared with | Speed of qbuem-json |
 |:---|:---|:---|
-| JSON into structs | Glaze | 1.1x to 1.9x |
-| JSON into structs | RapidJSON DOM, copied by hand | 3.4x to 13.7x |
-| Structs into JSON | Glaze | 1.4x to 2.4x |
-| Structs into JSON | RapidJSON Writer | 3.0x to 8.5x |
-| Reading Korean text | Glaze | 1.4x to 3.2x |
-| Writing long Korean texts | Glaze | **slower**: 0.27x to 0.77x |
-| Writing integers of all lengths | Glaze | 0.64x to 1.9x |
-| Doubles with 17 digits, both ways | Glaze | 0.79x to 1.7x |
-| Any JSON, parse | RapidJSON with the same checks | 4.0x to 9.9x |
-| Any JSON, parse | yyjson | 0.99x to 3.0x |
-| Any JSON, parse | simdjson DOM, x86-64 | 0.69x to 2.6x |
-| Any JSON, parse | simdjson DOM, Arm64 | 1.2x to 2.8x |
-| Any JSON, parse and visit every value | yyjson | **slower**: 0.60x to 0.99x |
-| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.39x to 0.43x |
+| JSON into structs | Glaze | 1.2x to 1.9x |
+| JSON into structs | RapidJSON DOM, copied by hand | 3.4x to 8.6x |
+| Structs into JSON | Glaze | 1.2x to 2.5x |
+| Structs into JSON | RapidJSON Writer | 2.5x to 6.7x |
+| Reading Korean text | Glaze | 1.3x to 4.2x |
+| Writing long Korean texts | Glaze | **slower**: 0.28x to 0.63x |
+| Writing integers of all lengths | Glaze | **slower**: 0.63x to 0.99x |
+| Doubles with 17 digits, both ways | Glaze | 0.85x to 1.6x |
+| Any JSON, parse | RapidJSON with the same checks | 3.4x to 9.9x |
+| Any JSON, parse | yyjson | 1.0x to 3.0x |
+| Any JSON, parse | simdjson DOM, x86-64 | 0.65x to 2.6x |
+| Any JSON, parse | simdjson DOM, Arm64 | 1.3x to 2.7x |
+| Any JSON, parse and visit every value | yyjson | 0.61x to 1.0x |
+| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.35x to 0.45x |
 
 The full tables of a run are in its [job summary](https://github.com/qbuem/qbuem-json/actions/workflows/compare.yml).
 
@@ -46,7 +46,7 @@ checks the grammar. Members usually arrive in the order of the struct, so it com
 with the next member first, and only then looks it up. Numbers and short strings are written straight
 into the output, with one capacity check for each member.
 
-**Text that is not ASCII.** Text is checked and copied in blocks of 16 bytes, whatever the script.
+**Text that is not ASCII.** Text is checked and copied in blocks of 16 to 64 bytes, whatever the script.
 The check is the one by Keiser and Lemire that simdjson uses, too.
 
 **Number-heavy documents, parse only.** The DOM checks a number but stores only where it is. That is why
@@ -56,35 +56,41 @@ all the numbers.
 **Coming from RapidJSON or nlohmann/json.** Both build a tree with a node for each value, and RapidJSON
 reads byte by byte unless told otherwise. See [Coming from RapidJSON](./from-rapidjson).
 
+**Many threads.** Every function works on objects of its own without locks. One document may be read by
+many threads, see [Threads](./threads) for the numbers and for `share()`.
+
 ### Where it is not
 
-**A few fields of a large document on x86-64: simdjson On-Demand, about 3 times as fast.** It finds
+**Looking up members of a document: yyjson and simdjson DOM.** They compare keys faster and have
+converted the numbers already. With structs there is nothing to look up.
+
+**A few fields of a large document on x86-64: simdjson On-Demand, 2 to 3 times as fast.** It finds
 the structure of the text 64 bytes at a time with AVX-512 or AVX2 and then goes to the fields you
 ask for. It does not check what it skips. We check and index the whole document.
 
 **Parsing text-heavy documents on x86-64: simdjson DOM,** for the same reason. On Arm64, with its
 narrower vectors, our single pass is the faster one.
 
-**Visiting every value: yyjson, 1.0 to 1.7 times as fast.** Its nodes hold converted numbers and
+**Visiting every value: yyjson, 1.0 to 1.6 times as fast.** Its nodes hold converted numbers and
 decoded strings; ours refer to the text, and each `as<double>()` converts. The nodes are half the size,
 but the work comes later.
 
-**Writing long non-ASCII text: Glaze, about 3 to 4 times as fast.** It copies the bytes. We check them, so that the output is
+**Writing non-ASCII text: Glaze, up to 4 times as fast for long text.** It copies the bytes. We check them, so that the output is
 always valid JSON; malformed UTF-8 comes out as U+FFFD. With Glaze it goes to your client.
 
-**Writing integers and 17-digit doubles: Glaze, often.** It has a 40 KB table of digits. In a
+**Writing integers of mixed lengths: Glaze, up to 1.6 times as fast on x86-64.** It has a 40 KB table of digits. In a
 benchmark that table is always in the cache; we use 200 bytes instead and accept the difference.
 
 ## CBOR
 
-1270 bytes as CBOR, 1703 as JSON. Apple M1:
+1270 bytes as CBOR, 1703 as JSON. Neoverse-N2:
 
 | Library | Read | Write |
 |:---|---:|---:|
-| qbuem-json | 1694 ns | 714 ns |
-| Glaze | 1917 ns | 820 ns |
-| nlohmann/json | 24120 ns | 13124 ns |
-| qbuem-json, JSON instead of CBOR | 1771 ns | 685 ns |
+| qbuem-json | 1580 ns | 608 ns |
+| Glaze | 1576 ns | 848 ns |
+| nlohmann/json | 26030 ns | 12265 ns |
+| qbuem-json, JSON instead of CBOR | 2019 ns | 738 ns |
 
 Mostly it saves bytes; the gain in time is small.
 

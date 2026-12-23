@@ -4,13 +4,20 @@
 
 using namespace qbuem;
 
+// Changing a value that is not there: an error, or ignored with QBUEM_JSON_RELAXED.
+#ifdef QBUEM_JSON_RELAXED
+#define EXPECT_REFUSED(edit) EXPECT_NO_THROW(edit)
+#else
+#define EXPECT_REFUSED(edit) EXPECT_THROW(edit, std::runtime_error)
+#endif
+
 // ── Issue #61: Segfault when assigning via operator[] on a missing key ─────────
 //
 // Root cause: set() / operator= dereferenced doc_ without checking for null.
 // operator[] returns Value{} (doc_=nullptr) on a miss; the subsequent
 // assignment then caused a null-pointer dereference (segfault).
 
-// Assigning string to a missing key must not crash and must be a no-op.
+// Assigning string to a missing key must not crash and changes nothing.
 TEST(Mutations, AssignToMissingKeyNoSideEffect) {
   Document doc;
   auto root = parse(doc, R"({"a":1})");
@@ -20,11 +27,11 @@ TEST(Mutations, AssignToMissingKeyNoSideEffect) {
   EXPECT_FALSE(missing.is_valid());
 
   // Any of these must NOT crash (was segfaulting before the fix)
-  missing = "some_value";
-  missing = 42;
-  missing = 3.14;
-  missing = true;
-  missing = nullptr;
+  EXPECT_REFUSED(missing = "some_value");
+  EXPECT_REFUSED(missing = 42);
+  EXPECT_REFUSED(missing = 3.14);
+  EXPECT_REFUSED(missing = true);
+  EXPECT_REFUSED(missing = nullptr);
 
   // The original object must be unchanged
   EXPECT_EQ(root["a"].as<int>(), 1);
@@ -37,43 +44,43 @@ TEST(Mutations, ChainedMissingKeyAssignNoSideEffect) {
   auto root = parse(doc, R"({"a":{"b":2}})");
 
   // Both single and multi-level missing access + assignment must be safe.
-  root["x"] = "hello";
-  root["a"]["z"] = 99;
+  EXPECT_REFUSED(root["x"] = "hello");
+  EXPECT_REFUSED(root["a"]["z"] = 99);
 
   // Original data untouched
   EXPECT_EQ(root["a"]["b"].as<int>(), 2);
   EXPECT_EQ(root.dump(), R"({"a":{"b":2}})");
 }
 
-// set() on an invalid Value (doc_=nullptr) must be a no-op.
+// set() on an invalid Value (doc_=nullptr) changes nothing.
 TEST(Mutations, SetOnInvalidValueIsNoOp) {
   Value invalid;  // default-constructed: doc_=nullptr
   EXPECT_FALSE(invalid.is_valid());
 
   // None of these should crash
-  invalid.set(nullptr);
-  invalid.set(true);
-  invalid.set(false);
-  invalid.set(42);
-  invalid.set(3.14);
-  invalid.set(std::string_view("hello"));
-  invalid.set(std::string("world"));
-  invalid.set("literal");
+  EXPECT_REFUSED(invalid.set(nullptr));
+  EXPECT_REFUSED(invalid.set(true));
+  EXPECT_REFUSED(invalid.set(false));
+  EXPECT_REFUSED(invalid.set(42));
+  EXPECT_REFUSED(invalid.set(3.14));
+  EXPECT_REFUSED(invalid.set(std::string_view("hello")));
+  EXPECT_REFUSED(invalid.set(std::string("world")));
+  EXPECT_REFUSED(invalid.set("literal"));
   invalid.unset();  // also guarded
 }
 
-// operator= on an invalid Value (doc_=nullptr) must be a no-op.
+// operator= on an invalid Value (doc_=nullptr) changes nothing.
 TEST(Mutations, AssignToDefaultConstructedValueIsNoOp) {
   Value v;
   EXPECT_FALSE(v.is_valid());
 
-  v = nullptr;
-  v = true;
-  v = 0;
-  v = 1.0;
-  v = "text";
-  v = std::string("str");
-  v = std::string_view("sv");
+  EXPECT_REFUSED(v = nullptr);
+  EXPECT_REFUSED(v = true);
+  EXPECT_REFUSED(v = 0);
+  EXPECT_REFUSED(v = 1.0);
+  EXPECT_REFUSED(v = "text");
+  EXPECT_REFUSED(v = std::string("str"));
+  EXPECT_REFUSED(v = std::string_view("sv"));
 
   EXPECT_FALSE(v.is_valid());
 }
@@ -100,8 +107,8 @@ TEST(Mutations, AssignToMissingArrayIndexNoSideEffect) {
   Value out_of_range = root[99];
   EXPECT_FALSE(out_of_range.is_valid());
 
-  out_of_range = "oob";
-  out_of_range = 0;
+  EXPECT_REFUSED(out_of_range = "oob");
+  EXPECT_REFUSED(out_of_range = 0);
 
   // Array unchanged
   EXPECT_EQ(root[0].as<int>(), 1);
@@ -110,7 +117,7 @@ TEST(Mutations, AssignToMissingArrayIndexNoSideEffect) {
   EXPECT_EQ(root.dump(), "[1,2,3]");
 }
 
-// unset() on an invalid Value must be a no-op.
+// unset() on an invalid Value changes nothing.
 TEST(Mutations, UnsetOnInvalidValueIsNoOp) {
   Value v;
   EXPECT_FALSE(v.is_valid());

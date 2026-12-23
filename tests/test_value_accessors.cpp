@@ -6,6 +6,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1646,9 +1647,10 @@ TEST(JsonPointerCT, Root) {
 // ── merge() / merge_patch() ───────────────────────────────────────────────────
 
 // Helper: dump() → store → re-parse (Document stores string_view, not string)
-static std::pair<std::string, qbuem::Value> reparse(qbuem::Document &r, qbuem::Value src) {
-  std::string json = src.dump();
-  auto val = parse(r, json);
+// The text is on the heap: moving a short std::string would move what the Value refers to.
+static std::pair<std::unique_ptr<std::string>, qbuem::Value> reparse(qbuem::Document &r, qbuem::Value src) {
+  auto json = std::make_unique<std::string>(src.dump());
+  auto val = parse(r, *json);
   return {std::move(json), val};
 }
 

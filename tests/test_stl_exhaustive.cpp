@@ -670,10 +670,9 @@ TEST(StructuralMutation2, ArrayInsertJsonInDump) {
   Document doc;
   auto root = parse(doc, "[10,20,30]");
   root.insert_json(static_cast<size_t>(1), "15");
-  // Original tape subscripts unchanged
   EXPECT_EQ(root[0].as<int>(), 10);
-  EXPECT_EQ(root[1].as<int>(), 20); // original idx 1 still points to 20
-  // But dump() shows the inserted value
+  EXPECT_EQ(root[1].as<int>(), 15); // until 2.0: 20, unlike in dump()
+  EXPECT_EQ(root[2].as<int>(), 20);
   EXPECT_EQ(root.dump(), "[10,15,20,30]");
 }
 
@@ -720,7 +719,7 @@ TEST(IteratorCorrectness, ItemsSkipsErased) {
 
 // NOTE: elements() iterates the original parsed tape only.
 // push_back() results appear in dump() but NOT in elements().
-TEST(IteratorCorrectness, ElementsReflectsOriginalAfterErase) {
+TEST(IteratorCorrectness, ElementsAfterPushAndErase) {
   Document doc;
   auto root = parse(doc, "[1,2,3]");
   root.push_back(4);
@@ -729,14 +728,15 @@ TEST(IteratorCorrectness, ElementsReflectsOriginalAfterErase) {
   // dump() reflects all mutations
   EXPECT_EQ(root.dump(), "[2,3,4]");
 
-  // elements() only covers original tape (index 0 erased → [2,3] remain)
+  // so does elements(), which left out the 4 until 2.0
   std::vector<int> got;
   for (auto v : root.elements())
     got.push_back(v.as<int>());
 
-  ASSERT_EQ(got.size(), 2u); // indices 1&2 from original tape
+  ASSERT_EQ(got.size(), 3u);
   EXPECT_EQ(got[0], 2);
   EXPECT_EQ(got[1], 3);
+  EXPECT_EQ(got[2], 4);
 }
 
 TEST(IteratorCorrectness, ItemsAfterInsert) {

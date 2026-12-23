@@ -103,7 +103,7 @@ missing field is silently left default-constructed, so after deserializing you
 can't tell whether `age == 0` means "they sent 0" or "they sent nothing". That
 gap can't be closed in handler code. `read_strict<T>` closes it — a missing
 **required** field throws `qbuem::parse_error`. A field is required unless it is a
-`std::optional`; the check nests through aggregates and present optionals:
+`std::optional`; the check nests through aggregates, present optionals, lists and maps:
 
 ```cpp
 struct Addr { std::string city; int zip; };
@@ -118,8 +118,11 @@ auto req = qbuem::read_strict<CreateUserReq>(body);  // throws if email/age/addr
 ```
 
 `read_strict<T>` is reflection-driven, so it applies to plain aggregates (not
-`QBUEM_JSON_FIELDS`-registered structs). It does not descend into list/map
-elements.
+`QBUEM_JSON_FIELDS`-registered structs).
+
+**Wrong types are errors in both.** A string where a number belongs, or a number where a
+list belongs, throws and says where: `not an array (found int at line 1, column 10)`.
+(Up to 1.16 an object or list of the wrong kind left the member empty without a word.)
 
 **Value rules — keep them in the handler.** Range, length, format, and enum
 checks are deliberately *not* a library feature: they belong next to the handler
@@ -291,66 +294,34 @@ strings, define the two ADL hooks yourself (`qbuem_enum_to_string(E)` and
 
 ---
 
-## ✏️ Mutating Parsed JSON
-
-qbuem-json supports **non-destructive mutations** — the original tape is immutable, and changes are stored in a fast overlay map.
-
-### Scalar Mutation
+## ✏️ Changing a parsed document
 
 ```cpp
 qbuem::Document doc;
-auto root = qbuem::parse(doc, R"({"user": {"id": 1, "name": "Alice", "score": 87.5}})");
+auto root = qbuem::parse(doc, R"({"user":{"id":1,"name":"Alice"},"tags":["cpp","json"]})");
 
-// Override scalar values
-root["user"]["id"]    = 99;
-root["user"]["name"]  = "Bob";
-root["user"]["score"] = 100.0;
-root["user"]["active"] = true;    // can add new scalar fields
-root["user"]["extra"] = nullptr;  // null
+root["user"]["id"] = 99;                       // change what is there
+root["user"].set("active", true);              // change it, or add it
+root["tags"].push_back("simd");
+root["tags"].insert(0, "fast");
+root["tags"].erase(1);
+root.set("limits", std::map<std::string, int>{{"cpu", 4}});  // any type that write() takes
+root["limits"]["cpu"] = 8;                     // also inside what you just added
 
-// Immediately reflected in dump()
-std::cout << root["user"].dump() << "\n";
-// {"id":99,"name":"Bob","score":100.0,"active":true,"extra":null}
-
-// Restore original parsed value
-root["user"]["id"].unset();
-std::cout << root["user"]["id"].as<int>() << "\n"; // 1 (original restored)
-// ⚠️  unset() reverts to the *original parsed value*, NOT null.
-//     After unset(), type_name() and as<T>() reflect the original tape entry.
-//     unset() only removes the scalar mutation overlay; keys added via insert()
-//     or elements added via push_back() are NOT affected by unset().
+std::cout << root << "\n";
+// {"user":{"id":99,"name":"Alice","active":true},"tags":["fast","json","simd"],"limits":{"cpu":8}}
 ```
 
-### Structural Mutations (Add / Remove / Append)
+Edits show at once in every way of reading: `[]`, `find()`, `size()`, loops, `dump()`.
 
-```cpp
-qbuem::Document doc;
-auto root = qbuem::parse(doc, R"({"tags": ["cpp", "json"], "config": {}})");
-
-// Object: add new key
-root.insert("version", 2);
-root.insert("label", std::string_view{"preview"});
-
-// Object: add a nested JSON subtree
-root.insert_json("meta", R"({"build": "release", "arch": "x86_64"})");
-
-// Object: remove a key
-root.erase("deprecated_field");
-
-// Array: append elements
-root["tags"].push_back(std::string_view{"simd"});              // "simd"
-root["tags"].push_back_json(R"({"nested": "object"})");        // object element
-
-// Array: remove by index (accepts size_t or unsigned int)
-root["tags"].erase(0u);  // removes "cpp"
-
-// All changes reflected immediately
-std::cout << root.dump() << "\n";
-// size() reflects both tape elements AND push_back() additions
-std::cout << root["tags"].size() << "\n"; // 3 (original 2 + 1 push_back)
-// items() includes both tape keys AND insert() additions
-for (auto [k, v] : root.items()) { /* iterates original + inserted keys */ }
-```
+- **Adding a member takes `set(key, value)`.** `root["new"] = 1` throws, because there is no
+  value to change. Up to 1.16 it did nothing, silently.
+- `insert(key, value)` adds without looking whether the key exists. Use it to build an object;
+  used twice with one key it gives two members with that key.
+- `set_json`, `insert_json` and `push_back_json` take JSON text and check it.
+- `unset()` undoes `set()` on a value: it is again what was parsed.
+- To change many parts of a document, read it into a struct, change that and write it. That is
+  faster and the compiler checks the names.
 
 ### Merging JSON (RFC 7396 Merge Patch)
 
@@ -383,10 +354,8 @@ std::string patch = qbuem::diff(before, after);
 std::string result = qbuem::apply_patch(before, patch);   // == after
 ```
 
-`apply_patch` is a **complete, functional** RFC 6902 implementation (`add`, `remove`,
-`replace`, `move`, `copy`, `test`): it rebuilds the document per op, so multi-op
-patches, array-index removal, JSON-Pointer `~0`/`~1` unescaping, and
-whole-document replacement all behave correctly. A failing op (bad path, failed
+`apply_patch` has all operations of RFC 6902 (`add`, `remove`, `replace`, `move`, `copy`, `test`). It is
+`Value::patch()` for those who have text and no parsed document. A failing op (bad path, failed
 `test`) throws — a patch is all-or-nothing. `apply_patch(A, diff(A, B))` always
 reproduces `B`.
 

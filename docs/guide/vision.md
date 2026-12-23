@@ -2,11 +2,9 @@
 
 qbuem-json wants to be the library you pick when a C++ backend reads and writes **typed JSON from
 people it does not trust**: strict by default, direct to structs, and fast without giving up either.
-It is not the fastest at everything; the [benchmarks](./benchmarks) say where it is not. The roadmap below is curated against three rules: every feature must be
-**general-purpose**, **differentiated**, and **free of over-engineering** (ship the smallest correct
-version; single-header and the performance/safety bar are non-negotiable).
-
-The full, sourced roadmap lives in [`ROADMAP.md`](https://github.com/qbuem/qbuem-json/blob/main/ROADMAP.md).
+It is not the fastest at everything; the [benchmarks](./benchmarks) say where it is not. A feature gets
+in if it is useful to many, if it is something we can do better than others, and if the smallest
+version of it is worth having.
 
 ## Shipped ✅
 
@@ -20,43 +18,28 @@ The full, sourced roadmap lives in [`ROADMAP.md`](https://github.com/qbuem/qbuem
 - **Integration** — `std::pmr` support; language bindings (Python/nanobind, Rust, Go); single-header,
   zero-dependency; continuously fuzzed + ASan/UBSan/TSan across x86-64 / aarch64 / Apple Silicon.
 
-## Tier 1
+- **Queries and streams** — JSONPath with filters (RFC 9535), canonical JSON (RFC 8785), `diff` and
+  `apply_patch`, NDJSON, an event visitor, WebAssembly.
 
-- ✅ **Macro-free aggregate reflection** *(v1.14.0+, GCC/Clang)* — plain aggregate structs serialize/deserialize across JSON, CBOR, and the zero-tape `fuse<T>` (including generic and nested aggregates) with no `QBUEM_JSON_FIELDS` (field names via reflection); the macro/registration always wins, so it is purely additive. For `fuse<T>` the macro's compile-time `switch` is still the peak dispatch on very wide hot-path structs. Built for backend DTOs.
-- ✅ **Rich error context** — `parse_error` exposes line/column + `format_error()` caret rendering *(v1.3.0)*.
-- ✅ **serde-style field attributes** — enum (integer default + `QBUEM_JSON_ENUM` value names) *(v1.4.0)*, field rename `(member, "jsonKey")` + skip-by-omission *(v1.5.0)*, default-on-absent (built in).
-- ✅ **NDJSON / JSON Lines** streaming — `read_lines` / `write_lines`, bounded memory *(v1.6.0)*.
-- ✅ **Canonical JSON** — `qbuem::canonicalize`, deterministic bytes for hashing/signing (RFC 8785-style); CBOR is canonical by construction *(v1.7.0)*.
+## After 2.0
 
-## Tier 2 — Mid-term
+Nothing is promised here. In the order of what would help most:
 
-- ✅ **JSONPath (RFC 9535)** — structural selectors (root, member, index, wildcard, recursive descent, slice, union) *(v1.8.0)* + filter selectors `[?...]` (comparisons, existence tests, `&&`/`||`/`!`, `length()`/`count()`/`value()`) *(v1.13.0)*. The I-Regexp `match()`/`search()` functions are intentionally out of scope (no regex engine in a single-header lib).
-- ✅ **WebAssembly build** — `bindings/wasm`: validate / minify / canonicalize / JSONPath in the browser & Node *(v1.9.0)*.
-- ✅ **SAX-style event visitor** — `qbuem::visit` / `sax_parse` for transcoding & inspection *(v1.10.0)*.
-- ❌ **MessagePack codec** — declined: duplicative of the existing CBOR codec (both binary-JSON); not worth a second parallel codec to maintain.
-- ❌ **Runtime CPU dispatch** — declined: a header-only library is recompiled per project (`-march=native` → optimal SIMD for free); baking a multi-versioned dispatcher into the core hot path is high risk for a benefit only prebuilt artifacts see. See the [portable-vs-native build guide](/guide/bindings#portable-vs-native-builds-for-distributing-prebuilt-bindings) instead.
+1. **Reports from real services.** Bugs found there come before everything below.
+2. **An option for text that is known to be UTF-8**, to skip the check when writing. Long non-ASCII
+   text is the one thing we write much slower than a library that does not check.
+3. **A structural index for the x86-64 document parser**, as simdjson has it. The parser is slower
+   there on documents with much text. A large change with an open outcome.
+4. Packages in ConanCenter and the vcpkg registry. The recipes are in this repository.
 
-## Tier 3 — Longer-term
+## Not planned
 
-- ✅ **JSON diff / patch generation** — `qbuem::diff` + a complete functional RFC 6902 `apply_patch` (real-time state sync) *(v1.11.0)*.
-- ✅ **Packaging + conformance** — `find_package(qbuem_json CONFIG)`, Conan recipe + vcpkg port *(v1.11.1)*, and a full [JSONTestSuite conformance run](/guide/correctness#jsontestsuite-conformance) (283/283 mandatory cases under ASan+UBSan).
-- ❌ **JSON Schema** validation — **declined**: not differentiated (jsoncons / blaze / valijson already do it well), an L–XL subset would bloat the single header, and known C++ shapes get *compile-time* validation from `fuse<T>` already. We [document interop](/guide/correctness#json-schema-validation-interop) instead.
-- ❌ **Schemaless On-Demand lazy cursor** — **declined**: a simdjson parity-chase; the flat-tape DOM + `fuse` already cover our cases, and the iterator-invalidation semantics are high regression risk.
-- ⏸️ **Chunked / incremental (socket) parsing** — **deferred**: WebSocket frames and framed CBOR are already message-delimited, so a full message arrives before parse.
-- ⏸️ **C++26 P2996 reflection backend** — **gated** to stable compilers (~2028): macro-free registration as an *opt-in fast-lane* (the macro stays the portable default).
-
-The curated roadmap has been **complete since v1.16.0** — Tier 1, Tier 2, and the subset
-of Tier 3 that fits the library's identity are shipped (including macro-free
-aggregate reflection in v1.14.0, `read_strict<T>` strict deserialization in
-v1.15.0, and RFC conformance hardening verified against the official JSONPath /
-JCS / JSONTestSuite corpora in v1.16.0); everything else above is a conscious
-decline/defer/gate. Version 2.0.0 is about the core: strict by default, faster, and measured in public. Further work is demand-driven, not roadmap-driven.
-
-## Declined
-
-Speculative or niche items we are intentionally **not** pursuing (would fail the guiding rules):
-coroutine/async parsing, intra-document multithreading, constexpr JSON parsing; JMESPath / JSONata /
-jq embedding (JSONPath — now with filters — covers the query need); BSON, Amazon Ion, Apache
-Arrow/columnar, FlatBuffers/Cap'n Proto; and the old vision's "Protocol Shifting (SBE/FIX)", "IDL
-Inference", and "Nexus Codegen". (SVE, language bindings, and `std::pmr` from the old vision are
-**already shipped**.)
+| | Why |
+|:--|:--|
+| Windows / MSVC | Nobody here runs or could test it. Reading structs without macros relies on GCC and Clang. |
+| Reading a few fields without checking the rest | It is what simdjson On-Demand is for, and it is faster at it. We check the whole input. |
+| JSON Schema | jsoncons, blaze and valijson do it. See [Correctness](./correctness#json-schema-validation-interop). |
+| MessagePack, BSON, Ion | CBOR covers the need for a binary form. |
+| `match()` and `search()` in JSONPath | They need a regular expression engine. |
+| Parsing a document while it arrives | Messages come with their length. |
+| C++26 reflection as the only way | No released compiler has it. Possible as an addition later. |

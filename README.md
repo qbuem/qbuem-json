@@ -81,38 +81,38 @@ RapidJSON or nlohmann/json today.
 
 **Something else is better, if**
 
-- you read a few fields of large documents on x86-64: use [simdjson](https://github.com/simdjson/simdjson) On-Demand, about 3 times as fast there;
-- you walk through every value of documents of unknown shape: [yyjson](https://github.com/ibireme/yyjson) is 1.0 to 1.7 times as fast;
-- you need Windows (not supported), C, or a library with a large community. This one is young and has one main author.
+- you read a few fields of large documents on x86-64: use [simdjson](https://github.com/simdjson/simdjson) On-Demand, 2 to 3 times as fast there;
+- you walk through every value of documents of unknown shape: [yyjson](https://github.com/ibireme/yyjson) is 1.0 to 1.6 times as fast;
+- you need Windows (not supported), C, or a library with a large community. This one is young, has one main author and few users so far: test it with your own traffic before you depend on it.
 
 ## How fast, and why
 
 Measured in CI on pull requests against yyjson 0.13.0, simdjson 5.5.0, Glaze 9.1.0,
 nlohmann/json 3.12.0 and current RapidJSON. Every library gives the same results, checked
-by a checksum. The ranges span Apple M1, Neoverse-N2 and AMD EPYC 9V45.
+by a checksum. The ranges span Neoverse-N2, Intel Xeon Platinum 8370C, Intel Xeon 6975P-C and AMD EPYC 9V45.
 
 More than 1x means that qbuem-json is faster.
 
 | Task | Compared with | Speed of qbuem-json |
 |:---|:---|:---|
-| JSON into structs | Glaze | 1.1x to 1.9x |
-| JSON into structs | RapidJSON DOM, copied by hand | 3.4x to 13.7x |
-| Structs into JSON | Glaze | 1.4x to 2.4x |
-| Structs into JSON | RapidJSON Writer | 3.0x to 8.5x |
-| Reading Korean text | Glaze | 1.4x to 3.2x |
-| Writing long Korean texts | Glaze | **slower**: 0.27x to 0.77x |
-| Writing integers of all lengths | Glaze | 0.64x to 1.9x |
-| Doubles with 17 digits, both ways | Glaze | 0.79x to 1.7x |
-| Any JSON, parse | RapidJSON with the same checks | 4.0x to 9.9x |
-| Any JSON, parse | yyjson | 0.99x to 3.0x |
-| Any JSON, parse | simdjson DOM, x86-64 | 0.69x to 2.6x |
-| Any JSON, parse | simdjson DOM, Arm64 | 1.2x to 2.8x |
-| Any JSON, parse and visit every value | yyjson | **slower**: 0.60x to 0.99x |
-| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.39x to 0.43x |
+| JSON into structs | Glaze | 1.2x to 1.9x |
+| JSON into structs | RapidJSON DOM, copied by hand | 3.4x to 8.6x |
+| Structs into JSON | Glaze | 1.2x to 2.5x |
+| Structs into JSON | RapidJSON Writer | 2.5x to 6.7x |
+| Reading Korean text | Glaze | 1.3x to 4.2x |
+| Writing long Korean texts | Glaze | **slower**: 0.28x to 0.63x |
+| Writing integers of all lengths | Glaze | **slower**: 0.63x to 0.99x |
+| Doubles with 17 digits, both ways | Glaze | 0.85x to 1.6x |
+| Any JSON, parse | RapidJSON with the same checks | 3.4x to 9.9x |
+| Any JSON, parse | yyjson | 1.0x to 3.0x |
+| Any JSON, parse | simdjson DOM, x86-64 | 0.65x to 2.6x |
+| Any JSON, parse | simdjson DOM, Arm64 | 1.3x to 2.7x |
+| Any JSON, parse and visit every value | yyjson | 0.61x to 1.0x |
+| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.35x to 0.45x |
 
 **Why it wins with structs.** There is no intermediate document. Keys are compared in the
 order of the struct first, so a member costs one comparison. Text is checked for UTF-8,
-escapes and control characters while it is copied, 16 bytes at a time.
+escapes and control characters while it is copied, 16 to 64 bytes at a time.
 
 **Why it loses elsewhere.** simdjson finds the structure of the text with wide vector
 instructions before it parses, and On-Demand does not look at values you skip. yyjson
@@ -132,6 +132,7 @@ All tables, and how to run them yourself: **[Benchmarks](https://qbuem.com/qbuem
 | Many messages | `write_to(buffer, value)`, one `Document` | Memory is reused |
 | An unknown shape | `parse(doc, json)`, then `root["key"]` | Numbers you do not read are not converted |
 | A loop over members | `for (const auto &[key, val] : root.items())` | By reference there is no reference count |
+| One document, many threads | `doc.share()` before they start | [Threads](https://qbuem.com/qbuem-json/guide/threads) do not wait for each other |
 | Text that may have escapes | `val.decoded(buffer)` | No copy unless there is one |
 | Both ends are yours | `cbor::encode(value)` | A quarter smaller, same structs, about the same speed |
 
@@ -143,8 +144,8 @@ int count = root["page"]["count"] | 20;           // a default instead of a cras
 for (const auto &[key, val] : root["tags"].items())
     use(key, val.as<std::string>());
 
-root["seen"] = true;
-root.insert("by", "gateway");
+root["page"]["count"] = count;                    // change a value that is there
+root.set("by", "gateway");                        // change or add a member
 std::string out = root.dump();
 ```
 
@@ -154,7 +155,7 @@ Its DOM checks types with `assert`. In a release build a wrong type gives you ga
 read `"abc"` as the integer 6513249. Deeply nested input overflows the stack, and
 malformed UTF-8 passes, unless you know the right flags. Here all three are errors you can catch, a
 missing member can have a default, adding a value needs no allocator, and with the same
-checks parsing is 4 to 10 times as fast.
+checks parsing is 3 to 10 times as fast.
 **[Coming from RapidJSON](https://qbuem.com/qbuem-json/guide/from-rapidjson)** has the code
 side by side, and what you give up.
 
@@ -169,8 +170,9 @@ Version 1.16.0 and earlier were less strict; the [changelog](CHANGELOG.md) lists
 - **Doubles survive.** They are read correctly rounded and written with the fewest digits that give
   the same value.
 - **Types, as strictly as you ask.** See the table below.
-- **Tested** with over 700 tests, 20 fuzz targets, and ASan, UBSan and TSan on x86-64, AArch64
-  and Apple silicon, for every pull request.
+- **Tested** with over 700 tests, 21 fuzz targets, and ASan, UBSan and TSan on x86-64, AArch64
+  and Apple silicon, for every pull request. Among them are tests with eight threads, and one that lets every
+  memory allocation fail once: you get `std::bad_alloc`, not a dead process.
 
 | `{"n": …}` into an `int` | `read<T>` | `fuse<T>` | `fuse_strict<T>` |
 |:---|:---|:---|:---|

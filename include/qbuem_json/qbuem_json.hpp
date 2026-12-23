@@ -7,189 +7,11 @@
  *         are decoded (QBUEM_JSON_RAW_STRINGS keeps them raw). One pass reads JSON
  *         into structs, without a tape. All changes: CHANGELOG.md.
  *
- * v1.16.0: RFC conformance hardening, verified against the official external
- *          test suites. (1) JSONPath (RFC 9535): qbuem::query now passes the full
- *          JSONPath Compliance Test Suite (cts.json) — name selectors decode
- *          \uXXXX + surrogate pairs and match escaped object keys; invalid
- *          selectors are rejected (leading/trailing whitespace, leading zeros,
- *          '+', '-0', out-of-I-JSON-range indices, malformed number literals,
- *          unescaped control chars / invalid surrogates in strings, digit-leading
- *          shorthand names, space before a function '('); whitespace is allowed
- *          between segments inside queries. (2) Canonical JSON (RFC 8785/JCS):
- *          qbuem::canonicalize is now BYTE-EXACT — member keys sort by UTF-16
- *          code units and doubles use ECMAScript Number::toString formatting
- *          (1e+30, not 1E30). Both are locked by tests/test_rfc_conformance.cpp
- *          against the pinned official suites in CI. No public API change.
- *
- * v1.15.0: qbuem::read_strict<T> — strict deserialization for reflectable
- *          aggregates. Unlike read<T> (which silently default-constructs absent
- *          fields), read_strict throws qbuem::parse_error when a REQUIRED field
- *          is missing. A field is required unless it is a std::optional; the
- *          check nests through aggregates and present optionals (nested DTOs are
- *          validated) but not into list/map elements. Closes the "can't tell
- *          absent from default after the fact" gap for backend request DTOs.
- *          Value-rule validation (range/length/format) stays in handler code by
- *          design — see the mapping guide. Additive; read<T> is unchanged.
- *
- * v1.14.0: Macro-free aggregate reflection (GCC/Clang). A plain aggregate struct
- *          now serializes/deserializes with NO QBUEM_JSON_FIELDS registration —
- *          qbuem::write(dto) / read<Dto> and cbor::encode/decode just work, with
- *          field names recovered from __PRETTY_FUNCTION__. Covers JSON (write +
- *          read) and CBOR (encode + decode); nested aggregates, optional, and STL
- *          containers included. A QBUEM_JSON_FIELDS / from_qbuem_json
- *          registration, if present, ALWAYS wins, so this is purely additive and
- *          source-compatible. Works for aggregates of any linkage (incl.
- *          anonymous-namespace / function-local) and with non-constexpr members
- *          (std::map, etc.); up to 32 fields, default-constructible. The zero-tape
- *          fuse<T> path still requires the macro (the perf opt-in). GCC/Clang-only
- *          by design — this leverages, rather than fights, the no-MSVC scope.
- *
- * v1.13.0: JSONPath filter selectors (RFC 9535 §2.3.5). query()/jsonpath() now
- *          support `[?<expr>]`: comparisons (== != < <= > >=), existence tests
- *          (a bare relative/absolute query is true iff it selects ≥1 node), the
- *          logical operators && || ! with parentheses, literals (numbers,
- *          strings, true/false/null), singular queries (@.a.b, $.x[0]) as
- *          comparison operands, and the non-regex functions length(), count(),
- *          value(). The I-Regexp functions match()/search() are intentionally
- *          unsupported (they need a regex engine — out of scope for a single-
- *          header zero-dep library) and throw qbuem::parse_error. Filter
- *          nesting is depth-capped (512) so an adversarial query can't overflow
- *          the stack. Additive — every previously valid query behaves identically.
- *
- * v1.12.0: API hygiene (no behavior change). (1) The internal helpers behind
- *          canonicalize / diff / apply_patch / query (canon_emit_, value_equal,
- *          the p6902_* / diff_* helpers, the JSONPath parser, ndjson_blank_) now
- *          live in qbuem::json::detail instead of leaking into the public
- *          qbuem:: namespace. (2) Added buffer-reuse overloads canonicalize_to,
- *          diff_to (Value + string_view), and apply_patch_to that APPEND into a
- *          caller-owned std::string; the string-returning forms now delegate to
- *          them. (3) Added qbuem::jsonpath() as an alias for query() (the RFC 9535
- *          spelling). Public API is otherwise unchanged and source-compatible.
- *
- * v1.11.2: Correctness fixes from a full review. (1) value_equal (diff / patch
- *          `test`) now compares integers exactly — a double compare wrongly
- *          equated e.g. 2^53 and 2^53+1, so diff could miss changes to large
- *          integer IDs. (2) diff / value_equal match object keys by their DECODED
- *          name, so "a" and "a" are one key (no false remove+add). (3) the
- *          JSONPath index parser rejects out-of-int64-range indices cleanly
- *          (RFC 9535) instead of wrapping via signed overflow.
- *
- * v1.11.1: Packaging (roadmap Tier 3). Fixed the CMake install to generate and
- *          install qbuem_jsonConfig.cmake, so `find_package(qbuem_json CONFIG)`
- *          works downstream (previously only Targets + ConfigVersion shipped).
- *          Added a Conan recipe (conanfile.py + test_package) and a vcpkg port.
- *          Library code unchanged.
- *
- * v1.11.0: JSON diff + a complete functional RFC 6902 applier (roadmap Tier 3).
- *          qbuem::diff(from, to) computes the JSON Patch taking one document to
- *          the other (real-time state sync); qbuem::apply_patch(doc, patch)
- *          applies a patch and returns the result. The applier is functional
- *          (rebuild per op), so multi-op patches, array-index removal, JSON
- *          Pointer ~0/~1 unescaping, and whole-document replacement all behave
- *          correctly — the cases the in-place overlay Value::patch() cannot.
- *          Round-trip apply_patch(A, diff(A,B)) == B is verified + fuzzed.
- *
- * v1.10.0: SAX-style event visitor (roadmap Tier 2). qbuem::visit(value, handler)
- *          and sax_parse(json, handler) walk a document depth-first, emitting an
- *          event per node (start_object/key/string/integer/…) to a handler
- *          derived from qbuem::sax_handler — for transcoding / inspection / folds
- *          without hand-navigating the DOM. Static dispatch (no virtuals); a
- *          handler returning false aborts the walk. An event walk over the proven
- *          tape parser, not a second parser (use NDJSON for data larger than RAM).
- *
- * v1.9.0: WebAssembly module (roadmap Tier 2). bindings/wasm compiles the engine
- *         to WASM via Emscripten/Embind, exposing validate / minify / prettify /
- *         canonicalize / JSONPath query to the browser and Node — the operations
- *         JS lacks natively. No library change; a new build target + npm package.
- *
- * v1.8.0: JSONPath query (roadmap Tier 2, RFC 9535 structural selectors).
- *         qbuem::query(root, "$.store.book[-1].title") returns every Value a
- *         query selects, in document order. Supports root, member access,
- *         array index (incl. negative), wildcard, recursive descent (..),
- *         array slices (start:end:step), and unions. Filter expressions
- *         ([?...]) are rejected (planned). The query parser is fuzzed.
- *
- * v1.7.0: Canonical JSON (roadmap Tier 1, final). qbuem::canonicalize(json)
- *         returns a deterministic serialization — object keys sorted, no
- *         whitespace, shortest numbers, minimal string escaping, -0 normalized —
- *         so the same logical document always hashes to the same bytes (for
- *         signing / dedup / content-addressing). Follows the RFC 8785 (JCS)
- *         structure; strict-parses its input.
- *
- * v1.6.0: NDJSON / JSON Lines (roadmap Tier 1). qbuem::read_lines<T>(text, fn)
- *         decodes one JSON value per line, reusing a single Document so a
- *         multi-GB stream is processed in bounded memory; a vector-returning
- *         overload collects them. qbuem::write_lines(buf, range) serializes a
- *         range as NDJSON. Blank lines are skipped, CRLF trimmed, and the final
- *         line need not be newline-terminated.
- *
- * v1.5.0: Field rename (roadmap Tier 1). A field in QBUEM_JSON_FIELDS may now be
- *         written `(member, "jsonKey")` to map it to a different wire key
- *         (snake_case C++ ↔ camelCase JSON, reserved words, API interop); a bare
- *         name behaves exactly as before. Skipping a field needs no syntax —
- *         omit it from the list. Works across DOM, fuse, and CBOR, and composes
- *         with QBUEM_JSON_FIELDS_TPL.
- *
- * v1.4.0: Enum support (roadmap Tier 1). Any enum/enum class now serializes out
- *         of the box as its underlying integer across every engine (DOM, fuse,
- *         CBOR). Opt into a string representation with QBUEM_JSON_ENUM(E, A, B,
- *         …): the value round-trips as its enumerator name (JSON string / CBOR
- *         text). Absent object keys already leave a field at its default, so
- *         "default value on read" needs no annotation.
- *
- * v1.3.0: Rich parse-error context (roadmap Tier 1). parse_error now carries
- *         line() and column() (1-based) in addition to offset(), and what()
- *         reads "… at line L column C (byte offset N)". New free function
- *         qbuem::format_error(e, source) renders the failing line with a caret
- *         under the column (Glaze/serde-style). Location is computed only on the
- *         cold error path; binary/CBOR errors report line/column 0.
- * v1.2.0: QBUEM_JSON_FIELDS_TPL — register a CLASS TEMPLATE once and every
- *         instantiation gets the full ADL surface (DOM read/write, Nexus fuse,
- *         FastWriter, CBOR encode/decode) as function templates. Pass the
- *         template-parameter list and dependent type parenthesized:
- *         QBUEM_JSON_FIELDS_TPL((typename T), (Box<T>), v, tag). Single- and
- *         multi-parameter templates supported; no per-instantiation registration.
- * v1.1.4: CBOR DECODE positional fast path (same wire format). A struct map whose
- *         keys arrive in declaration order (our own encoder, and most others,
- *         preserve order) is decoded with one direct byte compare per field — no
- *         hash, no switch indirect branch. The first out-of-order key flips to
- *         the existing hash-dispatch loop, so reordered / foreign / partial maps
- *         stay correct. ~1.4–1.8x faster struct decode (all-scalar messages land
- *         near the key-less floor). 572/572 green, ASan/UBSan + 8M-iter fuzz clean.
- * v1.1.3: CBOR DECODE hot-path optimization (same wire format). read_head splits
- *         into a tiny inline fast path (value < 24, the common case) + an
- *         out-of-line multi-byte tail; short field-name keys (≤8 B) verify by
- *         length alone (the hash already IS the bytes, so it's a complete
- *         anti-spoof check) skipping a per-field memcmp; multi-byte heads and
- *         IEEE-754 doubles are read/written via bswap+memcpy instead of byte
- *         loops. ~7% faster decode on all-scalar messages, ~15% on nested/struct
- *         payloads. 571/571 green, ASan/UBSan + fuzz clean.
- * v1.1.2: CBOR encode/decode hot-path optimization (same wire format). Encode now
- *         runs through the FastWriter (stack buffer, batched flush), precomputes
- *         each struct field key at compile time, and bulk-writes multi-byte heads
- *         + doubles; decode reserves definite-length sequences (capped). Encode is
- *         ~2.5x faster (now faster than JSON) and decode faster still.
- * v1.1.1: CBOR struct maps are now DEFINITE-length (0xA0|N, no trailing break) —
- *         smaller payloads + counted-loop decode. Wire-compatible (decoders read
- *         both definite and indefinite maps).
- *
- * 🏆 Ultimate C++20 JSON Library - 100% Complete!
- *
- * (c) 2026 qbuem and the qbuem-json Authors.
- *
- * Performance (Hybrid Strategy, twitter.json, -O3 -march=native):
- * ✨ qbuem-json DOM:   2.4–2.9 GB/s parse · 5.3–7.2 GB/s serialize
- * ✨ qbuem-json Nexus: 50–230 ns struct mapping (Simple→Recursive Tree)
- *
- * Core Engines:
- * ✅ Dual-Engine Architecture: Choose between DOM and Nexus Fusion.
- * ✅ Nexus Fusion (Zero-Tape): Direct JSON-to-Struct mapping.
- * ✅ Correctly rounded float parsing: Eisel-Lemire + exact comparison for ties.
- * ✅ Full SIMD: AVX-512, NEON, and SWAR structural indexing.
- * ✅ C++20 Native: Concepts, Ranges, and std::pmr support.
- * ✅ CBOR codec (RFC 8949): qbuem::cbor::encode/decode — the same
- *    QBUEM_JSON_FIELDS list serializes to compact binary that any RFC 8949
- *    decoder (e.g. JS cbor-x) reads without a shared schema.
+ * Two ways to read:
+ *   parse()             a document to look around in and to edit (qbuem::Value)
+ *   read<T>(), fuse<T>()  JSON text straight into a struct
+ * and write() / dump() for the way back. Measurements against other libraries, made by
+ * CI on several CPUs: https://qbuem.com/qbuem-json/guide/benchmarks
  *
  * Documentation: https://qbuem.com/qbuem-json/
  *
@@ -216,13 +38,12 @@
  *    - To support third-party types without macro injection, simply implement
  * these two ADL functions manually in the target type's namespace.
  *
- * 3. High-Performance Constraints (PGO/LTO Sensitivities)
- *    - Tape nodes (TapeNode) are strictly 8 bytes.
- *    - Adding new loop back-edges (`continue`, `break`) in the core
- * serialization loop has historically devastated Apple Silicon (PGO/LTO)
- * performance.
- *    - `std::to_chars` is the backbone of the "qbuem-json Float/Int" serialization
- * paths.
+ * 3. The tape
+ *    - A TapeNode is 8 bytes and is never changed after parsing. What the program edits
+ * is kept in `Edits`, beside it; an unedited document tests one byte (`edited_`).
+ *    - What a loop holds should fit into registers: do not hand the address of an
+ * iterator to a function that is not inlined.
+ *    - Compare the speed of a change on the CPUs of CI (compare.yml), not on one machine.
  *
  * 4. Limits & Invariants (enforced at parse time)
  *    - Max token length in the DOM: TapeNode::kMaxLength (64 MiB). A longer string
@@ -303,7 +124,6 @@
 #include <memory>
 #include <new>
 #include <memory_resource>
-#include <mutex>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -353,14 +173,6 @@
 #endif
 #elif defined(__arm__) || defined(_M_ARM)
 #define QBUEM_ARCH_ARM32 1
-#elif defined(__mips__)
-#define QBUEM_ARCH_MIPS 1
-#elif defined(__riscv)
-#define QBUEM_ARCH_RISCV 1
-#elif defined(__s390x__)
-#define QBUEM_ARCH_S390X 1
-#elif defined(__powerpc__) || defined(_M_PPC)
-#define QBUEM_ARCH_PPC 1
 #endif
 
 // SIMD Detection (compile-time)
@@ -375,38 +187,11 @@
 #elif defined(__AVX2__)
 #define QBUEM_HAS_AVX2 1
 #include <immintrin.h>
-#elif defined(__SSE4_2__)
-#define QBUEM_HAS_SSE42 1
-#include <nmmintrin.h>
 #endif
 #elif defined(QBUEM_ARCH_ARM64) || defined(QBUEM_ARCH_ARM32)
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #define QBUEM_HAS_NEON 1
 #include <arm_neon.h>
-#endif
-// ARM ISA extension detection — all require -march=native or explicit target
-// flags DOTPROD: UDOT/SDOT 4×uint8 multiply-accumulate.
-//   Available on: Apple Silicon, ARM v8.2+ CPUs.
-//   Enables branchless 4-byte character classification in a single instruction.
-#if defined(__ARM_FEATURE_DOTPROD)
-#define QBUEM_HAS_DOTPROD 1
-#endif
-// SVE: ARM Scalable Vector Extension (variable-width SIMD: 128–2048 bits).
-//   Available on: AWS Graviton 3 (Neoverse V1, 256-bit), Neoverse V2,
-//   Cortex-X4. NOT available on Apple Silicon (AMX is Apple's proprietary
-//   equivalent). NOT exposed on Linux kernels < 5.16 even when hardware
-//   supports it. Use only with explicit -march=armv8.4-a+sve guard or runtime
-//   detection.
-#if defined(__ARM_FEATURE_SVE)
-#define QBUEM_HAS_SVE 1
-#include <arm_sve.h>
-#endif
-// SHA3/EOR3: 3-way XOR (EOR3), rotate-XOR (RAX1), XOR-accumulate (XAR).
-//   Available on: Apple Silicon (M2+), ARM v8.4+ CPUs.
-//   NOT available on Apple M1.
-//   EOR3 enables single-instruction backslash-escape propagation in Stage 1.
-#if defined(__ARM_FEATURE_SHA3)
-#define QBUEM_HAS_SHA3 1
 #endif
 #endif
 
@@ -519,6 +304,7 @@ inline constexpr bool kRelaxed = false;
 namespace rfc8259 {
 inline Value parse_strict(DocumentView &doc, ::std::string_view json);
 inline const char *value_end_(::std::string_view json) noexcept;
+inline void validate(::std::string_view json);
 } // namespace rfc8259
 
 // Thrown by parse / parse_reuse / parse_strict (and read<T> / fuse<T>) when the
@@ -773,11 +559,91 @@ struct Stage1Index {
 
 // Mutation overlay entry: stores the new type + serialized content for a
 // value that has been set() since parse.  Keyed by tape index.
-struct MutationEntry {
-  TapeNodeType type;
-  std::string data; // string content (no quotes) for StringRaw;
-                    // decimal text for Integer/Double;
-                    // empty for Null/BooleanTrue/BooleanFalse
+struct DocumentState;
+
+// A value that an edit brought into a document, as JSON text. The text never changes:
+// edits inside the value are kept by document(), which exists once somebody looks inside.
+class InsertedValue {
+  mutable ::std::atomic<DocumentState *> doc_{nullptr};
+
+public:
+  const ::std::string key; // as written in a document; empty if this is no member
+  const ::std::string text;
+  ::std::shared_ptr<InsertedValue> before; // what a set() replaced by this
+
+  InsertedValue(::std::string raw_key, ::std::string json)
+      : key(::std::move(raw_key)), text(::std::move(json)) {}
+  InsertedValue(const InsertedValue &) = delete;
+  InsertedValue &operator=(const InsertedValue &) = delete;
+  ~InsertedValue() { forget(); }
+
+  // The value as a document of its own, or null if it cannot be parsed (a string of
+  // more than 64 MiB). Several threads may ask at the same time.
+  DocumentState *document() const;
+  DocumentState *opened() const noexcept { return doc_.load(::std::memory_order_acquire); }
+  void forget() noexcept; // drops what was edited inside
+};
+
+// What the program changed in a document. Values are named by their node in the tape,
+// which itself never changes.
+struct Edits {
+  struct Child {
+    static constexpr uint32_t kGone = UINT32_MAX;
+    uint32_t at = 0; // node of a parsed value; 0: see |inserted|; kGone: erased
+    ::std::shared_ptr<InsertedValue> inserted;
+    bool gone() const noexcept { return at == kGone; }
+  };
+  // The members or elements of one container, in order. Erasing leaves a gap, so that a
+  // loop over the container may erase what it is looking at.
+  struct Children {
+    ::std::vector<Child> list;
+    size_t gaps = 0;
+    size_t size() const noexcept { return list.size() - gaps; }
+    void erase(size_t pos) noexcept {
+      list[pos].at = Child::kGone; // the value stays: a loop may still be looking at it
+      ++gaps;
+    }
+    void insert(size_t pos, Child c) {
+      list.insert(list.begin() + static_cast<::std::ptrdiff_t>(pos), ::std::move(c));
+    }
+    void close_gaps() {
+      if (gaps < 16 || gaps < list.size() / 2) return;
+      ::std::erase_if(list, [](const Child &c) { return c.gone(); });
+      gaps = 0;
+    }
+  };
+  struct Replacement {
+    TapeNodeType type;
+    ::std::string data; // the text of a string, the digits of a number
+    ::std::shared_ptr<InsertedValue> json; // an object or array
+  };
+
+  ::std::unordered_map<uint32_t, Children> children; // of containers whose list changed
+  ::std::unordered_map<uint32_t, Replacement> replaced;
+  // Node ranges of erased values, for Values that still refer to them. Disjoint.
+  ::std::map<uint32_t, uint32_t> erased;
+
+  bool is_erased(uint32_t i) const noexcept {
+    auto it = erased.upper_bound(i);
+    return it != erased.begin() && i < (--it)->second;
+  }
+  void mark_erased(uint32_t from, uint32_t to) {
+    erased.erase(erased.lower_bound(from), erased.lower_bound(to));
+    erased.emplace(from, to);
+  }
+  void clear() noexcept {
+    children.clear();
+    replaced.clear();
+    erased.clear();
+  }
+  // fn(value) for everything that was inserted.
+  template <typename Fn> void each_inserted(Fn &&fn) const {
+    for (const auto &[at, c] : children)
+      for (const Child &child : c.list)
+        if (child.inserted && !child.gone()) fn(*child.inserted);
+    for (const auto &[at, r] : replaced)
+      if (r.json) fn(*r.json);
+  }
 };
 
 // DocumentState: The heap-allocated internal data for a JSON document.
@@ -799,33 +665,34 @@ struct DocumentState {
     }
   };
   mutable RelaxedSize last_dump_size_;
-  // Set once any of the overlays below may be non-empty, so that reading an unedited
-  // document tests one byte. Every write to them goes through edit_().
+  // Set once |edits| may be non-empty, so that reading an unedited document tests one
+  // byte. Every write to |edits| goes through edit_().
   bool edited_ = false;
-  // Set by share(): Values do not count references, and synthetic_docs_ is complete.
+  // Set by share(): Values do not count references, and inserted values are parsed.
   bool shared_ = false;
-  DocumentState &edit_() noexcept {
+  bool saved_ = false; // see EditsBackup
+  Edits edits;
+  ::std::string own_text; // |source| of an inserted value
+
+  Edits &edit_() noexcept {
     edited_ = true;
-    shared_ = false;
-    return *this;
+    if (QBUEM_UNLIKELY(shared_)) unshare_();
+    return edits;
   }
-  ::std::unordered_map<uint32_t, MutationEntry> mutations_;
-  ::std::unordered_set<uint32_t> deleted_;
-  ::std::unordered_map<uint32_t,
-                       ::std::vector<::std::pair<::std::string, ::std::string>>>
-      additions_;
-
-  struct ArrayInsertion {
-    size_t index;
-    ::std::string data;
-  };
-  ::std::unordered_map<uint32_t, ::std::vector<ArrayInsertion>>
-      array_insertions_;
-
-  mutable ::std::unordered_map<::std::string, ::std::shared_ptr<DocumentState>>
-      synthetic_docs_;
-  // Lookups in an edited document fill synthetic_docs_; several threads may do that.
-  mutable ::std::mutex synthetic_mutex_;
+  void unshare_() noexcept {
+    shared_ = false;
+    edits.each_inserted([](const InsertedValue &v) {
+      if (DocumentState *doc = v.opened()) doc->unshare_();
+    });
+  }
+  // Before |source| gets another text.
+  void forget_text_() noexcept {
+    last_dump_size_ = 0;
+    escapes_.store(0, ::std::memory_order_relaxed);
+    if (QBUEM_UNLIKELY(edited_)) edits.clear();
+    edited_ = false;
+    shared_ = false;
+  }
 
   DocumentState() = default;
   explicit DocumentState(::std::string_view json) : source(json) {}
@@ -854,22 +721,20 @@ struct DocumentState {
 
   void share() {
     (void)has_escapes_();
-    for (const auto &[at, members] : additions_)
-      for (const auto &m : members) (void)get_synthetic(m.second);
-    for (const auto &[at, elements] : array_insertions_)
-      for (const auto &e : elements) (void)get_synthetic(e.data);
-    for (const auto &[text, doc] : synthetic_docs_)
-      if (doc) doc->share();
+    edits.each_inserted([](const InsertedValue &v) {
+      if (DocumentState *doc = v.document()) doc->share();
+    });
     shared_ = true;
   }
-
-  // Forward declaration of get_synthetic for DocumentState
-  DocumentState *get_synthetic(const ::std::string &json_str) const;
 
   // Prevent copying/moving the state itself; always handle via pointers.
   DocumentState(const DocumentState &) = delete;
   DocumentState &operator=(const DocumentState &) = delete;
 };
+
+inline void InsertedValue::forget() noexcept {
+  if (DocumentState *doc = doc_.exchange(nullptr, ::std::memory_order_acq_rel)) doc->deref();
+}
 
 /// @brief A lightweight handle to a parsed JSON document's internal state.
 /// @details DocumentView (aliased as Document) manages the lifetime of a
@@ -935,11 +800,6 @@ public:
 
   // Implicit conversion to bool for validity check
   explicit operator bool() const noexcept { return state_ != nullptr; }
-
-  // Forward synthetic doc lookup to state
-  DocumentState *get_synthetic(const ::std::string &json_str) const {
-    return state_ ? state_->get_synthetic(json_str) : nullptr;
-  }
 };
 
 // C++20 Concepts — named constraints used throughout Value/SafeValue
@@ -958,25 +818,24 @@ concept JsonReadable =
     std::same_as<T, bool> || JsonInteger<T> || JsonFloat<T> ||
     std::same_as<T, std::string> || std::same_as<T, std::string_view>;
 
-/// Types that can be written into a JSON value via set()/operator=().
+/// What can be written as a scalar, without a mapping.
 template <typename T>
 concept JsonWritable =
     std::same_as<T, std::nullptr_t> || std::same_as<T, bool> ||
     JsonInteger<T> || JsonFloat<T> || std::convertible_to<T, std::string_view>;
-
-/// Scalar-only subset of JsonWritable: excludes string-like types.
-/// Used for insert<T>/push_back<T> templates to prevent ambiguity with
-/// the insert(key, string_view) overload that would cause infinite recursion.
-template <typename T>
-concept JsonScalarOnly =
-    std::same_as<T, std::nullptr_t> || std::same_as<T, bool> ||
-    JsonInteger<T> || JsonFloat<T>;
 
 // Forward declarations
 
 class SafeValue; // optional-propagating proxy (defined after Value)
 
 // Value + zero-copy dump()
+
+namespace detail {
+template <typename T> void from_json(const Value &v, T &out);
+template <typename T> std::string to_json_str(const T &in);
+inline bool value_equal(const Value &a, const Value &b);
+class EditsBackup;
+} // namespace detail
 
 /// @brief The primary accessor type for the qbuem-json DOM.
 /// @details `Value` is a lightweight handle consisting of a pointer to the
@@ -1420,9 +1279,6 @@ using std::int32_t; using std::int64_t;
 
    /** Minimum decimal exponent in pow10_sig_table. */
    inline constexpr auto POW10_SIG_TABLE_128_MIN_EXP = -343;
-
-   /** Maximum decimal exponent in pow10_sig_table. */
-   inline constexpr auto POW10_SIG_TABLE_128_MAX_EXP = 324;
 
    /** Minimum exact decimal exponent in pow10_sig_table */
    inline constexpr auto POW10_SIG_TABLE_128_MIN_EXACT_EXP = 0;
@@ -3727,9 +3583,9 @@ public:
 private:
   // Pure: tells the compiler that what it has loaded is still good after the call.
   [[gnu::pure]] QBUEM_NOINLINE TapeNodeType edited_type_() const noexcept {
-    if (doc_->deleted_.count(idx_)) return TapeNodeType::Null;
-    auto it = doc_->mutations_.find(idx_);
-    return it != doc_->mutations_.end() ? it->second.type : doc_->tape[idx_].type();
+    if (doc_->edits.is_erased(idx_)) return TapeNodeType::Null;
+    const auto it = doc_->edits.replaced.find(idx_);
+    return it != doc_->edits.replaced.end() ? it->second.type : doc_->tape[idx_].type();
   }
   QBUEM_INLINE TapeNodeType effective_type_() const noexcept {
     if (QBUEM_UNLIKELY(!doc_))
@@ -3799,116 +3655,63 @@ public:
   /// Internal: Returns the DocumentState pointer.
   DocumentState *state() const noexcept { return doc_; }
 
-  // ── set<T>(): write / mutate a value
+  // ── Changing a value
   //
-  // Replaces the value at this tape position with a new value.
-  // The mutation is stored in doc_->mutations_ (overlay map).
-  // Subsequent as<T>(), type checkers, and dump() reflect the mutation.
+  //   root["n"] = 42;   root["list"] = std::vector{1, 2};   root["user"].set(user);
   //
-  // Structural mutations (object keys, array elements) are not supported here
-  // — set() targets scalar replacement at an existing tape position.
+  // The new value may be of any type that write() takes. Changing what is not there
+  // (root["typo"] = 1) throws: a missing member is added with set(key, value).
+  // Edits are kept beside the parsed document and show in every way of reading it.
 
-  void set(std::nullptr_t) {
-    if (!doc_)
-      return;
-    doc_->edit_().mutations_[idx_] = {TapeNodeType::Null, {}};
-    doc_->last_dump_size_ = 0; // invalidate size cache
+  template <typename T>
+    requires(!std::same_as<T, Value>)
+  void set(const T &val) {
+    if (!can_change_()) return;
+    if constexpr (std::same_as<T, std::nullptr_t>) {
+      replace_({TapeNodeType::Null, {}, {}});
+    } else if constexpr (std::same_as<T, bool>) {
+      replace_({val ? TapeNodeType::BooleanTrue : TapeNodeType::BooleanFalse, {}, {}});
+    } else if constexpr (JsonInteger<T>) {
+      replace_({TapeNodeType::Integer, scalar_to_json_(val), {}});
+    } else if constexpr (JsonFloat<T>) {
+      replace_({std::isfinite(val) ? TapeNodeType::Double : TapeNodeType::Null,
+                std::isfinite(val) ? scalar_to_json_(val) : std::string(), {}});
+    } else if constexpr (std::convertible_to<const T &, std::string_view>) {
+      replace_({TapeNodeType::StringRaw, std::string(std::string_view(val)), {}});
+    } else {
+      set_text_(json_text_(val));
+    }
+  }
+  // A copy of another value, of this or another document. (Assignment is different:
+  // `value = other` makes the variable `value` refer to what `other` refers to.)
+  void set(const Value &v) {
+    if (can_change_()) set_text_(v.dump());
+  }
+  // The same from JSON text.
+  void set_json(std::string_view json) {
+    check_json_(json);
+    if (can_change_()) set_text_(std::string(json));
   }
 
-  void set(bool b) {
-    if (!doc_)
-      return;
-    doc_->edit_().mutations_[idx_] = {
-        b ? TapeNodeType::BooleanTrue : TapeNodeType::BooleanFalse, {}};
-    doc_->last_dump_size_ = 0;
+  // set(key, value): changes the member, or adds it if there is none. (insert() always
+  // adds, without looking whether the key is there: faster for building an object.)
+  template <typename T> void set(std::string_view key, const T &val) {
+    set_member_(raw_key_(key), json_text_(val));
+  }
+  void set_json(std::string_view key, std::string_view json) {
+    check_json_(json);
+    set_member_(raw_key_(key), std::string(json));
   }
 
-  template <JsonInteger T> void set(T val) {
-    if (!doc_)
-      return;
-    char buf[24];
-    // Dispatch on signedness so unsigned values above INT64_MAX serialize
-    // correctly (static_cast<int64_t>(UINT64_MAX) would emit "-1").
-    char *ptr = std::is_unsigned_v<T>
-                    ? detail::qj_nc::to_chars(buf, static_cast<uint64_t>(val))
-                    : detail::qj_nc::to_chars(buf, static_cast<int64_t>(val));
-    doc_->edit_().mutations_[idx_] = {TapeNodeType::Integer, std::string(buf, ptr)};
-    doc_->last_dump_size_ = 0;
-  }
-
-  template <JsonFloat T> void set(T val) {
-    if (!doc_)
-      return;
-    char buf[40];
-    char *ptr = detail::qj_nc::to_chars(buf, static_cast<double>(val));
-    doc_->edit_().mutations_[idx_] = {TapeNodeType::Double, std::string(buf, ptr)};
-    doc_->last_dump_size_ = 0;
-  }
-
-  void set(std::string_view s) {
-    if (!doc_)
-      return;
-    doc_->edit_().mutations_[idx_] = {TapeNodeType::StringRaw, std::string(s)};
-    doc_->last_dump_size_ = 0;
-  }
-  void set(const std::string &s) { set(std::string_view(s)); }
-  void set(const char *s) { set(std::string_view(s)); }
-
-  // unset() — undo a previous set() and revert to the original parsed value.
-  //
-  // Removes the mutation overlay for this tape position so that subsequent
-  // reads (as<T>(), type_name(), dump()) return the value that was present
-  // in the original parsed JSON.
-  //
-  // Important: this is NOT a "reset to null".  After unset():
-  //   - type_name() reflects the *original* parsed type (e.g. still "bool"
-  //     if the parsed value was a boolean)
-  //   - as<T>() returns the original parsed value
-  //
-  // unset() only affects the scalar mutation overlay (mutations_).  Keys
-  // added via insert() or elements added via push_back() are unaffected.
-  // On an invalid Value (doc_=nullptr) this is a no-op.
+  // Undoes set() on this value: it is again what was parsed. What was edited inside an
+  // object or array (insert, erase, ...) stays.
   void unset() {
-    if (!doc_)
-      return;
-    doc_->mutations_.erase(idx_);
-    doc_->last_dump_size_ = 0;
+    if (doc_) doc_->edits.replaced.erase(idx_);
   }
 
-  // ── operator= write overloads ─────────────────────────────────────────────
-  //
-  // Enables: root["key"] = 42;  root["arr"][0] = "text";
-  // Each overload delegates to set() and returns *this for chaining.
-  // The compiler-generated copy assignment (Value& = const Value&) is
-  // retained for view-copy semantics (root["x"] = other_value_ref).
-
-  Value &operator=(std::nullptr_t) {
-    set(nullptr);
-    return *this;
-  }
-  Value &operator=(bool b) {
-    set(b);
-    return *this;
-  }
-  Value &operator=(const char *s) {
-    set(s);
-    return *this;
-  }
-  Value &operator=(std::string_view s) {
-    set(s);
-    return *this;
-  }
-  Value &operator=(const std::string &s) {
-    set(s);
-    return *this;
-  }
-
-  template <JsonInteger T> Value &operator=(T val) {
-    set(val);
-    return *this;
-  }
-
-  template <JsonFloat T> Value &operator=(T val) {
+  template <typename T>
+    requires(!std::derived_from<std::remove_cvref_t<T>, Value>)
+  Value &operator=(const T &val) {
     set(val);
     return *this;
   }
@@ -3972,42 +3775,9 @@ public:
   Value operator[](std::string_view key) const {
     if (!is_object())
       return {};
-    if (QBUEM_LIKELY(!doc_->edited_)) {
-      const uint32_t at = member_(key);
-      return at ? Value(doc_, at) : Value();
-    }
-    uint32_t i = idx_ + 1;
-    const size_t ntape = doc_->tape.size();
-    while (i < ntape) {
-      const auto t = doc_->tape[i].type();
-      if (t == TapeNodeType::ObjectEnd)
-        break;
-      // Skip deleted keys transparently
-      if (QBUEM_UNLIKELY(!doc_->deleted_.empty() && doc_->deleted_.count(i))) {
-        i = skip_value_(i + 1);
-        continue;
-      }
-      const TapeNode &kn = doc_->tape[i];
-      const char *kdata = doc_->source.data() + kn.offset;
-      const size_t klen = kn.length();
-      if (klen == key.size() && std::memcmp(kdata, key.data(), klen) == 0)
-        return Value(doc_, i + 1);
-      i = skip_value_(i + 1);
-    }
-    if (QBUEM_UNLIKELY(doc_->has_escapes_()))
-      if (const uint32_t at = escaped_key_(key)) return Value(doc_, at + 1);
-    if (QBUEM_UNLIKELY(!doc_->additions_.empty())) {
-      auto ait = doc_->additions_.find(idx_);
-      if (ait != doc_->additions_.end()) {
-        for (const auto &p : ait->second) {
-          if (is_key_(p.first, key)) {
-            DocumentState *synth = doc_->get_synthetic(p.second);
-            return Value(synth, 0);
-          }
-        }
-      }
-    }
-    return {};
+    if (QBUEM_UNLIKELY(doc_->edited_)) return edited_member_(key);
+    const uint32_t at = member_(key);
+    return at ? Value(doc_, at) : Value();
   }
 
   // int overload — prevents implicit conversion of int literals through
@@ -4025,47 +3795,237 @@ public:
   Value operator[](size_t index) const {
     if (!is_array())
       return {};
-    if (QBUEM_LIKELY(!doc_->edited_)) {
-      const TapeNode *const base = doc_->tape.base;
-      uint32_t i = idx_ + 1;
-      for (; !is_end_(base[i]); --index, i = after_(doc_, i))
-        if (index == 0) return Value(doc_, i);
-      return {};
-    }
-    uint32_t i = idx_ + 1;
-    const size_t ntape = doc_->tape.size();
-    size_t count = 0;
-    while (i < ntape) {
-      const auto t = doc_->tape[i].type();
-      if (t == TapeNodeType::ArrayEnd)
-        break;
-      // Skip deleted elements transparently
-      if (QBUEM_UNLIKELY(!doc_->deleted_.empty() && doc_->deleted_.count(i))) {
-        i = skip_value_(i);
-        continue;
-      }
-      if (count == index)
-        return Value(doc_, i);
-      i = skip_value_(i);
-      ++count;
-    }
-
-    // Check array_insertions_
-    if (QBUEM_UNLIKELY(!doc_->array_insertions_.empty())) {
-      auto iit = doc_->array_insertions_.find(idx_);
-      if (iit != doc_->array_insertions_.end()) {
-        for (const auto &ins : iit->second) {
-          if (ins.index == index) {
-            DocumentState *synth = doc_->get_synthetic(ins.data);
-            return Value(synth, 0);
-          }
-        }
-      }
-    }
-    return {};
+    if (QBUEM_UNLIKELY(doc_->edited_)) return edited_element_(index);
+    return parsed_element_(index);
   }
 
 private:
+  QBUEM_INLINE Value parsed_element_(size_t index) const {
+    const TapeNode *const base = doc_->tape.base;
+    uint32_t i = idx_ + 1;
+    for (; !is_end_(base[i]); --index, i = after_(doc_, i))
+      if (index == 0) return Value(doc_, i);
+    return {};
+  }
+
+  // ── What was edited ───────────────────────────────────────────────────────
+
+  // What set() put in place of this value, or null.
+  const Edits::Replacement *replacement_() const noexcept {
+    const auto it = doc_->edits.replaced.find(idx_);
+    return it != doc_->edits.replaced.end() ? &it->second : nullptr;
+  }
+  // The object or array that this value is now: this one, or the one set() put here.
+  // Invalid if that cannot be parsed. Only for a value whose type is object or array.
+  Value container_() const {
+    const Edits::Replacement *r = replacement_();
+    if (QBUEM_LIKELY(!r)) return Value(Borrow{}, doc_, idx_);
+    return Value(Borrow{}, r->json ? r->json->document() : nullptr, 0);
+  }
+  // The list of members or elements if that was changed, or null.
+  const Edits::Children *children_() const noexcept {
+    const auto it = doc_->edits.children.find(idx_);
+    return it != doc_->edits.children.end() ? &it->second : nullptr;
+  }
+  // Where a value is. Small, so that calls return it in registers: loops get theirs this
+  // way, because handing out the address of an iterator would keep all of it in memory.
+  struct Place {
+    DocumentState *doc;
+    uint32_t idx;
+  };
+  static QBUEM_NOINLINE Place child_place_(DocumentState *doc, const Edits::Child &c) {
+    if (c.at && !c.gone()) return {doc, c.at};
+    return {c.inserted ? c.inserted->document() : nullptr, 0};
+  }
+  static Value child_value_(DocumentState *doc, const Edits::Child &c) {
+    const Place p = child_place_(doc, c);
+    return Value(p.doc, p.idx);
+  }
+  static QBUEM_NOINLINE std::string_view child_key_(const DocumentState *doc,
+                                                    const Edits::Child &c) noexcept {
+    if (!c.at || c.gone())
+      return c.inserted ? std::string_view(c.inserted->key) : std::string_view();
+    const TapeNode kn = doc->tape[c.at - 1];
+    return {doc->source.data() + kn.offset, kn.length()};
+  }
+
+  QBUEM_NOINLINE Value edited_member_(std::string_view key) const {
+    const Value c = container_();
+    if (!c.doc_) return {};
+    const Edits::Children *all = c.children_();
+    if (!all) {
+      const uint32_t at = c.member_(key);
+      return at ? Value(c.doc_, at) : Value();
+    }
+    const size_t pos = find_child_(c.doc_, *all, key);
+    return pos != all->list.size() ? child_value_(c.doc_, all->list[pos]) : Value();
+  }
+  QBUEM_NOINLINE Value edited_element_(size_t index) const {
+    const Value c = container_();
+    if (!c.doc_) return {};
+    const Edits::Children *all = c.children_();
+    if (!all) return c.parsed_element_(index);
+    const size_t pos = nth_child_(*all, index);
+    return pos != all->list.size() ? child_value_(c.doc_, all->list[pos]) : Value();
+  }
+  // Position of the first member |key|, list.size() if there is none. As in a parsed
+  // object, a key written with escapes counts only if none matches byte for byte.
+  static size_t find_child_(const DocumentState *doc, const Edits::Children &all,
+                            std::string_view key) {
+    const size_t n = all.list.size();
+    for (size_t i = 0; i < n; ++i)
+      if (!all.list[i].gone() && child_key_(doc, all.list[i]) == key) return i;
+    for (size_t i = 0; i < n; ++i)
+      if (!all.list[i].gone() && is_key_(child_key_(doc, all.list[i]), key)) return i;
+    return n;
+  }
+  // Position of element |index|; list.size() if there are no more.
+  static size_t nth_child_(const Edits::Children &all, size_t index) noexcept {
+    if (all.gaps == 0) return std::min(index, all.list.size());
+    size_t i = 0;
+    for (; i < all.list.size(); ++i)
+      if (!all.list[i].gone() && index-- == 0) break;
+    return i;
+  }
+
+  // ── Editing ───────────────────────────────────────────────────────────────
+
+  // An edit that has nothing to act on is an error: it would be lost without a trace.
+  // (1.16 ignored it, and so does QBUEM_JSON_RELAXED.)
+  static bool cannot_edit_(const char *why) {
+    if constexpr (!kRelaxed) throw std::runtime_error(why);
+    return false;
+  }
+  bool can_change_() const {
+    if (doc_ && !(doc_->edited_ && doc_->edits.is_erased(idx_))) return true;
+    return cannot_edit_("qbuem::Value::set: there is no value here to change; add a member "
+                        "with set(key, value), an element with push_back(value)");
+  }
+  static void check_json_(std::string_view json) {
+    if constexpr (!kRelaxed) rfc8259::validate(json);
+  }
+  static std::string raw_key_(std::string_view key) {
+    const std::string quoted = scalar_to_json_(key);
+    return quoted.substr(1, quoted.size() - 2);
+  }
+  template <typename T> static std::string json_text_(const T &val) {
+    if constexpr (std::derived_from<T, Value>) return val.dump();
+    else if constexpr (std::same_as<T, std::nullptr_t> || std::same_as<T, bool> ||
+                       JsonInteger<T> || JsonFloat<T>)
+      return scalar_to_json_(val);
+    else if constexpr (std::same_as<T, std::vector<bool>::reference>)
+      return scalar_to_json_(static_cast<bool>(val));
+    else if constexpr (std::convertible_to<const T &, std::string_view>)
+      return scalar_to_json_(std::string_view(val));
+    else return detail::to_json_str(val);
+  }
+
+  void replace_(Edits::Replacement by) const {
+    doc_->edit_().replaced.insert_or_assign(idx_, std::move(by));
+  }
+  // Replaces this value by |json|, which is well-formed.
+  void set_text_(std::string json) const {
+    auto value = std::make_shared<InsertedValue>(std::string(), std::move(json));
+    const DocumentState *doc = value->document();
+    if (!doc) {
+      cannot_edit_("qbuem::Value::set: a value of this size cannot be stored");
+      return;
+    }
+    const TapeNode nd = doc->tape[0];
+    if (nd.type() == TapeNodeType::ObjectStart || nd.type() == TapeNodeType::ArrayStart)
+      return replace_({nd.type(), {}, std::move(value)});
+    std::string data;
+    if (nd.type() == TapeNodeType::StringRaw)
+      detail::json_unescape_to(data, doc->source.substr(nd.offset, nd.length()));
+    else if (nd.length())
+      data = doc->source.substr(nd.offset, nd.length());
+    replace_({nd.type(), std::move(data), {}});
+  }
+
+  // The object or array to edit; invalid if this is not one.
+  Value editable_(TapeNodeType kind, const char *otherwise) const {
+    if (doc_ && effective_type_() == kind) return container_();
+    cannot_edit_(otherwise);
+    return Value(Borrow{}, nullptr, 0);
+  }
+  Value editable_object_() const {
+    return editable_(TapeNodeType::ObjectStart, "qbuem::Value: only an object has members to add");
+  }
+  Value editable_array_() const {
+    return editable_(TapeNodeType::ArrayStart, "qbuem::Value: only an array has elements to add");
+  }
+  // The list of what is in this object or array, to be changed. For a container_().
+  Edits::Children &edit_children_() const {
+    auto &lists = doc_->edit_().children;
+    if (const auto it = lists.find(idx_); it != lists.end()) return it->second;
+    const uint32_t size = static_cast<uint32_t>(doc_->tape.size());
+    const uint32_t key = doc_->tape[idx_].type() == TapeNodeType::ObjectStart;
+    Edits::Children all;
+    for (uint32_t i = idx_ + 1; i + key < size && !is_end_(doc_->tape[i]);
+         i = skip_value_(i + key))
+      all.list.push_back({i + key, nullptr});
+    return lists.emplace(idx_, std::move(all)).first->second;
+  }
+  // For the list of a container_().
+  void erase_child_(Edits::Children &all, size_t pos) const {
+    if (const uint32_t at = all.list[pos].at; at) {
+      const uint32_t key = doc_->tape[idx_].type() == TapeNodeType::ObjectStart;
+      doc_->edits.mark_erased(at - key, skip_value_(at));
+    }
+    all.erase(pos);
+  }
+  static Edits::Child new_child_(std::string raw_key, std::string json) {
+    return {0, std::make_shared<InsertedValue>(std::move(raw_key), std::move(json))};
+  }
+
+  void add_member_(std::string raw_key, std::string json) const {
+    const Value c = editable_object_();
+    if (!c.doc_) return;
+    auto &all = c.edit_children_();
+    all.close_gaps();
+    all.list.push_back(new_child_(std::move(raw_key), std::move(json)));
+  }
+  // Afterwards the object has exactly one member with this key.
+  void set_member_(std::string raw_key, std::string json) const {
+    const Value c = editable_object_();
+    if (!c.doc_) return;
+    auto &all = c.edit_children_();
+    const std::string key = detail::json_unescape(raw_key);
+    const size_t first = find_child_(c.doc_, all, key);
+    if (first == all.list.size())
+      return add_member_(std::move(raw_key), std::move(json));
+    auto fresh = new_child_(std::move(raw_key), std::move(json));
+    for (size_t i = 0; i < all.list.size(); ++i)
+      if (!all.list[i].gone() && is_key_(child_key_(c.doc_, all.list[i]), key))
+        c.erase_child_(all, i);
+    // Kept once more: a loop over the members may still be looking at it.
+    if (auto &old = all.list[first].inserted) {
+      old->before.reset();
+      fresh.inserted->before = std::move(old);
+    }
+    all.list[first] = std::move(fresh);
+    --all.gaps;
+  }
+  void add_element_(std::string json) const {
+    const Value c = editable_array_();
+    if (!c.doc_) return;
+    auto &all = c.edit_children_();
+    all.close_gaps();
+    all.list.push_back(new_child_({}, std::move(json)));
+  }
+  void insert_element_(size_t index, std::string json) const {
+    const Value c = editable_array_();
+    if (!c.doc_) return;
+    auto &all = c.edit_children_();
+    if (index > all.size()) {
+      cannot_edit_("qbuem::Value::insert: the index is past the end of the array");
+      return;
+    }
+    all.insert(nth_child_(all, index), new_child_({}, std::move(json)));
+  }
+
+  // ── Lookup in a parsed object ─────────────────────────────────────────────
+
   // Whether |raw|, a key as it stands in the document, means |key|. The raw spelling is
   // accepted too: it is what items() and keys() hand out.
   static bool is_key_(std::string_view raw, std::string_view key) {
@@ -4073,8 +4033,7 @@ private:
     return !raw.empty() && std::memchr(raw.data(), '\\', raw.size()) &&
            detail::json_unescape(raw) == key;
   }
-  // The tape index of a member whose key is |key| but written with escapes; 0 if none.
-  // Node of the value of |key| in this object of an unedited document, or 0.
+  // Node of the value of |key| in this object as it was parsed, or 0.
   QBUEM_INLINE uint32_t member_(std::string_view key) const {
     const TapeNode *const base = doc_->tape.base;
     const char *const text = doc_->source.data();
@@ -4086,16 +4045,14 @@ private:
       if (const uint32_t at = escaped_key_(key)) return at + 1;
     return 0;
   }
-
+  // Node of the first key that means |key| but is written with escapes; 0 if none.
   QBUEM_NOINLINE uint32_t escaped_key_(std::string_view key) const {
     const TapeNode *const base = doc_->tape.base;
     const auto size = static_cast<uint32_t>(doc_->tape.size());
     for (uint32_t i = idx_ + 1; i < size && base[i].type() != TapeNodeType::ObjectEnd;
          i = skip_value_(i + 1)) {
       const std::string_view raw(doc_->source.data() + base[i].offset, base[i].length());
-      if (raw.size() > key.size() && is_key_(raw, key) &&
-          (doc_->deleted_.empty() || !doc_->deleted_.count(i)))
-        return i;
+      if (raw.size() > key.size() && is_key_(raw, key)) return i;
     }
     return 0;
   }
@@ -4107,8 +4064,7 @@ public:
   void with_member_(std::string_view key, uint32_t &next, Fn &fn) const {
     if (!doc_)
       return;
-    if (QBUEM_UNLIKELY(!doc_->deleted_.empty() || !doc_->additions_.empty() ||
-                       !doc_->mutations_.empty())) {
+    if (QBUEM_UNLIKELY(doc_->edited_)) {
       if (auto v = find(key))
         fn(*v);
       return;
@@ -4134,115 +4090,81 @@ public:
       if (const uint32_t at = escaped_key_(key)) fn(Value(Borrow{}, doc_, at + 1));
   }
 
-  // find() — returns optional<Value>; respects deleted keys.
+  // find() — returns optional<Value>
   std::optional<Value> find(std::string_view key) const {
-    if (!is_object())
-      return std::nullopt;
-    if (QBUEM_LIKELY(!doc_->edited_)) {
-      const uint32_t at = member_(key);
-      return at ? std::optional<Value>(Value(doc_, at)) : std::nullopt;
-    }
-    uint32_t i = idx_ + 1;
-    const size_t ntape = doc_->tape.size();
-    while (i < ntape) {
-      const auto t = doc_->tape[i].type();
-      if (t == TapeNodeType::ObjectEnd)
-        break;
-      if (QBUEM_UNLIKELY(!doc_->deleted_.empty() && doc_->deleted_.count(i))) {
-        i = skip_value_(i + 1);
-        continue;
-      }
-      const TapeNode &kn = doc_->tape[i];
-      const char *kdata = doc_->source.data() + kn.offset;
-      const size_t klen = kn.length();
-      if (klen == key.size() && std::memcmp(kdata, key.data(), klen) == 0)
-        return Value(doc_, i + 1);
-      i = skip_value_(i + 1);
-    }
-    if (QBUEM_UNLIKELY(doc_->has_escapes_()))
-      if (const uint32_t at = escaped_key_(key)) return Value(doc_, at + 1);
-    // Key not found in tape, check additions_
-    if (QBUEM_UNLIKELY(!doc_->additions_.empty())) {
-      auto ait = doc_->additions_.find(idx_);
-      if (ait != doc_->additions_.end()) {
-        for (const auto &p : ait->second) {
-          if (is_key_(p.first, key)) {
-            DocumentState *synth = doc_->get_synthetic(p.second);
-            return Value(synth, 0);
-          }
-        }
-      }
-    }
-    return std::nullopt;
+    Value v = (*this)[key];
+    return v.doc_ ? std::optional<Value>(std::move(v)) : std::nullopt;
   }
 
-  // ── Size (respects deletions + additions) ──────────────────────────────────
+  // ── Size ──────────────────────────────────────────────────────────────────
 
-  size_t size() const noexcept {
+  size_t size() const {
     if (!doc_)
       return 0;
-    const auto t = doc_->tape[idx_].type();
-    const size_t ntape = doc_->tape.size();
-    if (t == TapeNodeType::ArrayStart) {
-      uint32_t i = idx_ + 1;
-      size_t count = 0;
-      while (i < ntape && doc_->tape[i].type() != TapeNodeType::ArrayEnd) {
-        if (QBUEM_UNLIKELY(!doc_->deleted_.empty() &&
-                           doc_->deleted_.count(i))) {
-          i = skip_value_(i);
-        } else {
-          i = skip_value_(i);
-          ++count;
-        }
-      }
-      if (!doc_->array_insertions_.empty()) {
-        auto iit = doc_->array_insertions_.find(idx_);
-        if (iit != doc_->array_insertions_.end())
-          count += iit->second.size();
-      }
-      // push_back() appends to additions_; count those too
-      if (!doc_->additions_.empty()) {
-        auto ait = doc_->additions_.find(idx_);
-        if (ait != doc_->additions_.end())
-          count += ait->second.size();
-      }
-      return count;
-    }
-    if (t == TapeNodeType::ObjectStart) {
-      uint32_t i = idx_ + 1;
-      size_t count = 0;
-      while (i < ntape && doc_->tape[i].type() != TapeNodeType::ObjectEnd) {
-        if (QBUEM_UNLIKELY(!doc_->deleted_.empty() &&
-                           doc_->deleted_.count(i))) {
-          i = skip_value_(i + 1); // skip deleted key+value
-        } else {
-          i = skip_value_(i + 1);
-          ++count;
-        }
-      }
-      if (!doc_->additions_.empty()) {
-        auto ait = doc_->additions_.find(idx_);
-        if (ait != doc_->additions_.end())
-          count += ait->second.size();
-      }
-      return count;
-    }
-    return 0;
+    const auto t = effective_type_();
+    if (t != TapeNodeType::ArrayStart && t != TapeNodeType::ObjectStart)
+      return 0;
+    if (QBUEM_UNLIKELY(doc_->edited_)) return edited_size_();
+    return parsed_size_();
   }
 
-  bool empty() const noexcept { return size() == 0; }
+  bool empty() const { return size() == 0; }
 
+private:
+  size_t parsed_size_() const noexcept {
+    const uint32_t key = doc_->tape[idx_].type() == TapeNodeType::ObjectStart;
+    const uint32_t ntape = static_cast<uint32_t>(doc_->tape.size());
+    size_t count = 0;
+    for (uint32_t i = idx_ + 1; i < ntape && !is_end_(doc_->tape[i]); i = skip_value_(i + key))
+      ++count;
+    return count;
+  }
+  QBUEM_NOINLINE size_t edited_size_() const {
+    const Value c = container_();
+    if (!c.doc_) return 0;
+    const Edits::Children *all = c.children_();
+    return all ? all->size() : c.parsed_size_();
+  }
+  // Says what is there and where, for a value that is not what was asked for.
+public: // internal
+  [[noreturn]] QBUEM_COLD void wrong_type_(const char *what) const {
+    std::string msg = what;
+    if (!doc_) throw std::runtime_error(msg + " (nothing there)");
+    msg.append(" (found ").append(type_name());
+    if (!doc_->edited_ && doc_->own_text.empty()) {
+      const TapeNode nd = doc_->tape[idx_];
+      const auto at = compute_source_position(
+          doc_->source, nd.offset - (nd.type() == TapeNodeType::StringRaw));
+      msg.append(" at line ").append(std::to_string(at.line));
+      msg.append(", column ").append(std::to_string(at.column));
+    }
+    throw std::runtime_error(msg + ")");
+  }
+
+public:
   // ── as<T>(): typed value extraction
   //
   // qbuem-json unique pattern: as<T>() is the single canonical accessor.
   // Throws std::runtime_error on type mismatch.
   // try_as<T>() is the non-throwing variant, returning std::optional<T>.
   //
-  // Supported types:
-  //   bool, int64_t (+ all integral types via cast), double (+ float),
-  //   std::string, std::string_view
+  // T: bool, any integer or floating-point type, std::string, std::string_view (the
+  // text as written, see decoded()), or whatever read<T>() takes: structs, containers.
 
   template <typename T> QBUEM_INLINE T as() const {
+    if constexpr (!JsonReadable<T>) {
+      if (!doc_ || (doc_->edited_ && doc_->edits.is_erased(idx_)))
+        throw std::runtime_error("qbuem::Value::as: value is missing, invalid, or deleted");
+      T out{};
+      detail::from_json(*this, out);
+      return out;
+    } else {
+      return scalar_<T>();
+    }
+  }
+
+private:
+  template <typename T> QBUEM_INLINE T scalar_() const {
     if (QBUEM_UNLIKELY(!doc_ || doc_->edited_)) {
       T out{};
       if (as_overlay_(out))
@@ -4255,11 +4177,11 @@ public:
         return true;
       if (t == TapeNodeType::BooleanFalse)
         return false;
-      throw std::runtime_error("qbuem::Value::as<bool>: not a boolean");
+      wrong_type_("qbuem::Value::as<bool>: not a boolean");
     } else if constexpr (std::is_integral_v<T>) {
       const auto t = doc_->tape[idx_].type();
       if (t != TapeNodeType::Integer && t != TapeNodeType::NumberRaw)
-        throw std::runtime_error("qbuem::Value::as<integral>: not an integer");
+        wrong_type_("qbuem::Value::as<integral>: not an integer");
       const TapeNode &nd = doc_->tape[idx_];
       const char *beg = doc_->source.data() + nd.offset;
       const char *end = beg + nd.length();
@@ -4277,7 +4199,7 @@ public:
       const auto t = doc_->tape[idx_].type();
       if (t != TapeNodeType::Double && t != TapeNodeType::NumberRaw &&
           t != TapeNodeType::Integer)
-        throw std::runtime_error("qbuem::Value::as<float>: not a number");
+        wrong_type_("qbuem::Value::as<float>: not a number");
       const TapeNode &nd = doc_->tape[idx_];
       const char *beg = doc_->source.data() + nd.offset;
       // The literal delimits itself; the source end allows whole-word loads.
@@ -4301,63 +4223,45 @@ public:
       // sequences (\n, \", \uXXXX, …) are NOT decoded (this is a zero-copy view
       // into the source).  Use decoded() if you need the logical string value.
       if (doc_->tape[idx_].type() != TapeNodeType::StringRaw)
-        throw std::runtime_error("qbuem::Value::as<string_view>: not a string");
+        wrong_type_("qbuem::Value::as<string_view>: not a string");
       const TapeNode &nd = doc_->tape[idx_];
       return std::string_view(doc_->source.data() + nd.offset, nd.length());
     } else if constexpr (std::is_same_v<T, std::string>) {
       std::string out; // the text; as written with QBUEM_JSON_RAW_STRINGS
       detail::assign_decoded(out, as<std::string_view>());
       return out;
-    } else {
-      static_assert(sizeof(T) == 0, "qbuem::Value::as<T>: unsupported type");
     }
   }
 
-private:
-  // as<T>() for a missing value or a document with pending edits. Returns false
-  // if this value itself is unedited, i.e. the tape still holds it.
+  // as<T>() for a missing value or an edited document. Returns false if this value
+  // itself was not replaced, i.e. the tape still holds it.
   template <typename T> QBUEM_NOINLINE bool as_overlay_(T &out) const {
-    if (!doc_ || (!doc_->deleted_.empty() && doc_->deleted_.count(idx_)))
+    if (!doc_ || doc_->edits.is_erased(idx_))
       throw std::runtime_error(
           "qbuem::Value::as: value is missing, invalid, or deleted");
-    // Check mutation overlay first — O(1) unordered_map lookup, only paid
-    // when mutations_ is non-empty (guarded by QBUEM_UNLIKELY branch).
-    if (QBUEM_UNLIKELY(!doc_->mutations_.empty())) {
-      auto mit = doc_->mutations_.find(idx_);
-      if (mit != doc_->mutations_.end()) {
-        const MutationEntry &m = mit->second;
-        if constexpr (std::is_same_v<T, bool>) {
-          if (m.type == TapeNodeType::BooleanTrue)
-            { out = true; return true; }
-          if (m.type == TapeNodeType::BooleanFalse)
-            { out = false; return true; }
-          throw std::runtime_error("qbuem::Value::as<bool>: not a boolean");
-        } else if constexpr (std::is_integral_v<T>) {
-          if (m.type != TapeNodeType::Integer)
-            throw std::runtime_error(
-                "qbuem::Value::as<integral>: not an integer");
-          { out = detail::to_integral_checked<T>(
-              m.data.data(), m.data.data() + m.data.size()); return true; }
-        } else if constexpr (std::is_floating_point_v<T>) {
-          if (m.type != TapeNodeType::Double && m.type != TapeNodeType::Integer)
-            throw std::runtime_error("qbuem::Value::as<float>: not a number");
-          const char *beg = m.data.data();
-          const char *end = beg + m.data.size();
-          double val = detail::qj_nc::parse_f64(beg, end);
-          { out = static_cast<T>(val); return true; }
-        } else if constexpr (std::is_same_v<T, std::string_view>) {
-          if (m.type != TapeNodeType::StringRaw)
-            throw std::runtime_error(
-                "qbuem::Value::as<string_view>: not a string");
-          { out = std::string_view(m.data); return true; }
-        } else if constexpr (std::is_same_v<T, std::string>) {
-          if (m.type != TapeNodeType::StringRaw)
-            throw std::runtime_error("qbuem::Value::as<string>: not a string");
-          { out = m.data; return true; }
-        }
-      }
+    const Edits::Replacement *r = replacement_();
+    if (!r) return false;
+    const char *beg = r->data.data();
+    const char *end = beg + r->data.size();
+    if constexpr (std::is_same_v<T, bool>) {
+      if (r->type != TapeNodeType::BooleanTrue && r->type != TapeNodeType::BooleanFalse)
+        wrong_type_("qbuem::Value::as<bool>: not a boolean");
+      out = r->type == TapeNodeType::BooleanTrue;
+    } else if constexpr (std::is_integral_v<T>) {
+      if (r->type != TapeNodeType::Integer && r->type != TapeNodeType::NumberRaw)
+        wrong_type_("qbuem::Value::as<integral>: not an integer");
+      out = detail::to_integral_checked<T>(beg, end);
+    } else if constexpr (std::is_floating_point_v<T>) {
+      if (r->type != TapeNodeType::Double && r->type != TapeNodeType::Integer &&
+          r->type != TapeNodeType::NumberRaw)
+        wrong_type_("qbuem::Value::as<float>: not a number");
+      out = static_cast<T>(detail::qj_nc::parse_f64(beg, end));
+    } else {
+      if (r->type != TapeNodeType::StringRaw)
+        wrong_type_("qbuem::Value::as<string_view>: not a string");
+      out = T(r->data);
     }
-    return false;
+    return true;
   }
 
 public:
@@ -4387,8 +4291,7 @@ public:
 
   // try_as<T>(): std::nullopt instead of an exception if the value is no T. Only
   // std::bad_alloc still gets out: out of memory is not "no such value".
-  // Constrained to JsonReadable types; ill-formed for unsupported T.
-  template <JsonReadable T> std::optional<T> try_as() const {
+  template <typename T> std::optional<T> try_as() const {
     try {
       return as<T>();
     } catch (const std::bad_alloc &) {
@@ -4430,264 +4333,8 @@ public:
   //   sep_bits  — bit (top): separator needed (has ≥1 element already)
   // Replaces four bool[1024] arrays (4 KB stack) with 24 bytes.
   std::string dump() const {
-    if (!doc_ || doc_->tape.size() == 0)
-      return "null";
-    // Delegate to structural dump when deletions/additions are present
-    if (QBUEM_UNLIKELY(!doc_->deleted_.empty() || !doc_->additions_.empty() ||
-                       !doc_->array_insertions_.empty()))
-      return dump_changes_();
-    // Subtree (non-root): use separate path to avoid polluting the hot loop
-    if (QBUEM_UNLIKELY(idx_ != 0))
-      return dump_subtree_();
-    const char *src = doc_->source.data();
-    [[maybe_unused]] const size_t src_sz = doc_->source.size();
-    const size_t ntape = doc_->tape.size();
-
-    // separators pre-computed by parser into meta bits 23-16.
-    //   sep == 0x00 → no separator   sep == 0x01 → comma   sep == 0x02 → colon
-    // Hot path: root dump (idx_==0) — original loop, zero extra overhead.
-    size_t mutation_extra = 0;
-    for (const auto &[k, m] : doc_->mutations_)
-      mutation_extra += m.data.size() * 6 + 16; // *6: worst-case escape growth
-    // Account for per-token overhead (quotes, colons, commas) + safety margin
-    const size_t buf_cap = doc_->source.size() + (ntape * 2) + 64 + mutation_extra;
     std::string out;
-    out.resize(buf_cap);
-    char *w = out.data();
-    char *w0 = w;
-
-    for (size_t i = 0; i < ntape; ++i) {
-      const TapeNode &nd = doc_->tape[i];
-      const auto type = nd.type();
-      const uint8_t sep = nd.separator();
-
-      // Write pre-computed separator (branch-free for common case)
-      // attempt (sep-per-case + StringRaw batch write) REVERTED:
-      // moving sep write inside each switch case changed the LTO code layout,
-      // causing citm parse to regress from +21% to +4.5% vs yyjson.
-      // Root cause: same PGO/LTO cross-contamination pattern as /66-B.
-      // The serialize loop and parse code share one LTO unit — any structural
-      // change to the serialize switch affects parse I-cache layout.
-      // branchless sep write — table lookup + conditional advance.
-      // sep=0 writes '\0' harmlessly; switch case always overwrites it.
-      // Saves 2 instructions + eliminates 1 branch vs conditional write.
-#if QBUEM_ARCH_APPLE_SILICON
-      {
-        static constexpr char kSepChars[3] = {'\0', ',', ':'};
-        *w = kSepChars[sep];
-        w += static_cast<size_t>(sep != 0);
-      }
-#else
-      if (sep)
-        *w++ = (sep == 0x02u) ? ':' : ',';
-#endif
-
-      // Mutation overlay — only paid when mutations_ non-empty (rare path).
-      // Separator already written above; write mutated scalar and skip switch.
-      if (QBUEM_UNLIKELY(!doc_->mutations_.empty())) {
-        auto mit = doc_->mutations_.find(static_cast<uint32_t>(i));
-        if (mit != doc_->mutations_.end()) {
-          const MutationEntry &m = mit->second;
-          switch (m.type) {
-          case TapeNodeType::Null:
-            std::memcpy(w, "null", 4);
-            w += 4;
-            break;
-          case TapeNodeType::BooleanTrue:
-            std::memcpy(w, "true", 4);
-            w += 4;
-            break;
-          case TapeNodeType::BooleanFalse:
-            std::memcpy(w, "false", 5);
-            w += 5;
-            break;
-          case TapeNodeType::StringRaw:
-            *w++ = '"';
-            w = write_escaped_(w, m.data); // escape user-set string content
-            *w++ = '"';
-            break;
-          default: // Integer, Double
-            std::memcpy(w, m.data.data(), m.data.size());
-            w += m.data.size();
-            break;
-          }
-          continue;
-        }
-      }
-
-      switch (type) {
-
-      case TapeNodeType::ObjectStart:
-        *w++ = '{';
-        break;
-      case TapeNodeType::ObjectEnd:
-        *w++ = '}';
-        break;
-      case TapeNodeType::ArrayStart:
-        *w++ = '[';
-        break;
-      case TapeNodeType::ArrayEnd:
-        *w++ = ']';
-        break;
-
-      case TapeNodeType::StringRaw: {
-        const uint32_t slen = nd.length();
-        const char *sp = src + nd.offset;
-        *w++ = '"';
-#if QBUEM_HAS_NEON
-        // NEON overlapping-pair copy for 17–31-byte strings.
-        // For slen in [17,31]: two 16B VLD1Q+VST1Q stores cover all bytes.
-        //   Store 1: w[0..15]  (first 16B of string)
-        //   Store 2: w[slen-16..slen-1]  (last 16B of string, overlaps)
-        // The overlap region is written twice with identical data — correct.
-        // Source read: sp+slen-16 ≤ sp+15 < sp+slen (closing '"') — in-bounds.
-        // Eliminates the 16B+cascade branch chain for 96%+ of twitter strings.
-        //
-        // For slen ≤ 16: scalar 8-4-1 cascade (fast for short keys).
-        // For slen ≥ 32: std::memcpy (large values, dispatch overhead
-        // amortised). : Restructured branch order — slen 1-16 (95%+
-        // of citm/twitter) checked FIRST → 2 branches in hot path vs 3 (saves 1
-        // branch/string). Code size: ~13 instructions vs ~16 → smaller hot-path
-        // I-cache footprint. Generic NEON (non-M1): structure
-        // unchanged.
-#if QBUEM_ARCH_APPLE_SILICON
-        if (QBUEM_LIKELY(slen <= 16)) {
-          if (QBUEM_LIKELY(sp + 16 <= src + src_sz)) {
-            vst1q_u8(reinterpret_cast<uint8_t *>(w),
-                     vld1q_u8(reinterpret_cast<const uint8_t *>(sp)));
-            w += slen;
-          } else {
-            std::memcpy(w, sp, slen);
-            w += slen;
-          }
-        } else if (QBUEM_LIKELY(slen <= 31)) {
-          const uint8_t *up = reinterpret_cast<const uint8_t *>(sp);
-          uint8_t *uw = reinterpret_cast<uint8_t *>(w);
-          vst1q_u8(uw, vld1q_u8(up));
-          vst1q_u8(uw + slen - 16, vld1q_u8(up + slen - 16));
-          w += slen;
-        } else {
-          std::memcpy(w, sp, slen);
-          w += slen;
-        }
-#else  // generic NEON (non-Apple-Silicon): structure
-        if (QBUEM_LIKELY(slen <= 31)) {
-          if (slen >= 17) {
-            const uint8_t *up = reinterpret_cast<const uint8_t *>(sp);
-            uint8_t *uw = reinterpret_cast<uint8_t *>(w);
-            vst1q_u8(uw, vld1q_u8(up));
-            vst1q_u8(uw + slen - 16, vld1q_u8(up + slen - 16));
-            w += slen;
-          } else {
-            uint32_t rem = slen;
-            if (rem >= 16) {
-              uint64_t a, b;
-              std::memcpy(&a, sp, 8);
-              std::memcpy(&b, sp + 8, 8);
-              std::memcpy(w, &a, 8);
-              std::memcpy(w + 8, &b, 8);
-              sp += 16;
-              w += 16;
-              rem = 0;
-            }
-            if (rem >= 8) {
-              uint64_t a;
-              std::memcpy(&a, sp, 8);
-              std::memcpy(w, &a, 8);
-              sp += 8;
-              w += 8;
-              rem -= 8;
-            }
-            if (rem >= 4) {
-              uint32_t a;
-              std::memcpy(&a, sp, 4);
-              std::memcpy(w, &a, 4);
-              sp += 4;
-              w += 4;
-              rem -= 4;
-            }
-            while (rem--)
-              *w++ = *sp++;
-          }
-        } else {
-          std::memcpy(w, sp, slen);
-          w += slen;
-        }
-#endif // QBUEM_ARCH_APPLE_SILICON
-#else
-        // Unrolled 16-8-4-1 copy: avoids glibc dispatch overhead
-        // for short strings (twitter.json avg 16.9 chars, 84% ≤ 24 chars).
-        // attempt: SSE2 overlapping-pair for 17–31B was REVERTED.
-        // The SSE2 stores altered the PGO profile (LTO cross-contamination),
-        // causing citm parse to regress +14% (598→684μs) for only −5% serialize
-        // gain. Scalar 16-8-4-1 preserves parse performance.
-        if (QBUEM_LIKELY(slen <= 31)) {
-          uint32_t rem = slen;
-          if (rem >= 16) {
-            uint64_t a, b;
-            std::memcpy(&a, sp, 8);
-            std::memcpy(&b, sp + 8, 8);
-            std::memcpy(w, &a, 8);
-            std::memcpy(w + 8, &b, 8);
-            sp += 16;
-            w += 16;
-            rem -= 16;
-          }
-          if (rem >= 8) {
-            uint64_t a;
-            std::memcpy(&a, sp, 8);
-            std::memcpy(w, &a, 8);
-            sp += 8;
-            w += 8;
-            rem -= 8;
-          }
-          if (rem >= 4) {
-            uint32_t a;
-            std::memcpy(&a, sp, 4);
-            std::memcpy(w, &a, 4);
-            sp += 4;
-            w += 4;
-            rem -= 4;
-          }
-          while (rem--)
-            *w++ = *sp++;
-        } else {
-          std::memcpy(w, sp, slen);
-          w += slen;
-        }
-#endif // QBUEM_HAS_NEON
-        *w++ = '"';
-        break;
-      }
-
-      case TapeNodeType::Integer:
-      case TapeNodeType::NumberRaw:
-      case TapeNodeType::Double: {
-        const uint32_t nlen = nd.length();
-        std::memcpy(w, src + nd.offset, nlen);
-        w += nlen;
-        break;
-      }
-
-      case TapeNodeType::BooleanTrue:
-        std::memcpy(w, "true", 4);
-        w += 4;
-        break;
-      case TapeNodeType::BooleanFalse:
-        std::memcpy(w, "false", 5);
-        w += 5;
-        break;
-      case TapeNodeType::Null:
-        std::memcpy(w, "null", 4);
-        w += 4;
-        break;
-
-      default:
-        break;
-      }
-    }
-
-    out.resize(static_cast<size_t>(w - w0));
+    dump(out);
     return out;
   }
 
@@ -4714,32 +4361,21 @@ public:
       out.assign("null", 4);
       return;
     }
-    if (QBUEM_UNLIKELY(!doc_->deleted_.empty() || !doc_->additions_.empty() ||
-                       !doc_->array_insertions_.empty())) {
-      out = dump_changes_();
-      return;
-    }
-    // Subtree (non-root): last_dump_size_ is root-only; don't use cache here
-    if (QBUEM_UNLIKELY(idx_ != 0)) {
-      out = dump_subtree_();
+    if (QBUEM_UNLIKELY(doc_->edited_ || idx_ != 0)) {
+      out.clear();
+      if (doc_->edited_) append_edited_(out);
+      else append_nodes_(out, idx_, skip_value_(idx_), idx_);
       return;
     }
     const char *src = doc_->source.data();
     [[maybe_unused]] const size_t src_sz = doc_->source.size();
     const size_t ntape = doc_->tape.size();
-    size_t mutation_extra2 = 0;
-    for (const auto &[k, m] : doc_->mutations_)
-      mutation_extra2 += m.data.size() * 6 + 16; // *6: worst-case escape growth
-    // + (ntape * 2): the relaxed parser accepts separator-less tokens, so the
-    // compact dump can insert separators absent from the source and exceed
-    // source.size() (matches the no-arg dump() bound; prevents overflow).
-    const size_t buf_cap =
-        doc_->source.size() + (ntape * 2) + 64 + mutation_extra2;
-
-    // last_dump_size_ cache — root-only (avoids cross-contamination
-    // with subtree dump sizes which would undersize the buffer and overflow).
-    const size_t target =
-        [&] { const size_t n = doc_->last_dump_size_; return n > 0 ? n : buf_cap; }();
+    // The size of the last dump() if that is known, else the most it can be: two more
+    // characters per node than the source, where parse_relaxed() found no separators.
+    // Plus kSlack, because short strings are copied 16 bytes at a time.
+    static constexpr size_t kSlack = 16;
+    const size_t known = doc_->last_dump_size_;
+    const size_t target = (known ? known : doc_->source.size() + ntape * 2 + 64) + kSlack;
     out.resize(target);
     char *w = out.data();
     char *w0 = w;
@@ -4759,37 +4395,6 @@ public:
       if (sep)
         *w++ = (sep == 0x02u) ? ':' : ',';
 #endif
-
-      if (QBUEM_UNLIKELY(!doc_->mutations_.empty())) {
-        auto mit = doc_->mutations_.find(static_cast<uint32_t>(i));
-        if (mit != doc_->mutations_.end()) {
-          const MutationEntry &m = mit->second;
-          switch (m.type) {
-          case TapeNodeType::Null:
-            std::memcpy(w, "null", 4);
-            w += 4;
-            break;
-          case TapeNodeType::BooleanTrue:
-            std::memcpy(w, "true", 4);
-            w += 4;
-            break;
-          case TapeNodeType::BooleanFalse:
-            std::memcpy(w, "false", 5);
-            w += 5;
-            break;
-          case TapeNodeType::StringRaw:
-            *w++ = '"';
-            w = write_escaped_(w, m.data); // escape user-set string content
-            *w++ = '"';
-            break;
-          default:
-            std::memcpy(w, m.data.data(), m.data.size());
-            w += m.data.size();
-            break;
-          }
-          continue;
-        }
-      }
 
       switch (type) {
 
@@ -4958,154 +4563,72 @@ public:
       return "null";
     std::string out;
     out.reserve(doc_->source.size() * 2 + 64);
-    dump_pretty_(out, indent, 0);
+    append_pretty_(out, indent, 0);
     return out;
   }
 
   // ── Structural modification ───────────────────────────────────────────────
   //
-  // erase(key)       — delete an object key + its entire value subtree
-  // erase(idx)       — delete an array element
-  // insert(key, val) — add a key-value pair to an object
-  // push_back(val)   — append an element to an array
+  // erase(key)        — remove a member; false if there is none
+  // erase(index)      — remove an array element; false if there is none
+  // set(key, val)     — change a member, or add it (see above)
+  // insert(key, val)  — add a member, without looking whether the key exists
+  // insert(idx, val)  — insert an array element before the one at idx
+  // push_back(val)    — append an array element
   //
-  // All operations are reflected immediately by dump(), operator[], find(),
-  // size(), items(), and elements().
+  // |val| may be of any type that write() takes, or a Value, which is copied. The
+  // variants with _json take JSON text. Everything is visible at once in every way of
+  // reading: operator[], find(), size(), items(), elements(), dump(), ...
 
   bool erase(std::string_view key) {
-    if (!is_object())
-      return false;
-    const auto size = static_cast<uint32_t>(doc_->tape.size());
-    uint32_t i = idx_ + 1;
-    for (; i < size && doc_->tape[i].type() != TapeNodeType::ObjectEnd;
-         i = skip_value_(i + 1)) {
-      const TapeNode &kn = doc_->tape[i];
-      if (std::string_view(doc_->source.data() + kn.offset, kn.length()) == key &&
-          !doc_->deleted_.count(i))
-        break;
-    }
-    if (i >= size || doc_->tape[i].type() == TapeNodeType::ObjectEnd)
-      i = doc_->has_escapes_() ? escaped_key_(key) : 0;
-    if (i == 0)
-      return erase_from_additions_(key);
-    const uint32_t end = skip_value_(i + 1);
-    for (uint32_t k = i; k < end; ++k)
-      doc_->edit_().deleted_.insert(k);
-    doc_->last_dump_size_ = 0;
+    if (!is_object()) return false;
+    const Value c = doc_->edited_ ? container_() : Value(Borrow{}, doc_, idx_);
+    if (!c.doc_) return false;
+    if (!c.children_() && !c.member_(key)) return false; // nothing to list
+    auto &all = c.edit_children_();
+    const size_t pos = find_child_(c.doc_, all, key);
+    if (pos == all.list.size()) return false;
+    c.erase_child_(all, pos);
     return true;
   }
   bool erase(const char *key) { return erase(std::string_view(key)); }
 
   bool erase(size_t idx) {
-    if (!is_array())
-      return false;
-    uint32_t i = idx_ + 1;
-    const size_t ntape = doc_->tape.size();
-    size_t count = 0;
-    while (i < ntape) {
-      const auto t = doc_->tape[i].type();
-      if (t == TapeNodeType::ArrayEnd)
-        return false;
-      if (QBUEM_UNLIKELY(!doc_->deleted_.empty() && doc_->deleted_.count(i))) {
-        i = skip_value_(i);
-        continue;
-      }
-      if (count == idx) {
-        doc_->edit_().deleted_.insert(i);
-        uint32_t val_end = skip_value_(i);
-        for (uint32_t k = i + 1; k < val_end; ++k)
-          doc_->edit_().deleted_.insert(k);
-        doc_->last_dump_size_ = 0;
-        return true;
-      }
-      i = skip_value_(i);
-      ++count;
-    }
-    return false;
+    if (!is_array() || idx >= size()) return false;
+    const Value c = container_();
+    if (!c.doc_) return false;
+    auto &all = c.edit_children_();
+    c.erase_child_(all, nth_child_(all, idx));
+    return true;
   }
-  bool erase(int idx) {
-    if (idx >= 0)
-      return erase(static_cast<size_t>(idx));
-    return false;
-  }
+  bool erase(int idx) { return idx >= 0 && erase(static_cast<size_t>(idx)); }
   // unsigned int overload — resolves ambiguity between int and size_t
   bool erase(unsigned int idx) { return erase(static_cast<size_t>(idx)); }
 
-  // ── Structural insert API ────────────────────────────────────────────────
-  //
-  // insert(key, T)       — type-safe: strings are quoted, scalars serialized
-  // insert_json(key, sv) — raw JSON (use for nested objects/arrays)
-  // push_back(T)         — array append (type-safe)
-  // push_back_json(sv)   — raw JSON append
-
-  // insert_json: store a pre-serialized JSON value (raw, no quoting). The key is
-  // plain text; it is escaped as needed.
-  void insert_json(std::string_view key, std::string_view raw_json) {
-    if (!is_object())
-      return;
-    std::string raw = scalar_to_json_(key);
-    insert_raw_(std::string_view(raw).substr(1, raw.size() - 2), raw_json);
+  template <typename T> void insert(std::string_view key, const T &val) {
+    add_member_(raw_key_(key), json_text_(val));
   }
-  // insert(key, string) — inserts a JSON string (auto-quoted)
-  void insert(std::string_view key, std::string_view str_val) {
-    insert_json(key, scalar_to_json_(str_val));
+  void insert_json(std::string_view key, std::string_view json) {
+    check_json_(json);
+    add_member_(raw_key_(key), std::string(json));
   }
-  void insert(std::string_view key, const std::string &str_val) {
-    insert(key, std::string_view(str_val));
+  template <typename T> void insert(size_t idx, const T &val) {
+    insert_element_(idx, json_text_(val));
   }
-  void insert(std::string_view key, const char *str_val) {
-    insert(key, std::string_view(str_val));
+  void insert_json(size_t idx, std::string_view json) {
+    check_json_(json);
+    insert_element_(idx, std::string(json));
   }
-  // insert(key, nullptr/bool) — explicit overloads
-  void insert(std::string_view key, std::nullptr_t) {
-    insert_json(key, "null");
+  template <typename T> void push_back(const T &val) { add_element_(json_text_(val)); }
+  void push_back_json(std::string_view json) {
+    check_json_(json);
+    add_element_(std::string(json));
   }
-  void insert(std::string_view key, bool b) {
-    insert_json(key, b ? "true" : "false");
-  }
-  // insert(key, numeric) — numeric scalars
-  template <JsonInteger T> void insert(std::string_view key, T val) {
-    insert_json(key, scalar_to_json_(val));
-  }
-  template <JsonFloat T> void insert(std::string_view key, T val) {
-    insert_json(key, scalar_to_json_(val));
-  }
-  // insert(key, Value) — serializes the value subtree
-  void insert(std::string_view key, const Value &v) {
-    insert_json(key, v.dump());
-  }
-
-  // push_back_json: raw JSON append
-  void push_back_json(std::string_view raw_json) {
-    if (!is_array())
-      return;
-    doc_->edit_().additions_[idx_].emplace_back(std::string(), std::string(raw_json));
-    doc_->last_dump_size_ = 0;
-  }
-  // push_back(string) — auto-quoted
-  void push_back(std::string_view str_val) {
-    push_back_json(scalar_to_json_(str_val));
-  }
-  void push_back(const std::string &str_val) {
-    push_back(std::string_view(str_val));
-  }
-  void push_back(const char *str_val) { push_back(std::string_view(str_val)); }
-  void push_back(std::nullptr_t) { push_back_json("null"); }
-  void push_back(bool b) { push_back_json(b ? "true" : "false"); }
-  template <JsonInteger T> void push_back(T val) {
-    push_back_json(scalar_to_json_(val));
-  }
-  template <JsonFloat T> void push_back(T val) {
-    push_back_json(scalar_to_json_(val));
-  }
-  void push_back(const Value &v) { push_back_json(v.dump()); }
 
   // ── Iteration ─────────────────────────────────────────────────────────────
   //
-  // items()    — forward-iterable view over {key, value} pairs of an object.
-  //              Skips deleted keys and includes additions.
-  // elements() — forward-iterable view over elements of an array.
-  //              Skips deleted elements.
+  // items()    — forward-iterable view over {key, value} pairs of an object
+  // elements() — forward-iterable view over elements of an array
   //
   // Usage:
   //   for (auto [k, v] : root["obj"].items())
@@ -5196,98 +4719,94 @@ public:
     }
   };
 
+  // Where the iterators are. In a parsed container |at| is a node of the tape; in one
+  // whose list was changed (|list|) it is a position in that list.
+  struct Cursor {
+    static constexpr uint32_t kEnd = UINT32_MAX;
+
+    [[gnu::pure]] static QBUEM_NOINLINE uint32_t skip_erased(DocumentState *doc, uint32_t i,
+                                                             uint32_t key) noexcept {
+      const uint32_t size = static_cast<uint32_t>(doc->tape.size());
+      while (i < size && !is_end_(doc->tape[i])) {
+        if (!doc->edits.is_erased(i)) return i;
+        i = skip_val_s_(doc, i + key);
+      }
+      return kEnd;
+    }
+    // The first node at or after |i| that is still there. (|key| is 1 in an object.)
+    static QBUEM_INLINE uint32_t settle(DocumentState *doc, uint32_t i, uint32_t key) noexcept {
+      if (QBUEM_UNLIKELY(doc->edited_)) return skip_erased(doc, i, key);
+      return is_end_(doc->tape[i]) ? kEnd : i;
+    }
+    [[gnu::pure]] static QBUEM_NOINLINE uint32_t next_in(const Edits::Children &all,
+                                                         size_t i) noexcept {
+      while (i < all.list.size() && all.list[i].gone()) ++i;
+      return i < all.list.size() ? static_cast<uint32_t>(i) : kEnd;
+    }
+    [[gnu::pure]] static QBUEM_NOINLINE uint32_t next_edited(DocumentState *doc,
+                                                             const Edits::Children *list,
+                                                             uint32_t at, uint32_t key) noexcept {
+      return list ? next_in(*list, size_t{at} + 1)
+                  : skip_erased(doc, skip_val_s_(doc, at + key), key);
+    }
+  };
+
   // Forward iterator over object key-value pairs. *it is a reference to a
   // std::pair<std::string_view, Value> that is good until the iterator moves:
-  //   for (const auto &[key, val] : root["obj"].items()) { ... } // no copies
-  //   for (auto [key, val] : root["obj"].items()) { ... }        // val may be kept
-  // Iterates original tape keys first, then any inserted additions.
+  //   for (const auto &[k, v] : root.items())   // no reference count per element
+  //   for (auto [k, v] : root.items())          // v is a copy that may leave the loop
   class ObjectIterator {
-    DocumentState *doc_;
-    uint32_t key_idx_; // UINT32_MAX = tape exhausted
-    // additions_ pointer + index for iterating inserted key-value pairs
-    const ::std::vector<::std::pair<::std::string, ::std::string>> *adds_ =
-        nullptr;
-    size_t add_idx_ = ::std::numeric_limits<size_t>::max(); // max = done
+  public:
+    using value_type = std::pair<std::string_view, Value>;
+
+  private:
+    DocumentState *doc_ = nullptr;
+    const Edits::Children *list_ = nullptr;
+    uint32_t at_ = Cursor::kEnd;
     Slot<std::pair<std::string_view, Value>, 32> slot_;
 
-    // Settles on a live key at or after i; UINT32_MAX when the tape part is done.
-    // An invalid Value (null doc) iterates as empty.
-    static QBUEM_INLINE uint32_t settle_(DocumentState *doc, uint32_t i) noexcept {
-      if (!doc)
-        return UINT32_MAX;
-      if (QBUEM_UNLIKELY(doc->edited_))
-        return settle_deleted_(doc, i);
-      return is_end_(doc->tape[i]) ? UINT32_MAX : i;
-    }
-    [[gnu::pure]] static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
-                                                   uint32_t i) noexcept {
-      while (i < doc->tape.size() &&
-             doc->tape[i].type() != TapeNodeType::ObjectEnd) {
-        if (!doc->deleted_.count(i))
-          return i;
-        i = skip_val_s_(doc, i + 1); // skip deleted key + value
-      }
-      return UINT32_MAX;
-    }
-    QBUEM_INLINE void move_to_(uint32_t i) noexcept {
-      key_idx_ = settle_(doc_, i);
-      // Tape exhausted — transition to additions if available
-      if (key_idx_ == UINT32_MAX && QBUEM_UNLIKELY(adds_ != nullptr))
-        add_idx_ = 0;
-    }
-    static QBUEM_NOINLINE std::pair<std::string_view, Value>
-    addition_(DocumentState *doc,
-              const ::std::pair<::std::string, ::std::string> &p) {
-      return {std::string_view(p.first), Value(doc->get_synthetic(p.second), 0)};
-    }
 
   public:
-    // value_type uses pair to avoid incomplete-type issue with Value inside
-    // Value
     using difference_type = std::ptrdiff_t;
-    using value_type = std::pair<std::string_view, Value>;
     using reference = value_type &;
     using pointer = value_type *;
     using iterator_category = std::forward_iterator_tag;
 
-    // End sentinel: key_idx_=UINT32_MAX, add_idx_=SIZE_MAX
-    QBUEM_INLINE ObjectIterator() noexcept
-        : doc_(nullptr), key_idx_(UINT32_MAX), adds_(nullptr),
-          add_idx_(::std::numeric_limits<size_t>::max()) {}
-    QBUEM_INLINE ObjectIterator(DocumentState *doc, uint32_t key_idx,
-                   const ::std::vector<::std::pair<::std::string,
-                                                   ::std::string>> *adds) noexcept
-        : doc_(doc), key_idx_(key_idx), adds_(adds),
-          add_idx_(::std::numeric_limits<size_t>::max()) {
-      move_to_(key_idx);
-    }
+    QBUEM_INLINE ObjectIterator() noexcept {}
+    QBUEM_INLINE ObjectIterator(DocumentState *doc, uint32_t object,
+                                const Edits::Children *list) noexcept
+        : doc_(doc), list_(list),
+          at_(!doc    ? Cursor::kEnd
+              : !list ? Cursor::settle(doc, object + 1, 1)
+                      : Cursor::next_in(*list, 0)) {}
 
-    QBUEM_INLINE std::pair<std::string_view, Value> &operator*() const & noexcept {
+    QBUEM_INLINE std::pair<std::string_view, Value> &operator*() const & {
       auto &slot = slot_.get();
-      if (QBUEM_LIKELY(key_idx_ != UINT32_MAX)) {
-        const TapeNode &kn = doc_->tape[key_idx_];
+      if (QBUEM_LIKELY(!list_)) {
+        const TapeNode &kn = doc_->tape[at_];
         slot.first = {doc_->source.data() + kn.offset, static_cast<size_t>(kn.length())};
-        slot.second.point_(doc_, key_idx_ + 1);
-      } else { // an insertion: parsed on demand into a document of its own
-        slot = addition_(doc_, (*adds_)[add_idx_]);
+        slot.second.point_(doc_, at_ + 1);
+      } else {
+        const Edits::Child &c = list_->list[at_];
+        const Place p = child_place_(doc_, c);
+        slot.first = child_key_(doc_, c);
+        slot.second.point_(p.doc, p.idx);
       }
       return slot;
     }
     // A temporary iterator (*items().begin(), *it++) hands out a value.
-    std::pair<std::string_view, Value> operator*() const && noexcept {
+    std::pair<std::string_view, Value> operator*() const && {
       return *static_cast<const ObjectIterator &>(*this);
     }
-    QBUEM_INLINE std::pair<std::string_view, Value> *operator->() const noexcept {
+    QBUEM_INLINE std::pair<std::string_view, Value> *operator->() const {
       return &**this;
     }
     QBUEM_INLINE ObjectIterator &operator++() noexcept {
-      if (key_idx_ != UINT32_MAX) {
-        move_to_(after_(doc_, key_idx_ + 1)); // skip value
-      } else if (adds_ != nullptr &&
-                 add_idx_ != ::std::numeric_limits<size_t>::max()) {
-        ++add_idx_;
-        if (add_idx_ >= adds_->size())
-          add_idx_ = ::std::numeric_limits<size_t>::max(); // mark done
+      if (QBUEM_UNLIKELY(doc_->edited_)) {
+        at_ = Cursor::next_edited(doc_, list_, at_, 1);
+      } else {
+        const uint32_t next = after_(doc_, at_ + 1);
+        at_ = is_end_(doc_->tape[next]) ? Cursor::kEnd : next;
       }
       return *this;
     }
@@ -5296,64 +4815,29 @@ public:
       ++(*this);
       return t;
     }
-    bool operator==(const ObjectIterator &o) const noexcept {
-      return key_idx_ == o.key_idx_ && add_idx_ == o.add_idx_;
-    }
+    bool operator==(const ObjectIterator &o) const noexcept { return at_ == o.at_; }
   };
 
-  // Range-compatible proxy for object iteration (includes additions)
   class ObjectRange : public std::ranges::view_base {
-    [[gnu::pure]] static QBUEM_NOINLINE const
-        ::std::vector<::std::pair<::std::string, ::std::string>> *
-        find_adds_(DocumentState *doc, uint32_t idx) noexcept {
-      const auto it = doc->additions_.find(idx);
-      return it == doc->additions_.end() ? nullptr : &it->second;
-    }
     DocumentState *doc_;
-    uint32_t obj_idx_; // ObjectStart tape index
-    // Additions appended as synthetic entries after tape traversal
-    const ::std::vector<::std::pair<::std::string, ::std::string>> *adds_ =
-        nullptr;
+    uint32_t object_;
+    const Edits::Children *list_;
 
   public:
-    QBUEM_INLINE ObjectRange(DocumentState *doc, uint32_t idx) noexcept
-        : doc_(doc), obj_idx_(idx) {
-      if (doc_ && QBUEM_UNLIKELY(doc_->edited_)) adds_ = find_adds_(doc, idx);
-    }
-    ObjectIterator begin() const noexcept {
-      return {doc_, obj_idx_ + 1, adds_};
-    }
+    QBUEM_INLINE ObjectRange(DocumentState *doc, uint32_t idx,
+                             const Edits::Children *list = nullptr) noexcept
+        : doc_(doc), object_(idx), list_(list) {}
+    QBUEM_INLINE ObjectIterator begin() const noexcept { return {doc_, object_, list_}; }
     QBUEM_INLINE ObjectIterator end() const noexcept { return {}; }
-    // additions are accessible via added_items() for legacy callers
-    const ::std::vector<::std::pair<::std::string, ::std::string>> *
-    added_items() const noexcept {
-      return adds_;
-    }
   };
 
   // Forward iterator over array elements
   class ArrayIterator {
-    DocumentState *doc_;
-    uint32_t elem_idx_; // UINT32_MAX = end
+    DocumentState *doc_ = nullptr;
+    const Edits::Children *list_ = nullptr;
+    uint32_t at_ = Cursor::kEnd;
     Slot<Value, 16> slot_;
-    // See ObjectIterator::settle_.
-    static QBUEM_INLINE uint32_t settle_(DocumentState *doc, uint32_t i) noexcept {
-      if (!doc)
-        return UINT32_MAX;
-      if (QBUEM_UNLIKELY(doc->edited_))
-        return settle_deleted_(doc, i);
-      return is_end_(doc->tape[i]) ? UINT32_MAX : i;
-    }
-    [[gnu::pure]] static QBUEM_NOINLINE uint32_t settle_deleted_(DocumentState *doc,
-                                                   uint32_t i) noexcept {
-      while (i < doc->tape.size() &&
-             doc->tape[i].type() != TapeNodeType::ArrayEnd) {
-        if (!doc->deleted_.count(i))
-          return i;
-        i = skip_val_s_(doc, i);
-      }
-      return UINT32_MAX;
-    }
+
 
   public:
     using difference_type = std::ptrdiff_t;
@@ -5362,20 +4846,30 @@ public:
     using pointer = Value *;
     using iterator_category = std::forward_iterator_tag;
 
-    QBUEM_INLINE ArrayIterator() noexcept : doc_(nullptr), elem_idx_(UINT32_MAX) {}
-    QBUEM_INLINE ArrayIterator(DocumentState *doc, uint32_t elem_idx) noexcept
-        : doc_(doc), elem_idx_(settle_(doc, elem_idx)) {}
+    QBUEM_INLINE ArrayIterator() noexcept {}
+    QBUEM_INLINE ArrayIterator(DocumentState *doc, uint32_t array,
+                               const Edits::Children *list) noexcept
+        : doc_(doc), list_(list),
+          at_(!doc    ? Cursor::kEnd
+              : !list ? Cursor::settle(doc, array + 1, 0)
+                      : Cursor::next_in(*list, 0)) {}
 
     // See ObjectIterator: a reference that is good until the iterator moves.
-    QBUEM_INLINE Value &operator*() const & noexcept {
+    QBUEM_INLINE Value &operator*() const & {
       Value &slot = slot_.get();
-      slot.point_(doc_, elem_idx_);
+      const Place p = QBUEM_LIKELY(!list_) ? Place{doc_, at_} : child_place_(doc_, list_->list[at_]);
+      slot.point_(p.doc, p.idx);
       return slot;
     }
-    Value operator*() const && noexcept { return Value(doc_, elem_idx_); }
-    QBUEM_INLINE Value *operator->() const noexcept { return &**this; }
+    Value operator*() const && { return *static_cast<const ArrayIterator &>(*this); }
+    QBUEM_INLINE Value *operator->() const { return &**this; }
     QBUEM_INLINE ArrayIterator &operator++() noexcept {
-      elem_idx_ = settle_(doc_, after_(doc_, elem_idx_));
+      if (QBUEM_UNLIKELY(doc_->edited_)) {
+        at_ = Cursor::next_edited(doc_, list_, at_, 0);
+      } else {
+        const uint32_t next = after_(doc_, at_);
+        at_ = is_end_(doc_->tape[next]) ? Cursor::kEnd : next;
+      }
       return *this;
     }
     ArrayIterator operator++(int) noexcept {
@@ -5383,19 +4877,19 @@ public:
       ++(*this);
       return t;
     }
-    bool operator==(const ArrayIterator &o) const noexcept {
-      return elem_idx_ == o.elem_idx_;
-    }
+    bool operator==(const ArrayIterator &o) const noexcept { return at_ == o.at_; }
   };
 
   class ArrayRange : public std::ranges::view_base {
     DocumentState *doc_;
-    uint32_t arr_idx_;
+    uint32_t array_;
+    const Edits::Children *list_;
 
   public:
-    ArrayRange(DocumentState *doc, uint32_t idx) noexcept
-        : doc_(doc), arr_idx_(idx) {}
-    QBUEM_INLINE ArrayIterator begin() const noexcept { return {doc_, arr_idx_ + 1}; }
+    QBUEM_INLINE ArrayRange(DocumentState *doc, uint32_t idx,
+                            const Edits::Children *list = nullptr) noexcept
+        : doc_(doc), array_(idx), list_(list) {}
+    QBUEM_INLINE ArrayIterator begin() const noexcept { return {doc_, array_, list_}; }
     QBUEM_INLINE ArrayIterator end() const noexcept { return {}; }
   };
 
@@ -5415,7 +4909,7 @@ public:
     using iterator_concept = std::forward_iterator_tag;
     KeyIterator() noexcept = default;
     explicit KeyIterator(ObjectIterator it) noexcept : it_(it) {}
-    std::string_view operator*() const noexcept { return (*it_).first; }
+    std::string_view operator*() const { return (*it_).first; }
     KeyIterator &operator++() noexcept {
       ++it_;
       return *this;
@@ -5445,7 +4939,7 @@ public:
     using iterator_concept = std::forward_iterator_tag;
     ObjectValueIterator() noexcept = default;
     explicit ObjectValueIterator(ObjectIterator it) noexcept : it_(it) {}
-    Value operator*() const noexcept { return (*it_).second; }
+    Value operator*() const { return (*it_).second; }
     ObjectValueIterator &operator++() noexcept {
       ++it_;
       return *this;
@@ -5513,7 +5007,7 @@ public:
     using iterator_concept = std::forward_iterator_tag;
     OptionalArrayIterator() noexcept = default;
     explicit OptionalArrayIterator(ArrayIterator it) noexcept : it_(it) {}
-    std::optional<T> operator*() const noexcept {
+    std::optional<T> operator*() const {
       return (*it_).template try_as<T>();
     }
     OptionalArrayIterator &operator++() noexcept {
@@ -5540,33 +5034,40 @@ public:
     }
   };
 
-  // ── Public type aliases for use in lambdas ──────────────────────────────
-  //
-  // Avoids the `template` keyword in generic lambdas over items():
-  //   for (auto kv : root.items()) { kv.second.as<int>(); }  // generic lambda:
-  //   needs 'template'
-  //   [](Value::ObjectItem kv){ kv.second.as<int>(); }       // explicit type:
-  //   no 'template'
-  //   [](Value::ObjectItem kv){ kv.second.as<int>(); }
-  using ObjectItem =
-      std::pair<std::string_view, Value>; // key-value pair from items()
+  using ObjectItem = std::pair<std::string_view, Value>; // what items() yields
 
   // items() — object iteration
-  QBUEM_INLINE ObjectRange items() const noexcept {
-    if (!doc_ || !is_object())
+  QBUEM_INLINE ObjectRange items() const {
+    if (!is_object())
       return {nullptr, 0};
+    if (QBUEM_UNLIKELY(doc_->edited_)) return edited_range_<ObjectRange>();
     return {doc_, idx_};
   }
   // elements() — array iteration
-  QBUEM_INLINE ArrayRange elements() const noexcept {
-    if (!doc_ || !is_array())
+  QBUEM_INLINE ArrayRange elements() const {
+    if (!is_array())
       return {nullptr, 0};
+    if (QBUEM_UNLIKELY(doc_->edited_)) return edited_range_<ArrayRange>();
     return {doc_, idx_};
   }
 
+private:
+  QBUEM_NOINLINE Place edited_place_() const {
+    const Value c = container_();
+    return {c.doc_, c.idx_};
+  }
+  static QBUEM_NOINLINE const Edits::Children *edited_list_(Place p) noexcept {
+    return p.doc ? Value(Borrow{}, p.doc, p.idx).children_() : nullptr;
+  }
+  template <typename Range> QBUEM_INLINE Range edited_range_() const {
+    const Place p = edited_place_();
+    return {p.doc, p.idx, edited_list_(p)};
+  }
+
+public:
   // ── contains(key) ─────────────────────────────────────────────────────────
   //
-  // Returns true iff the object has the given key (not deleted).
+  // Returns true iff the object has the given key.
   // Equivalent to find(key).has_value() but reads more naturally.
   //
   // Usage: if (root.contains("name")) { ... }
@@ -5680,6 +5181,39 @@ public:
     return r ? *r : std::string(def);
   }
 
+  // ── Comparing and printing ────────────────────────────────────────────────
+  //
+  //   if (root["type"] == "order") ...     // false, not an error, for any other type
+  //   std::cout << root["items"];          // the JSON text
+  // Two Values are equal if they mean the same: the order of members does not matter.
+
+  template <typename T>
+    requires(!std::derived_from<T, Value> &&
+             (std::same_as<T, std::nullptr_t> || JsonReadable<T> ||
+              std::convertible_to<const T &, std::string_view>))
+  friend bool operator==(const Value &v, const T &x) {
+    if constexpr (std::same_as<T, std::nullptr_t>) {
+      return v.is_null();
+    } else if constexpr (std::same_as<T, bool>) {
+      return v.is_bool() && v.template as<bool>() == x;
+    } else if constexpr (JsonInteger<T>) {
+      return v.is_int() && v.template try_as<T>() == x;
+    } else if constexpr (JsonFloat<T>) {
+      return v.is_number() && v.template as<T>() == x;
+    } else {
+      std::string buffer;
+      return v.is_string() && v.decoded(buffer) == std::string_view(x);
+    }
+  }
+  friend bool operator==(const Value &a, const Value &b) {
+    return a.doc_ && b.doc_ ? detail::value_equal(a, b) : a.doc_ == b.doc_;
+  }
+  template <typename Traits>
+  friend std::basic_ostream<char, Traits> &operator<<(std::basic_ostream<char, Traits> &os,
+                                                      const Value &v) {
+    return os << std::string_view(v.dump());
+  }
+
   // ── keys() / values() — object key/value ranges ───────────────────────────
   //
   // DOM-based transform views over items().
@@ -5689,8 +5223,8 @@ public:
   //   for (qbuem::Value     v : root.values()) { ... }
   //   auto first_key = *root.keys().begin();
 
-  KeysRange keys() const noexcept { return KeysRange{items()}; }
-  ValuesRange values() const noexcept { return ValuesRange{items()}; }
+  KeysRange keys() const { return KeysRange{items()}; }
+  ValuesRange values() const { return ValuesRange{items()}; }
 
   // ── as_array<T>() / try_as_array<T>() — typed element views ──────────────
   //
@@ -5710,7 +5244,7 @@ public:
     return TypedArrayRange<T>{elements()};
   }
   template <JsonReadable T>
-  OptionalArrayRange<T> try_as_array() const noexcept {
+  OptionalArrayRange<T> try_as_array() const {
     return OptionalArrayRange<T>{elements()};
   }
 
@@ -5791,37 +5325,27 @@ public:
   void merge(const Value &other) {
     if (!is_object() || !other.is_object())
       return;
-    for (const auto &[k, v] : other.items()) {
-      const std::string key = detail::json_unescape(k);
-      while (erase(key)) {} // every duplicate, inserted ones too
-      insert_raw_(k, v.dump());
-    }
+    // All of it first: |other| may be a part of this object.
+    std::vector<std::pair<std::string, std::string>> members;
+    for (const auto &[k, v] : other.items()) members.emplace_back(k, v.dump());
+    for (auto &[k, text] : members) set_member_(std::move(k), std::move(text));
   }
 
+  // ── merge_patch(json) — JSON Merge Patch (RFC 7396) ───────────────────────
+  //
+  // Members of the patch replace those of this object, null removes one, and objects
+  // are merged recursively. A patch that is no object replaces the whole value.
   void merge_patch(std::string_view patch_json);
 
   // ── patch(json) — JSON Patch (RFC 6902) ────────────────────────────────────
   //
-  // Applies a JSON Patch array of operations to this value.
-  // Supported operations: add, remove, replace, move, copy, test.
-  // Returns true on success, false if any operation fails (atomic-ish).
+  // Applies a JSON Patch array of operations to this value: add, remove, replace,
+  // move, copy, test. Returns false if one of them fails; then nothing has changed.
   //
   // Usage:
   //   root.patch(R"([{"op":"add", "path":"/a/b", "value":1}])");
   bool patch(std::string_view patch_json);
   bool patch(const Value &patch_array);
-
-  // ── insert(idx, val) — array-at-index insertion ────────────────────────────
-  void insert(size_t idx, std::string_view str_val) {
-    insert_json(idx, scalar_to_json_(str_val));
-  }
-  void insert(size_t idx, const Value &v) { insert_json(idx, v.dump()); }
-  void insert_json(size_t idx, std::string_view raw_json) {
-    if (!is_array())
-      return;
-    doc_->edit_().array_insertions_[idx_].push_back({idx, std::string(raw_json)});
-    doc_->last_dump_size_ = 0;
-  }
 
 private:
   // ── Private helpers ────────────────────────────────────────────────────────
@@ -5841,70 +5365,43 @@ private:
     }
     return out;
   }
-
+  // An array index as RFC 6901 writes it: decimal, without leading zeros.
+  static bool pointer_index_(std::string_view token, size_t &idx) noexcept {
+    if (token.empty() || (token.size() > 1 && token[0] == '0')) return false;
+    const auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), idx);
+    return ec == std::errc{} && ptr == token.data() + token.size();
+  }
   // at_step_: advance one JSON Pointer token from cur.
-  // Array: token must be a non-negative decimal integer index.
-  // Object: token is the key string.
   static Value at_step_(const Value &cur, std::string_view token) {
-    if (cur.is_array()) {
-      if (token == "-")
-        return {}; // RFC 6901: end of array (invalid but representable)
-      if (token.empty())
-        return {};
-      // Handle "0" as single digit, or non-zero starting digits
-      if (token.size() > 1 && token[0] == '0')
-        return {}; // RFC 6901: leading zeros are not allowed
-      size_t idx = 0;
-      auto [ptr, ec] =
-          std::from_chars(token.data(), token.data() + token.size(), idx);
-      if (ec != std::errc{} || ptr != token.data() + token.size())
-        return {};
-      return cur[idx];
-    }
+    size_t idx = 0;
+    if (cur.is_array()) return pointer_index_(token, idx) ? cur[idx] : Value();
     return cur[token];
   }
 
-  // erase_from_additions_: remove all addition entries with the given key.
-  // Called by merge() / merge_patch() before re-inserting a key.
-  bool erase_from_additions_(std::string_view key) {
-    auto ait = doc_->additions_.find(idx_);
-    if (ait == doc_->additions_.end())
-      return false;
-    auto &vec = ait->second;
-    const size_t erased = std::erase_if(
-        vec, [&](const auto &p) { return is_key_(p.first, key); });
-    if (vec.empty())
-      doc_->additions_.erase(ait);
-    doc_->last_dump_size_ = 0;
-    return erased != 0;
-  }
+  // One operation of a JSON Patch.
+  bool patch_step_(const Value &op) const;
+  bool patch_add_(std::string_view path, std::string json) const;
+  bool patch_remove_(std::string_view path) const;
 
-  // Both parts as they are to be written.
-  void insert_raw_(std::string_view raw_key, std::string_view raw_json) {
-    doc_->edit_().additions_[idx_].emplace_back(std::string(raw_key), std::string(raw_json));
-    doc_->last_dump_size_ = 0;
-  }
-
-  static std::string merged_(const std::string &target, const Value &patch);
-  // merge_patch_impl_: recursive RFC 7396 patch application.
-  void merge_patch_impl_(const Value &patch) {
-    if (!is_object() || !patch.is_object())
+  void merge_patch_(const Value &patch) const {
+    if (!patch.is_object()) {
+      if (can_change_()) set_text_(patch.dump());
       return;
-    for (const auto &[k, v] : patch.items()) {
-      const std::string key = detail::json_unescape(k);
+    }
+    if (!is_object()) {
+      if (!can_change_()) return;
+      set_text_("{}");
+    }
+    for (const auto &[raw, v] : patch.items()) {
+      const std::string key = detail::json_unescape(raw);
       if (v.is_null()) {
-        while (erase(key)) {}
+        Value self = *this;
+        while (self.erase(key)) {}
+      } else if (const Value member = (*this)[key]; member.doc_ && v.is_object()) {
+        member.merge_patch_(v);
       } else {
-        Value existing = (*this)[key];
-        if (v.is_object() && existing.is_object() && existing.doc_ == doc_) {
-          existing.merge_patch_impl_(v); // recursive
-        } else {
-          const std::string text =
-              v.is_object() ? merged_(existing.is_object() ? existing.dump() : "{}", v)
-                            : v.dump();
-          while (erase(key)) {}
-          insert_raw_(k, text); // text, so that it does not depend on the patch
-        }
+        set_member_(std::string(raw), v.is_object() ? "{}" : v.dump());
+        if (v.is_object()) (*this)[key].merge_patch_(v); // leaves out what is null
       }
     }
   }
@@ -5971,531 +5468,144 @@ private:
     return scalar_to_json_(std::string_view(s));
   }
 
-  // Subtree dump for non-root Values (idx_ != 0).
-  // Iterates tape[idx_..skip_value_(idx_)) and suppresses the first node's
-  // separator (which encodes position in the parent, not within this subtree).
-  // Kept out of the main dump() loop so the root hot-path has zero extra
-  // branches.
-  std::string dump_subtree_() const {
-    const char *src = doc_->source.data();
-    const uint32_t end_i = skip_value_(idx_);
-
-    size_t mutation_extra = 0;
-    for (const auto &[k, m] : doc_->mutations_)
-      mutation_extra += m.data.size() * 6 + 16; // *6: worst-case escape growth
-    // Upper bound: subtree content ≤ full source, plus up to 2 chars per tape
-    // node for separators/quotes the compact serializer inserts.  The relaxed
-    // parser accepts separator-less tokens (e.g. "[1 2 3]" or "2e-3-4"), so the
-    // dumped form can be LONGER than the source slice — the (end_i - idx_) * 2
-    // term covers those added separators (mirrors the root dump() bound and
-    // fixes a heap-buffer-overflow on such inputs).
-    std::string out;
-    out.resize(doc_->source.size() +
-               static_cast<size_t>(end_i - idx_) * 2 + 64 + mutation_extra);
-    char *w = out.data();
-    char *w0 = w;
-
-    for (uint32_t i = idx_; i < end_i; ++i) {
-      const TapeNode &nd = doc_->tape[i];
+  // Appends the nodes [i, end) of the tape as text, with the separators the parser
+  // noted. |first| has no separator before it.
+  void append_nodes_(std::string &out, uint32_t i, const uint32_t end, const uint32_t first) const {
+    const TapeNode *const base = doc_->tape.base;
+    const char *const src = doc_->source.data();
+    const auto has_text = [](TapeNodeType t) {
+      return t == TapeNodeType::StringRaw || t == TapeNodeType::Integer ||
+             t == TapeNodeType::Double || t == TapeNodeType::NumberRaw;
+    };
+    size_t room = 0;
+    for (uint32_t k = i; k < end; ++k)
+      room += 6 + (has_text(base[k].type()) ? base[k].length() : 0);
+    const size_t before = out.size();
+    out.resize(before + room);
+    char *w = out.data() + before;
+    for (; i < end; ++i) {
+      const TapeNode nd = base[i];
       const auto type = nd.type();
-      // sep for the first node (idx_) is suppressed — it belongs to parent
-      // context
-      const uint8_t sep =
-          (i == idx_) ? 0u : nd.separator();
-      if (sep)
-        *w++ = (sep == 0x02u) ? ':' : ',';
-
-      if (QBUEM_UNLIKELY(!doc_->mutations_.empty())) {
-        auto mit = doc_->mutations_.find(i);
-        if (mit != doc_->mutations_.end()) {
-          const MutationEntry &m = mit->second;
-          switch (m.type) {
-          case TapeNodeType::Null:
-            std::memcpy(w, "null", 4);
-            w += 4;
-            break;
-          case TapeNodeType::BooleanTrue:
-            std::memcpy(w, "true", 4);
-            w += 4;
-            break;
-          case TapeNodeType::BooleanFalse:
-            std::memcpy(w, "false", 5);
-            w += 5;
-            break;
-          case TapeNodeType::StringRaw:
-            *w++ = '"';
-            w = write_escaped_(w, m.data); // escape user-set string content
-            *w++ = '"';
-            break;
-          default:
-            std::memcpy(w, m.data.data(), m.data.size());
-            w += m.data.size();
-            break;
-          }
-          continue;
-        }
-      }
-
+      if (const uint8_t sep = nd.separator(); sep && i != first) *w++ = sep == 2 ? ':' : ',';
       switch (type) {
-      case TapeNodeType::ObjectStart:
-        *w++ = '{';
-        break;
-      case TapeNodeType::ObjectEnd:
-        *w++ = '}';
-        break;
-      case TapeNodeType::ArrayStart:
-        *w++ = '[';
-        break;
-      case TapeNodeType::ArrayEnd:
-        *w++ = ']';
-        break;
-      case TapeNodeType::StringRaw: {
-        const uint32_t slen = nd.length();
-        const size_t src_sz = doc_->source.size();
-        const size_t safe_slen =
-            (nd.offset < src_sz) ? std::min<size_t>(slen, src_sz - nd.offset)
-                                 : 0;
-        *w++ = '"';
-        std::memcpy(w, src + nd.offset, safe_slen);
-        w += safe_slen;
-        *w++ = '"';
-        break;
-      }
-      case TapeNodeType::Integer:
-      case TapeNodeType::NumberRaw:
-      case TapeNodeType::Double: {
-        const uint32_t nlen = nd.length();
-        const size_t src_sz = doc_->source.size();
-        const size_t safe_nlen =
-            (nd.offset < src_sz) ? std::min<size_t>(nlen, src_sz - nd.offset)
-                                 : 0;
-        std::memcpy(w, src + nd.offset, safe_nlen);
-        w += safe_nlen;
-        break;
-      }
-      case TapeNodeType::BooleanTrue:
-        std::memcpy(w, "true", 4);
-        w += 4;
-        break;
-      case TapeNodeType::BooleanFalse:
-        std::memcpy(w, "false", 5);
-        w += 5;
-        break;
-      case TapeNodeType::Null:
-        std::memcpy(w, "null", 4);
-        w += 4;
-        break;
+      case TapeNodeType::ObjectStart: *w++ = '{'; break;
+      case TapeNodeType::ObjectEnd: *w++ = '}'; break;
+      case TapeNodeType::ArrayStart: *w++ = '['; break;
+      case TapeNodeType::ArrayEnd: *w++ = ']'; break;
+      case TapeNodeType::BooleanTrue: std::memcpy(w, "true", 4); w += 4; break;
+      case TapeNodeType::BooleanFalse: std::memcpy(w, "false", 5); w += 5; break;
+      case TapeNodeType::Null: std::memcpy(w, "null", 4); w += 4; break;
       default:
-        break;
+        if (type == TapeNodeType::StringRaw) *w++ = '"';
+        if (nd.length()) std::memcpy(w, src + nd.offset, nd.length());
+        w += nd.length();
+        if (type == TapeNodeType::StringRaw) *w++ = '"';
       }
     }
-    out.resize(static_cast<size_t>(w - w0));
-    return out;
+    out.resize(static_cast<size_t>(w - out.data()));
   }
 
-  // Write a single mutation entry into a std::string
-  static void write_mutation_(std::string &out, const MutationEntry &m) {
-    switch (m.type) {
-    case TapeNodeType::Null:
+  // Appends the text of an edited value: this one, the ones inside it, or both.
+  QBUEM_NOINLINE void append_edited_(std::string &out) const {
+    if (doc_->edits.is_erased(idx_)) {
       out += "null";
-      break;
-    case TapeNodeType::BooleanTrue:
-      out += "true";
-      break;
-    case TapeNodeType::BooleanFalse:
-      out += "false";
-      break;
-    case TapeNodeType::StringRaw:
-      out += scalar_to_json_(m.data); // quoted + escaped
-      break;
-    default: // Integer, Double
-      out.append(m.data);
-      break;
+      return;
+    }
+    std::vector<uint32_t> edited;
+    edited.reserve(doc_->edits.replaced.size() + doc_->edits.children.size());
+    for (const auto &[at, r] : doc_->edits.replaced) edited.push_back(at);
+    for (const auto &[at, c] : doc_->edits.children) edited.push_back(at);
+    std::sort(edited.begin(), edited.end());
+    append_edited_nodes_(out, idx_, edited);
+  }
+  // The value at node |first|. |edited| has the nodes with edits, in order: everything
+  // between two of them is copied as it was parsed.
+  void append_edited_nodes_(std::string &out, const uint32_t first,
+                            const std::vector<uint32_t> &edited) const {
+    const uint32_t end = skip_value_(first);
+    for (uint32_t i = first; i < end;) {
+      const auto next = std::lower_bound(edited.begin(), edited.end(), i);
+      const uint32_t stop = next != edited.end() && *next < end ? *next : end;
+      append_nodes_(out, i, stop, first);
+      if (stop == end) return;
+      if (const uint8_t sep = doc_->tape[stop].separator(); sep && stop != first)
+        out += sep == 2 ? ':' : ',';
+      const Value v(Borrow{}, doc_, stop);
+      if (const auto *r = v.replacement_()) append_replacement_(out, *r);
+      else v.append_children_(out, *v.children_(), edited);
+      i = skip_value_(stop);
     }
   }
-
-  // Full structural dump — used when deleted_ or additions_ are non-empty.
-  // Uses a stack-based separator approach (not pre-computed sep bits, which
-  // are invalidated by structural changes).
-  std::string dump_changes_() const {
-    const char *src = doc_->source.data();
-    const size_t ntape = doc_->tape.size();
-
-    // Compute subtree range
-    const uint32_t start_c = idx_;
-    const uint32_t end_c =
-        (idx_ == 0) ? static_cast<uint32_t>(ntape) : skip_value_(idx_);
-
-    std::string out;
-    out.reserve(doc_->source.size() + doc_->additions_.size() * 64 + 64);
-
-    // Per-depth separator state.  Sized to the tape Parser's maximum nesting
-    // depth (1088): the tape can never be deeper, since parse() rejects past
-    // that.  Previously a fixed `Frame stk[64]`, which a document nested deeper
-    // than 64 overran (stack-buffer-overflow) once a mutation routed dump()
-    // here.  Heap-backed so the deep case adds no stack pressure.
-    struct Frame {
-      bool is_obj;
-      bool has_prev;
-      bool next_val;
-      uint32_t start_idx;
-      size_t arr_idx;
-    };
-    std::vector<Frame> stk(1088);
-    int top = -1;
-
-    uint32_t i = start_c;
-    const TapeNodeType initial_type = doc_->tape[start_c].type();
-
-    // Handle initial node if it's an object or array
-    if (initial_type == TapeNodeType::ObjectStart) {
-      out += '{';
-      top++;
-      stk[top] = {true, false, false, start_c, 0};
-      i++; // Move past the ObjectStart node
-    } else if (initial_type == TapeNodeType::ArrayStart) {
-      out += '[';
-      top++;
-      stk[top] = {false, false, false, start_c, 0};
-      i++; // Move past the ArrayStart node
-    } else {
-      // If it's a scalar, just dump it directly without stack logic
-      // This path is only taken if idx_ is a scalar and there are
-      // mutations/additions on it, which is handled by the mutation overlay. If
-      // it's a scalar and no mutations, dump() or dump_subtree_() would have
-      // been called. So this case should only happen if a scalar has a
-      // mutation.
-      auto mit = doc_->mutations_.find(i);
-      if (mit != doc_->mutations_.end()) {
-        write_mutation_(out, mit->second);
-      } else {
-        // Fallback for non-mutated scalar (should not be reached if logic is
-        // correct) This means a scalar is being dumped via dump_changes_
-        // without mutations. This is an edge case, but for completeness, we'll
-        // dump the original value.
-        const TapeNode &nd = doc_->tape[i];
-        const uint32_t len = nd.length();
-        const size_t src_sz = doc_->source.size();
-        const size_t safe_len = (nd.offset < src_sz)
-                                    ? std::min<size_t>(len, src_sz - nd.offset)
-                                    : 0;
-        if (initial_type == TapeNodeType::StringRaw) {
-          out += '"';
-          out.append(src + nd.offset, safe_len);
-          out += '"';
-        } else {
-          out.append(src + nd.offset, safe_len);
-        }
-      }
-      return out; // Scalar value, done.
+  static void append_replacement_(std::string &out, const Edits::Replacement &r) {
+    switch (r.type) {
+    case TapeNodeType::Null: out += "null"; break;
+    case TapeNodeType::BooleanTrue: out += "true"; break;
+    case TapeNodeType::BooleanFalse: out += "false"; break;
+    case TapeNodeType::StringRaw: out += scalar_to_json_(r.data); break;
+    default:
+      if (r.json) append_inserted_(out, *r.json);
+      else out += r.data;
     }
-
-    // Separator helper: update frame after writing one complete element
-    auto done_elem = [](Frame &f) {
-      if (f.is_obj) {
-        f.next_val = !f.next_val;
-        if (!f.next_val)
-          f.has_prev = true;
-      } else {
-        f.has_prev = true;
-        f.arr_idx++;
-      }
-    };
-    // Write separator before a non-closing node
-    auto write_sep = [&](Frame &f) {
-      if (f.is_obj) {
-        if (f.next_val)
-          out += ':';
-        else if (f.has_prev)
-          out += ',';
-      } else {
-        if (f.has_prev)
-          out += ',';
-      }
-    };
-    // Inject additions before a closing brace/bracket
-    // Inject additions BEFORE a closing brace/bracket or AT an array index
-    auto inject_array_adds = [&](uint32_t parent_idx, size_t current_idx) {
-      if (doc_->array_insertions_.empty())
-        return;
-      auto ait = doc_->array_insertions_.find(parent_idx);
-      if (ait == doc_->array_insertions_.end())
-        return;
-      for (const auto &ins : ait->second) {
-        if (ins.index == current_idx) {
-          if (stk[top].has_prev)
-            out += ',';
-          out += ins.data;
-          stk[top].has_prev = true;
-        }
-      }
-    };
-    auto inject_adds = [&](uint32_t parent_idx, Frame &f) {
-      if (!doc_->additions_.empty()) {
-        auto ait = doc_->additions_.find(parent_idx);
-        if (ait != doc_->additions_.end()) {
-          for (const auto &[k, v] : ait->second) {
-            if (f.has_prev)
-              out += ',';
-            if (f.is_obj) {
-              out += '"';
-              out += k;
-              out += "\":";
-            }
-            out += v;
-            f.has_prev = true;
-          }
-        }
-      }
-    };
-
-    while (i < end_c) {
-      const TapeNode &nd = doc_->tape[i];
-      const TapeNodeType type =
-          nd.type();
-
-      // At key position: check if deleted (object member)
-      if (top >= 0 && stk[top].is_obj && !stk[top].next_val &&
-          type != TapeNodeType::ObjectEnd) {
-        if (!doc_->deleted_.empty() && doc_->deleted_.count(i)) {
-          i = skip_value_(i + 1); // skip deleted key + value
-          continue;
-        }
-      }
-      // At array element: check if deleted or needs insertion
-      if (top >= 0 && !stk[top].is_obj && type != TapeNodeType::ArrayEnd) {
-        inject_array_adds(stk[top].start_idx, stk[top].arr_idx);
-        if (!doc_->deleted_.empty() && doc_->deleted_.count(i)) {
-          i = skip_value_(i); // skip deleted element
-          stk[top].arr_idx++;
-          continue;
-        }
-      }
-
-      // Write separator (for non-closing nodes, non-root)
-      const bool is_close =
-          (type == TapeNodeType::ObjectEnd || type == TapeNodeType::ArrayEnd);
-      if (top >= 0 && !is_close && !(i == start_c))
-        write_sep(stk[top]);
-
-      // Mutation overlay
-      if (QBUEM_UNLIKELY(!doc_->mutations_.empty())) {
-        auto mit = doc_->mutations_.find(i);
-        if (mit != doc_->mutations_.end()) {
-          write_mutation_(out, mit->second);
-          if (top >= 0)
-            done_elem(stk[top]);
-          ++i;
-          continue;
-        }
-      }
-
-      switch (type) {
-      case TapeNodeType::ObjectStart:
-        out += '{';
-        ++top;
-        stk[top] = {true, false, false, i, 0};
-        break;
-      case TapeNodeType::ArrayStart:
-        out += '[';
-        ++top;
-        stk[top] = {false, false, false, i, 0};
-        break;
-      case TapeNodeType::ObjectEnd:
-        if (QBUEM_UNLIKELY(top < 0)) {
-          out += '}';
-          break;
-        }
-        inject_adds(stk[top].start_idx, stk[top]);
-        out += '}';
-        --top;
-        if (top >= 0)
-          done_elem(stk[top]);
-        break;
-      case TapeNodeType::ArrayEnd:
-        if (QBUEM_UNLIKELY(top < 0)) {
-          out += ']';
-          break;
-        }
-        inject_adds(stk[top].start_idx, stk[top]);
-        out += ']';
-        --top;
-        if (top >= 0)
-          done_elem(stk[top]);
-        break;
-      case TapeNodeType::StringRaw: {
-        const uint32_t slen = nd.length();
-        const size_t src_sz = doc_->source.size();
-        const size_t safe_slen =
-            (nd.offset < src_sz) ? std::min<size_t>(slen, src_sz - nd.offset)
-                                 : 0;
-        out += '"';
-        out.append(src + nd.offset, safe_slen);
-        out += '"';
-        if (top >= 0)
-          done_elem(stk[top]);
-        break;
-      }
-      case TapeNodeType::Integer:
-      case TapeNodeType::NumberRaw:
-      case TapeNodeType::Double: {
-        const uint32_t nlen = nd.length();
-        const size_t src_sz = doc_->source.size();
-        const size_t safe_nlen =
-            (nd.offset < src_sz) ? std::min<size_t>(nlen, src_sz - nd.offset)
-                                 : 0;
-        out.append(src + nd.offset, safe_nlen);
-        if (top >= 0)
-          done_elem(stk[top]);
-        break;
-      }
-      case TapeNodeType::BooleanTrue:
-        out += "true";
-        if (top >= 0)
-          done_elem(stk[top]);
-        break;
-      case TapeNodeType::BooleanFalse:
-        out += "false";
-        if (top >= 0)
-          done_elem(stk[top]);
-        break;
-      case TapeNodeType::Null:
-        out += "null";
-        if (top >= 0)
-          done_elem(stk[top]);
-        break;
-      default:
-        break;
-      }
-      ++i;
+  }
+  static void append_inserted_(std::string &out, const InsertedValue &v) {
+    DocumentState *doc = v.opened();
+    if (doc && doc->edited_) Value(Borrow{}, doc, 0).append_edited_(out);
+    else out += v.text;
+  }
+  void append_children_(std::string &out, const Edits::Children &all,
+                        const std::vector<uint32_t> &edited) const {
+    const bool object = doc_->tape[idx_].type() == TapeNodeType::ObjectStart;
+    out += object ? '{' : '[';
+    bool more = false;
+    for (const Edits::Child &c : all.list) {
+      if (c.gone()) continue;
+      if (std::exchange(more, true)) out += ',';
+      if (object) (out += '"').append(child_key_(doc_, c)).append("\":");
+      if (c.at) append_edited_nodes_(out, c.at, edited);
+      else append_inserted_(out, *c.inserted);
     }
-    return out;
+    out += object ? '}' : ']';
   }
 
-  // Pretty-print recursive helper
-  // Returns the tape index just past the value dumped, so callers advance by
-  // the recursion's actual consumption rather than a second skip_value_ walk.
-  // This single linear pass visits each tape node at most once, preventing the
-  // super-linear / exponential output blow-up that skip_value_-per-element
-  // advancement caused on relaxed (separator-/bracket-mismatched) tapes — a
-  // 449-byte input previously expanded to a 413 MB pretty dump.
-  uint32_t dump_pretty_(std::string &out, int indent_size, int depth) const {
-    if (!doc_) {
-      out += "null";
-      return idx_ + 1;
-    }
-    // Bound recursion: each level adds a C++ stack frame, and the parser permits
-    // nesting up to ~1088, which can exhaust a small (worker/embedded) thread
-    // stack.  Beyond a generous cap, fall back to the iterative compact dump of
-    // this subtree (still valid JSON, just not indented past this point).
-    if (QBUEM_UNLIKELY(depth > 500)) {
+  // |depth| bounds the recursion: what is nested deeper is not indented.
+  void append_pretty_(std::string &out, int indent, int depth) const {
+    const bool object = is_object();
+    if ((!object && !is_array()) || depth > 500) {
       out += dump();
-      return skip_value_(idx_);
+      return;
     }
-    const TapeNodeType root_type = doc_->tape[idx_].type();
-
-    if (root_type == TapeNodeType::ObjectStart) {
-      out += '{';
-      bool first = true;
-      std::string pad(static_cast<size_t>((depth + 1) * indent_size), ' ');
-      std::string close_pad(static_cast<size_t>(depth * indent_size), ' ');
-      // tape entries
-      uint32_t i = idx_ + 1;
-      const size_t ntape = doc_->tape.size();
-      while (i < ntape && doc_->tape[i].type() != TapeNodeType::ObjectEnd) {
-        if (!doc_->deleted_.empty() && doc_->deleted_.count(i)) {
-          i = skip_value_(i + 1);
-          continue;
-        }
-        if (!first)
-          out += ',';
-        out += '\n';
-        out += pad;
-        // key
-        const TapeNode &kn = doc_->tape[i];
-        out += '"';
-        out.append(doc_->source.data() + kn.offset, kn.length());
-        out += '"';
-        out += ": ";
-        // Advance by the recursion's own end index (linear, no re-walk).
-        i = Value(doc_, i + 1).dump_pretty_(out, indent_size, depth + 1);
-        first = false;
+    const auto line = [&](int d) {
+      (out += '\n').append(static_cast<size_t>(d) * static_cast<size_t>(std::max(indent, 0)), ' ');
+    };
+    bool more = false;
+    out += object ? '{' : '[';
+    const auto child = [&](const Value &v) {
+      if (v.doc_) v.append_pretty_(out, indent, depth + 1);
+      else out += "null";
+    };
+    const auto next = [&] {
+      if (std::exchange(more, true)) out += ',';
+      line(depth + 1);
+    };
+    if (object) {
+      for (const auto &[k, v] : items()) {
+        next();
+        (out += '"').append(k).append("\": ");
+        child(v);
       }
-      // additions
-      if (!doc_->additions_.empty()) {
-        auto ait = doc_->additions_.find(idx_);
-        if (ait != doc_->additions_.end()) {
-          for (const auto &[k, v] : ait->second) {
-            if (!first)
-              out += ',';
-            out += '\n';
-            out += pad;
-            out += '"';
-            out += k;
-            out += "\": ";
-            out += v;
-            first = false;
-          }
-        }
-      }
-      if (!first) {
-        out += '\n';
-        out += close_pad;
-      }
-      out += '}';
-      return (i < ntape) ? i + 1 : i; // index past the ObjectEnd node
-    } else if (root_type == TapeNodeType::ArrayStart) {
-      out += '[';
-      bool first = true;
-      std::string pad(static_cast<size_t>((depth + 1) * indent_size), ' ');
-      std::string close_pad(static_cast<size_t>(depth * indent_size), ' ');
-      uint32_t i = idx_ + 1;
-      const size_t ntape = doc_->tape.size();
-      while (i < ntape && doc_->tape[i].type() != TapeNodeType::ArrayEnd) {
-        if (!doc_->deleted_.empty() && doc_->deleted_.count(i)) {
-          i = skip_value_(i);
-          continue;
-        }
-        if (!first)
-          out += ',';
-        out += '\n';
-        out += pad;
-        // Advance by the recursion's own end index (linear, no re-walk).
-        i = Value(doc_, i).dump_pretty_(out, indent_size, depth + 1);
-        first = false;
-      }
-      // additions
-      if (!doc_->additions_.empty()) {
-        auto ait = doc_->additions_.find(idx_);
-        if (ait != doc_->additions_.end()) {
-          for (const auto &[k, v] : ait->second) {
-            if (!first)
-              out += ',';
-            out += '\n';
-            out += pad;
-            out += v;
-            first = false;
-          }
-        }
-      }
-      if (!first) {
-        out += '\n';
-        out += close_pad;
-      }
-      out += ']';
-      return (i < ntape) ? i + 1 : i; // index past the ArrayEnd node
     } else {
-      // scalar — just use fast dump()
-      out += dump();
-      return idx_ + 1;
+      for (const Value &v : elements()) {
+        next();
+        child(v);
+      }
     }
+    if (more) line(depth);
+    out += object ? '}' : ']';
   }
 };
 
 // NEON Structural Scanner utilities
 //
-// Verified correct via phase19_test.cpp before integration.
-
 // Load 8 bytes without UB
 static QBUEM_INLINE uint64_t load64(const char *p) noexcept {
   uint64_t v;
@@ -6512,33 +5622,6 @@ static QBUEM_INLINE uint64_t swar_action_mask(uint64_t v) noexcept {
   uint64_t skip = sub & H;
   return ~skip & H;
 }
-
-#if QBUEM_HAS_NEON
-
-// NEON movemask: 16-bit bitmask from 16-byte 0xFF/0x00 vector.
-// Bit i set iff byte i was 0xFF.
-// Uses vshrq_n_u8 + vmulq_u8 + vpaddlq reduction — zero memory loads.
-// kW is a compile-time constant; Clang encodes it as a NEON immediate.
-static QBUEM_INLINE uint16_t neon_movemask(uint8x16_t mask) noexcept {
-  // Step 1: convert 0xFF→1, 0x00→0 per byte
-  uint8x16_t bits = vshrq_n_u8(mask, 7);
-  // Step 2: weight each byte by its bit position 2^(i%8)
-  // kW is a constexpr literal; no memory load generated by Clang -O2.
-  static const uint8_t kW[16] = {1, 2, 4, 8, 16, 32, 64, 128,
-                                 1, 2, 4, 8, 16, 32, 64, 128};
-  const uint8x16_t wv =
-      vld1q_u8(kW); // hoisted to register by compiler since kW is static
-  uint8x16_t weighted = vmulq_u8(bits, wv);
-  // Step 3: horizontal reduce: 16 bytes → 8 uint16 → 4 uint32 → 2 uint64
-  // s64[0] = sum of weighted bytes 0-7 (= low byte of result, bits 0-7)
-  // s64[1] = sum of weighted bytes 8-15 (= high byte, bits 8-15)
-  uint16x8_t s16 = vpaddlq_u8(weighted);
-  uint32x4_t s32 = vpaddlq_u16(s16);
-  uint64x2_t s64 = vpaddlq_u32(s32);
-  return (uint16_t)(vgetq_lane_u64(s64, 0) | (vgetq_lane_u64(s64, 1) << 8));
-}
-
-#endif // QBUEM_HAS_NEON
 
 // Stage 1 AVX-512 Structural Scanner
 //
@@ -6731,205 +5814,6 @@ QBUEM_INLINE void stage1_scan_avx512(const char *src, size_t len,
     // emit only bracket_bits + quotes + vstart (no :,)
     uint64_t structural =
         (((bracket_bits & ~inside) | clean_quotes) | vstart) & m;
-
-    uint32_t base = static_cast<uint32_t>(p - src);
-    while (structural) {
-      int bit = __builtin_ctzll(structural);
-      out[count++] = base + static_cast<uint32_t>(bit);
-      structural &= structural - 1;
-    }
-  }
-
-  idx.count = count;
-}
-#elif QBUEM_HAS_NEON
-// Stage 1 NEON Structural Scanner
-QBUEM_INLINE void stage1_scan_neon(const char *src, size_t len,
-                                   Stage1Index &idx) {
-  idx.reserve(len + 1);
-  idx.reset();
-  uint32_t *out = idx.positions;
-  uint32_t count = 0;
-
-  const char *p = src;
-  const char *end = src + len;
-
-  uint64_t prev_in_string = 0;
-  bool prev_escaped = false;
-  uint64_t prev_non_ws = (1ULL << 63);
-
-  const uint8x16_t v_brace_o = vdupq_n_u8('{');
-  const uint8x16_t v_brace_c = vdupq_n_u8('}');
-  const uint8x16_t v_bracket_o = vdupq_n_u8('[');
-  const uint8x16_t v_bracket_c = vdupq_n_u8(']');
-  const uint8x16_t v_colon = vdupq_n_u8(':');
-  const uint8x16_t v_comma = vdupq_n_u8(',');
-  const uint8x16_t v_quote = vdupq_n_u8('"');
-  const uint8x16_t v_backslash = vdupq_n_u8('\\');
-  const uint8x16_t v_ws_thresh = vdupq_n_u8(0x20);
-
-  while (p + 64 <= end) {
-    uint64_t q_bits = 0, bs_bits = 0, bracket_bits = 0, sep_bits = 0,
-             non_ws = 0;
-
-    for (int i = 0; i < 4; ++i) {
-      uint8x16_t chunk =
-          vld1q_u8(reinterpret_cast<const uint8_t *>(p + i * 16));
-
-      uint8x16_t m_quo = vceqq_u8(chunk, v_quote);
-      uint8x16_t m_esc = vceqq_u8(chunk, v_backslash);
-
-      uint8x16_t m_bracket = vorrq_u8(
-          vorrq_u8(vceqq_u8(chunk, v_brace_o), vceqq_u8(chunk, v_brace_c)),
-          vorrq_u8(vceqq_u8(chunk, v_bracket_o), vceqq_u8(chunk, v_bracket_c)));
-      uint8x16_t m_sep =
-          vorrq_u8(vceqq_u8(chunk, v_colon), vceqq_u8(chunk, v_comma));
-
-      uint8x16_t m_not_white = vcgtq_u8(chunk, v_ws_thresh);
-
-      q_bits |= (uint64_t)neon_movemask(m_quo) << (i * 16);
-      bs_bits |= (uint64_t)neon_movemask(m_esc) << (i * 16);
-      bracket_bits |= (uint64_t)neon_movemask(m_bracket) << (i * 16);
-      sep_bits |= (uint64_t)neon_movemask(m_sep) << (i * 16);
-      non_ws |= (uint64_t)neon_movemask(m_not_white) << (i * 16);
-    }
-
-    uint64_t s_bits = bracket_bits | sep_bits;
-
-    // ── Escape propagation ───────────────────
-    uint64_t escaped = 0;
-    uint64_t temp_esc = bs_bits;
-    if (prev_escaped) {
-      escaped |= 1ULL;
-      prev_escaped = false;
-      if (temp_esc & 1ULL)
-        temp_esc &= ~1ULL;
-    }
-    while (temp_esc) {
-      int start = __builtin_ctzll(temp_esc);
-      uint64_t mask_from_start = ~0ULL << start;
-      uint64_t non_bs_from_start = ~bs_bits & mask_from_start;
-      int run_end =
-          (non_bs_from_start == 0) ? 64 : __builtin_ctzll(non_bs_from_start);
-      int run_len = run_end - start;
-      for (int j = start + 1; j < run_end; j += 2)
-        escaped |= (1ULL << j);
-      if (run_len % 2 != 0) {
-        if (run_end < 64)
-          escaped |= (1ULL << run_end);
-        else
-          prev_escaped = true;
-      }
-      if (run_end == 64)
-        break;
-      temp_esc &= (~0ULL << run_end);
-    }
-
-    uint64_t clean_quotes = q_bits & ~escaped;
-    uint64_t in_string = simd::prefix_xor(clean_quotes) ^ prev_in_string;
-    uint64_t inside = in_string & ~clean_quotes;
-
-    uint64_t external_non_ws = non_ws & ~inside;
-    uint64_t external_symbols = (s_bits & ~inside) | clean_quotes;
-    uint64_t ws_like = (~non_ws & ~inside) | external_symbols;
-
-    uint64_t vstart = (external_non_ws & ~external_symbols) &
-                      (ws_like << 1 | (prev_non_ws >> 63));
-
-    uint64_t structural = ((bracket_bits & ~inside) | clean_quotes) | vstart;
-
-    // Write positions to flat array
-    uint32_t base = static_cast<uint32_t>(p - src);
-    while (structural) {
-      int bit = __builtin_ctzll(structural);
-      out[count++] = base + static_cast<uint32_t>(bit);
-      structural &= structural - 1;
-    }
-
-    prev_in_string =
-        static_cast<uint64_t>(static_cast<int64_t>(in_string) >> 63);
-    prev_non_ws = ws_like;
-    p += 64;
-  }
-
-  // ── Tail: pad remaining bytes to 64 with spaces ───────────────────────
-  size_t remaining = static_cast<size_t>(end - p);
-  if (remaining > 0) {
-    alignas(64) char buf[64];
-    std::memset(buf, ' ', 64);
-    std::memcpy(buf, p, remaining);
-
-    uint64_t q_bits = 0, bs_bits = 0, bracket_bits = 0, sep_bits = 0,
-             non_ws = 0;
-
-    for (int i = 0; i < 4; ++i) {
-      uint8x16_t chunk =
-          vld1q_u8(reinterpret_cast<const uint8_t *>(buf + i * 16));
-
-      uint8x16_t m_quo = vceqq_u8(chunk, v_quote);
-      uint8x16_t m_esc = vceqq_u8(chunk, v_backslash);
-
-      uint8x16_t m_bracket = vorrq_u8(
-          vorrq_u8(vceqq_u8(chunk, v_brace_o), vceqq_u8(chunk, v_brace_c)),
-          vorrq_u8(vceqq_u8(chunk, v_bracket_o), vceqq_u8(chunk, v_bracket_c)));
-      uint8x16_t m_sep =
-          vorrq_u8(vceqq_u8(chunk, v_colon), vceqq_u8(chunk, v_comma));
-
-      uint8x16_t m_not_white = vcgtq_u8(chunk, v_ws_thresh);
-
-      q_bits |= (uint64_t)neon_movemask(m_quo) << (i * 16);
-      bs_bits |= (uint64_t)neon_movemask(m_esc) << (i * 16);
-      bracket_bits |= (uint64_t)neon_movemask(m_bracket) << (i * 16);
-      sep_bits |= (uint64_t)neon_movemask(m_sep) << (i * 16);
-      non_ws |= (uint64_t)neon_movemask(m_not_white) << (i * 16);
-    }
-
-    uint64_t s_bits = bracket_bits | sep_bits;
-
-    // Mask to valid bytes only
-    uint64_t m = (remaining >= 64) ? ~0ULL : (1ULL << remaining) - 1;
-    q_bits &= m;
-    bs_bits &= m;
-    bracket_bits &= m;
-    sep_bits &= m;
-    s_bits &= m;
-    non_ws &= m;
-
-    uint64_t escaped = 0;
-    uint64_t temp_esc = bs_bits;
-    if (prev_escaped) {
-      escaped |= 1ULL;
-      prev_escaped = false;
-      if (temp_esc & 1ULL)
-        temp_esc &= ~1ULL;
-    }
-    while (temp_esc) {
-      int start = __builtin_ctzll(temp_esc);
-      uint64_t mask_from_start = ~0ULL << start;
-      uint64_t non_bs_from_start = ~bs_bits & mask_from_start;
-      int run_end =
-          (non_bs_from_start == 0) ? 64 : __builtin_ctzll(non_bs_from_start);
-      int run_len = run_end - start;
-      for (int j = start + 1; j < run_end; j += 2)
-        escaped |= (1ULL << j);
-      if (run_len % 2 != 0 && run_end < 64)
-        escaped |= (1ULL << run_end);
-      if (run_end == 64)
-        break;
-      temp_esc &= (~0ULL << run_end);
-    }
-
-    uint64_t clean_quotes = (q_bits & ~escaped) & m;
-    uint64_t in_string = simd::prefix_xor(clean_quotes) ^ prev_in_string;
-    uint64_t inside = in_string & ~clean_quotes;
-
-    uint64_t external_non_ws = non_ws & ~inside;
-    uint64_t external_symbols = (s_bits & ~inside) | clean_quotes;
-    uint64_t ws_like = (~non_ws & ~inside) | external_symbols;
-    uint64_t vstart = (external_non_ws & ~external_symbols) &
-                      (ws_like << 1 | (prev_non_ws >> 63));
-
-    uint64_t structural = ((bracket_bits & ~inside) | clean_quotes) | vstart;
 
     uint32_t base = static_cast<uint32_t>(p - src);
     while (structural) {
@@ -8786,11 +7670,8 @@ inline Value parse_partial(DocumentView &handle, std::string_view json, size_t* 
   if (QBUEM_UNLIKELY(json.size() > kMaxInputSize)) return {};
   if constexpr (!kRelaxed)
     if (!rfc8259::value_end_(json)) return {};
+  doc->forget_text_();
   doc->source = json;
-  doc->escapes_.store(0, ::std::memory_order_relaxed);
-  doc->edited_ = false;
-  doc->shared_ = false;
-  doc->mutations_.clear(); doc->deleted_.clear(); doc->additions_.clear(); doc->array_insertions_.clear();
   const size_t needed = json.size() + 64;
   if (!doc->tape.base || static_cast<size_t>(doc->tape.cap - doc->tape.base) < needed) doc->tape.reserve(needed); else doc->tape.reset();
   Parser p(doc);
@@ -9269,17 +8150,8 @@ public:
 inline void reset_document(DocumentState *doc, std::string_view json) {
   if (QBUEM_UNLIKELY(json.size() > kMaxInputSize))
     throw std::runtime_error("qbuem: input exceeds 4 GiB (32-bit offset limit)");
+  doc->forget_text_();
   doc->source = json;
-  doc->escapes_.store(0, ::std::memory_order_relaxed);
-  // Clear mutation / deletion / addition overlays from any prior parse.
-  // These maps reference tape indices that are invalidated when the tape is
-  // reset; stale entries would corrupt dump_changes_() on the next call.
-  doc->edited_ = false;
-  doc->shared_ = false;
-  doc->mutations_.clear();
-  doc->deleted_.clear();
-  doc->additions_.clear();
-  doc->array_insertions_.clear();
   // Worst-case tape nodes == json.size() (e.g. "[[[...]]]" produces one
   // node per character). Use json.size() + 64 as a guaranteed upper bound.
   const size_t needed = json.size() + 64;
@@ -9345,193 +8217,133 @@ inline Value parse_reuse(DocumentView &handle, std::string_view json) {
 Value parse_reuse(DocumentView &, const ::std::string &&) = delete;
 
 // ── Value::merge_patch() out-of-line (needs parse_reuse) ────────────────────
-inline std::string Value::merged_(const std::string &target, const Value &patch) {
-  DocumentView doc;
-  Value root = parse_reuse(doc, target);
-  root.merge_patch_impl_(patch);
-  return root.dump();
-}
 inline void Value::merge_patch(std::string_view patch_json) {
-  if (!is_object())
-    return;
   DocumentView patch_doc;
-  Value patch = parse_reuse(patch_doc, patch_json);
-  merge_patch_impl_(patch);
+  merge_patch_(parse_reuse(patch_doc, patch_json));
 }
 
 // ── Value::patch() — RFC 6902 ────────────────────────────────────────────────
+namespace detail {
+// The edits of a document and of everything inserted into it, to go back to.
+class EditsBackup {
+  std::vector<std::pair<DocumentState *, Edits>> saved_; // the copies keep the pointers alive
+  void save_(DocumentState *doc) {
+    saved_.emplace_back(doc, doc->edits);
+    doc->saved_ = true;
+    doc->edits.each_inserted([this](const InsertedValue &v) {
+      if (DocumentState *inner = v.opened(); inner && !inner->saved_) save_(inner);
+    });
+  }
+
+public:
+  explicit EditsBackup(DocumentState *doc) {
+    try {
+      save_(doc);
+    } catch (...) {
+      clear_marks_();
+      throw;
+    }
+  }
+  EditsBackup(const EditsBackup &) = delete;
+  EditsBackup &operator=(const EditsBackup &) = delete;
+  ~EditsBackup() { clear_marks_(); }
+  void clear_marks_() noexcept {
+    for (auto &[doc, edits] : saved_) doc->saved_ = false;
+  }
+  void restore() noexcept {
+    for (auto &[doc, edits] : saved_) std::swap(doc->edits, edits);
+    // Inserted before, but opened only since: any edit inside is to be undone.
+    for (auto &[doc, edits] : saved_)
+      doc->edits.each_inserted([](InsertedValue &v) {
+        if (DocumentState *inner = v.opened(); inner && !inner->saved_) v.forget();
+      });
+  }
+};
+} // namespace detail
 
 inline bool Value::patch(std::string_view patch_json) {
   DocumentView patch_doc;
-  Value patch_array = parse_reuse(patch_doc, patch_json);
-  return patch(patch_array);
+  return patch(parse_reuse(patch_doc, patch_json));
 }
 
 inline bool Value::patch(const Value &patch_array) {
-  if (!patch_array.is_array())
+  if (!doc_ || !patch_array.is_array())
     return false;
-
-  // Transactional safety: backup current mutation state
-  auto saved_deleted = doc_->deleted_;
-  auto saved_additions = doc_->additions_;
-  auto saved_array_insertions = doc_->array_insertions_;
-
-  auto rollback = [&]() {
-    doc_->edit_().deleted_ = std::move(saved_deleted);
-    doc_->additions_ = std::move(saved_additions);
-    doc_->array_insertions_ = std::move(saved_array_insertions);
-    doc_->last_dump_size_ = 0;
-    return false;
-  };
-
-  for (const Value &op_obj : patch_array.elements()) {
-    if (!op_obj.is_object())
-      return rollback();
-    std::string op = op_obj["op"] | "";
-    std::string path = op_obj["path"] | "";
-    if (op.empty())
-      return rollback();
-    if (!path.empty() && path[0] != '/')
-      return rollback();
-
-    if (op == "add") {
-      Value val = op_obj["value"];
-      if (!val)
-        return rollback();
-      if (path.empty()) {
-        doc_->edit_().mutations_[idx_] = {val.type(), val.dump()};
-        doc_->last_dump_size_ = 0;
-        continue;
+  detail::EditsBackup backup(doc_);
+  try {
+    for (const Value &op : patch_array.elements())
+      if (!patch_step_(op)) {
+        backup.restore();
+        return false;
       }
-      const size_t last_slash = path.find_last_of('/');
-      std::string parent_path(path.substr(0, last_slash));
-      std::string key = pointer_token_(path.substr(last_slash + 1));
-      Value parent = at(parent_path);
-      if (!parent)
-        return rollback();
-      if (parent.is_object()) {
-        while (parent.erase(key)) {}
-        parent.insert(key, val);
-      } else if (parent.is_array()) {
-        if (key == "-") {
-          parent.push_back(val);
-        } else {
-          size_t p_idx = 0;
-          auto [ptr, ec] =
-              std::from_chars(key.data(), key.data() + key.size(), p_idx);
-          if (ec != std::errc{})
-            return rollback();
-          parent.insert(p_idx, val);
-        }
-      } else
-        return rollback();
-    } else if (op == "remove") {
-      if (path.empty())
-        return rollback();
-      const size_t last_slash = path.find_last_of('/');
-      std::string parent_path(path.substr(0, last_slash));
-      std::string key = pointer_token_(path.substr(last_slash + 1));
-      Value parent = at(parent_path);
-      if (!parent || !parent.erase(key))
-        return rollback();
-    } else if (op == "replace") {
-      Value val = op_obj["value"];
-      if (!val || !at(path).is_valid())
-        return rollback();
-      if (path.empty()) {
-        doc_->edit_().mutations_[idx_] = {val.type(), val.dump()};
-        doc_->last_dump_size_ = 0;
-        continue;
-      }
-      const size_t last_slash = path.find_last_of('/');
-      std::string parent_path(path.substr(0, last_slash));
-      std::string key = pointer_token_(path.substr(last_slash + 1));
-      Value parent = at(parent_path);
-      if (parent.is_object()) {
-        if (!parent.erase(key))
-          return rollback();
-        parent.insert(key, val);
-      } else if (parent.is_array()) {
-        size_t p_idx = 0;
-        auto [ptr, ec] =
-            std::from_chars(key.data(), key.data() + key.size(), p_idx);
-        if (ec != std::errc{} || !parent.erase(p_idx))
-          return rollback();
-        parent.insert(p_idx, val);
-      } else
-        return rollback();
-    } else if (op == "move") {
-      std::string from = op_obj["from"] | "";
-      Value val = at(from);
-      if (from.empty() || !val)
-        return rollback();
-      std::string json = val.dump();
-      // Remove from
-      const size_t f_slash = from.find_last_of('/');
-      Value f_parent = at(from.substr(0, f_slash));
-      std::string f_key = pointer_token_(from.substr(f_slash + 1));
-      if (f_parent.is_object()) {
-        if (!f_parent.erase(f_key))
-          return rollback();
-      } else if (f_parent.is_array()) {
-        size_t idx = 0;
-        std::from_chars(f_key.data(), f_key.data() + f_key.size(), idx);
-        if (!f_parent.erase(idx))
-          return rollback();
-      } else
-        return rollback();
-      // Add to path (recursion-simulated)
-      DocumentView temp_doc;
-      Value v_new = parse_relaxed(temp_doc, json);
-      // Re-use 'add' logic manually or create helper
-      const size_t t_slash = path.find_last_of('/');
-      Value t_parent = at(path.substr(0, t_slash));
-      std::string t_key = pointer_token_(path.substr(t_slash + 1));
-      if (t_parent.is_object()) {
-        while (t_parent.erase(t_key)) {}
-        t_parent.insert(t_key, v_new);
-      } else if (t_parent.is_array()) {
-        if (t_key == "-")
-          t_parent.push_back(v_new);
-        else {
-          size_t idx = 0;
-          std::from_chars(t_key.data(), t_key.data() + t_key.size(), idx);
-          t_parent.insert(idx, v_new);
-        }
-      } else
-        return rollback();
-    } else if (op == "copy") {
-      std::string from = op_obj["from"] | "";
-      Value val = at(from);
-      if (from.empty() || !val)
-        return rollback();
-      std::string json = val.dump();
-      DocumentView temp_doc;
-      Value v_new = parse_relaxed(temp_doc, json);
-      const size_t t_slash = path.find_last_of('/');
-      Value t_parent = at(path.substr(0, t_slash));
-      std::string t_key = pointer_token_(path.substr(t_slash + 1));
-      if (t_parent.is_object()) {
-        while (t_parent.erase(t_key)) {}
-        t_parent.insert(t_key, v_new);
-      } else if (t_parent.is_array()) {
-        if (t_key == "-")
-          t_parent.push_back(v_new);
-        else {
-          size_t idx = 0;
-          std::from_chars(t_key.data(), t_key.data() + t_key.size(), idx);
-          t_parent.insert(idx, v_new);
-        }
-      }
-    } else if (op == "test") {
-      Value expected = op_obj["value"];
-      Value actual = at(path);
-      if (expected.dump() != actual.dump())
-        return rollback();
-    } else {
-      return rollback(); // Unknown operation
-    }
+  } catch (...) {
+    backup.restore();
+    throw;
   }
+  return true;
+}
+
+inline bool Value::patch_step_(const Value &op) const {
+  const auto name = op["op"].try_as<std::string>();
+  const Value path_member = op["path"], from_member = op["from"], value = op["value"];
+  if (!name || !path_member.is_string()) return false;
+  const std::string path = path_member.decoded();
+  if (*name == "add") return value.doc_ && patch_add_(path, value.dump());
+  if (*name == "remove") return patch_remove_(path);
+  if (*name == "replace") {
+    const Value target = at(path);
+    if (!value.doc_ || !target.doc_) return false;
+    target.set_text_(value.dump());
+    return true;
+  }
+  if (*name == "test") {
+    const Value actual = at(path);
+    return value.doc_ && actual.doc_ && detail::value_equal(actual, value);
+  }
+  if ((*name != "copy" && *name != "move") || !from_member.is_string()) return false;
+  const std::string from = from_member.decoded();
+  const Value source = at(from);
+  if (!source.doc_) return false;
+  std::string json = source.dump();
+  if (*name == "move") {
+    if (path == from) return true;
+    if (path.size() > from.size() && path.starts_with(from) && path[from.size()] == '/')
+      return false; // into itself
+    if (!patch_remove_(from)) return false;
+  }
+  return patch_add_(path, std::move(json));
+}
+
+inline bool Value::patch_add_(std::string_view path, std::string json) const {
+  if (path.empty()) {
+    set_text_(std::move(json));
+    return true;
+  }
+  if (path[0] != '/') return false;
+  const size_t slash = path.rfind('/');
+  const std::string token = pointer_token_(path.substr(slash + 1));
+  const Value parent = at(path.substr(0, slash));
+  if (parent.is_object()) {
+    parent.set_member_(raw_key_(token), std::move(json));
+    return true;
+  }
+  size_t idx = 0;
+  if (!parent.is_array()) return false;
+  if (token == "-") idx = parent.size();
+  else if (!pointer_index_(token, idx) || idx > parent.size()) return false;
+  parent.insert_element_(idx, std::move(json));
+  return true;
+}
+
+inline bool Value::patch_remove_(std::string_view path) const {
+  if (path.empty() || path[0] != '/') return false;
+  const size_t slash = path.rfind('/');
+  const std::string token = pointer_token_(path.substr(slash + 1));
+  Value parent = at(path.substr(0, slash));
+  size_t idx = 0;
+  if (parent.is_array()) return pointer_index_(token, idx) && parent.erase(idx);
+  if (!parent.erase(token)) return false;
+  while (parent.erase(token)) {} // duplicates
   return true;
 }
 
@@ -9722,58 +8534,34 @@ public:
   }
 };
 
-// ── DocumentState::get_synthetic out-of-line (Value now complete) ──────────
+// ── InsertedValue::document() (needs the parser) ────────────────────────────
 
-inline DocumentState *
-DocumentState::get_synthetic(const ::std::string &json_str) const {
-  if (shared_) { // complete, and nobody changes it: no lock
-    const auto it = synthetic_docs_.find(json_str);
-    return it != synthetic_docs_.end() ? it->second.get() : nullptr;
-  }
-  const std::lock_guard<std::mutex> lock(synthetic_mutex_);
-  auto it = synthetic_docs_.find(json_str);
-  if (it != synthetic_docs_.end())
-    return it->second.get();
-
-  // Reserve the cache slot first so the map owns a STABLE copy of the key, and
-  // point the synthetic document's `source` view at that stable key — NOT at
-  // the `json_str` argument.  The argument is typically a reference to a string
-  // stored in additions_/array_insertions_, which erase_from_additions_/merge()
-  // can free; since synthetic_docs_ is never invalidated, a source view into
-  // the freed argument would dangle (use-after-free).  unordered_map key
-  // references are stable across other insert/erase operations.
-  auto [slot, inserted] = synthetic_docs_.try_emplace(json_str);
-  const std::string &stable_key = slot->first;
-
-  // parse_relaxed throws on unparseable input, which must not escape from a
-  // lookup (operator[], dump helpers).  An inserted value can be unparseable when its
-  // serialized form exceeds the token limit (e.g. a short string whose
-  // escaped \uXXXX expansion crosses it) — return nullptr then, so callers produce
-  // an invalid Value.  Whatever is thrown, the reserved slot must not stay behind.
+inline DocumentState *InsertedValue::document() const {
+  if (DocumentState *known = opened()) return known;
+  DocumentView fresh;
+  DocumentState *doc = fresh.state();
+  doc->own_text = text; // a Value may outlive this
   try {
-    DocumentView synth_handle(std::string_view{stable_key});
-    parse_relaxed(synth_handle, std::string_view{stable_key});
-    DocumentState *s = synth_handle.state();
-    // The handle holds one reference; this one is for the shared_ptr, whose
-    // constructor gives it back through the deleter if it cannot allocate.
-    s->ref();
-    slot->second = std::shared_ptr<DocumentState>(
-        s, [](DocumentState *ptr) { ptr->deref(); });
-    return s;
+    parse_relaxed(fresh, std::string_view(doc->own_text));
   } catch (const std::bad_alloc &) {
-    synthetic_docs_.erase(slot);
     throw; // out of memory is not "no such value"
   } catch (...) {
-    synthetic_docs_.erase(slot);
     return nullptr;
   }
+  doc->ref();
+  DocumentState *known = nullptr;
+  if (doc_.compare_exchange_strong(known, doc, std::memory_order_acq_rel,
+                                   std::memory_order_acquire))
+    return doc;
+  doc->deref(); // another thread was faster
+  return known;
 }
 
 // ── Value::get() out-of-line definitions (SafeValue now complete) ──────────
 
 inline SafeValue Value::get(::std::string_view key) const {
   Value v = this->operator[](key);
-  if (v.idx_ == 0)
+  if (!v)
     return {};
   return SafeValue{v};
 }
@@ -9784,7 +8572,7 @@ inline SafeValue Value::get(const char *key) const {
 
 inline SafeValue Value::get(size_t idx) const {
   Value v = this->operator[](idx);
-  if (v.idx_ == 0)
+  if (!v)
     return {};
   return SafeValue{v};
 }
@@ -10577,6 +9365,16 @@ void append_json_tuple_(W &out, const Tup &in) {
 //   nullptr_t → bool → arithmetic → string → optional → sequence → set →
 //   map → fixed-array → tuple → ADL from_qbuem_json → static_assert
 
+// Typed reading takes an object for a struct or map and an array for a list. Anything
+// else would leave the target empty as if that was the data. (1.16 did, and
+// QBUEM_JSON_RELAXED does.)
+inline void require_object_(const Value &v) {
+  if (!kRelaxed && !v.is_object()) v.wrong_type_("qbuem::read: not an object");
+}
+inline void require_array_(const Value &v) {
+  if (!kRelaxed && !v.is_array()) v.wrong_type_("qbuem::read: not an array");
+}
+
 template <typename T> void from_json(const Value &v, T &out) {
   if constexpr (std::is_same_v<T, std::nullptr_t>) {
     // nothing — null is null
@@ -10605,6 +9403,7 @@ template <typename T> void from_json(const Value &v, T &out) {
     from_json(v, inner);
     out = std::move(inner);
   } else if constexpr (JsonDetailSeq<T>) {
+    require_array_(v);
     out.clear();
     if constexpr (requires { out.reserve(size_t{1}); }) out.reserve(v.size());
     for (const auto &elem : v.elements()) {
@@ -10618,6 +9417,7 @@ template <typename T> void from_json(const Value &v, T &out) {
       }
     }
   } else if constexpr (JsonDetailSet<T>) {
+    require_array_(v);
     out.clear();
     for (const auto &elem : v.elements()) {
       typename T::value_type item{};
@@ -10625,6 +9425,7 @@ template <typename T> void from_json(const Value &v, T &out) {
       out.insert(std::move(item));
     }
   } else if constexpr (JsonDetailMap<T>) {
+    require_object_(v);
     out.clear();
     for (const auto &[k, val] : v.items()) {
       typename T::mapped_type item{};
@@ -10634,6 +9435,7 @@ template <typename T> void from_json(const Value &v, T &out) {
       out.emplace(std::move(key), std::move(item));
     }
   } else if constexpr (JsonDetailFixedArr<T>) {
+    require_array_(v);
     constexpr size_t N = std::tuple_size_v<T>;
     size_t i = 0;
     for (const auto &elem : v.elements()) {
@@ -10642,14 +9444,19 @@ template <typename T> void from_json(const Value &v, T &out) {
       from_json(elem, out[i++]);
     }
   } else if constexpr (JsonDetailTuple<T>) {
+    require_array_(v);
     from_json_tuple_(v, out);
   } else if constexpr (HasFromQbuemJson<T>) {
     from_qbuem_json(v, out); // ADL: user-defined or QBUEM_JSON_FIELDS-generated
   } else if constexpr (ReflectableAggregate<T>) {
     // Macro-free: match each reflected field name against the object's members.
+    require_object_(v);
     refl::for_each_field(out, [&](::std::string_view _nm, auto &_f) {
       Value _m = v[_nm];
-      if (_m.is_valid()) from_json(_m, _f);
+      // As for registered structs: null leaves a member that is not optional as it is.
+      if (_m.is_valid() &&
+          (JsonDetailOptional<::std::remove_cvref_t<decltype(_f)>> || !_m.is_null()))
+        from_json(_m, _f);
     });
   } else {
     static_assert(sizeof(T) == 0,
@@ -10663,9 +9470,7 @@ template <typename T> void from_json(const Value &v, T &out) {
 // except that a *missing required field* — a non-std::optional member of a
 // reflectable aggregate that is absent from the input — throws parse_error
 // instead of being left default-constructed. Recurses through the object
-// structure (aggregates and present optionals) so nested DTOs are checked too;
-// container elements (vector/map values, array items) fall back to plain
-// from_json, so a "required" field inside a list element is not enforced.
+// structure: aggregates, present optionals, and the elements of lists and maps.
 template <typename T> void from_json_strict(const Value &v, T &out) {
   if constexpr (ReflectableAggregate<T>) {
     if (!v.is_object())
@@ -10687,8 +9492,30 @@ template <typename T> void from_json_strict(const Value &v, T &out) {
       from_json_strict(v, _tmp);
       out = ::std::move(_tmp);
     }
+  } else if constexpr (JsonDetailSeq<T> || JsonDetailSet<T>) {
+    if constexpr (JsonReadable<typename T::value_type>) return from_json(v, out);
+    else {
+      require_array_(v);
+      out.clear();
+      for (const auto &elem : v.elements()) {
+        typename T::value_type item{};
+        from_json_strict(elem, item);
+        if constexpr (JsonDetailSeq<T>) out.push_back(::std::move(item));
+        else out.insert(::std::move(item));
+      }
+    }
+  } else if constexpr (JsonDetailMap<T>) {
+    require_object_(v);
+    out.clear();
+    for (const auto &[k, val] : v.items()) {
+      typename T::mapped_type item{};
+      from_json_strict(val, item);
+      ::std::string key;
+      assign_decoded(key, k);
+      out.emplace(::std::move(key), ::std::move(item));
+    }
   } else {
-    from_json(v, out); // scalar / string / container leaf — no required concept
+    from_json(v, out);
   }
 }
 
@@ -11066,13 +9893,6 @@ QBUEM_INLINE void json_write(std::string &s, const char *p, size_t n) { s.append
 
 QBUEM_INLINE void json_put(FastWriter &w, char c) { w.put(c); }
 QBUEM_INLINE void json_write(FastWriter &w, const char *p, size_t n) { w.write(p, n); }
-
-// Concept: anything with json_put/json_write adapters
-template <typename W>
-concept JsonWriter = requires(W &w, char c, const char *p, size_t n) {
-  json_put(w, c);
-  json_write(w, p, n);
-};
 
 // ── Forward-declare HasQbuemJsonFW concept (satisfied after macro expansion) ─
 template <typename T, typename W>
@@ -11819,7 +10639,7 @@ class FieldCursor {
 
 public:
   uint32_t next = 0; // tape index of the first unmatched key, 0 = start
-  explicit FieldCursor(const Value &obj) noexcept : obj_(obj) {}
+  explicit FieldCursor(const Value &obj) : obj_(obj) { require_object_(obj); }
   template <typename Fn> void with(std::string_view key, Fn &&fn) {
     obj_.with_member_(key, next, fn);
   }
@@ -12436,6 +11256,14 @@ namespace rfc8259 = json::rfc8259;
 inline Value parse(Document &doc, ::std::string_view json) {
   return json::parse_reuse(doc, json);
 }
+// With a Document of its own, which lives as long as a Value refers to it. (With a
+// Document that is used again, parsing needs no allocation.)
+inline Value parse(::std::string_view json) {
+  Document doc;
+  return json::parse_reuse(doc, json);
+}
+inline Value parse(const char *json) { return parse(::std::string_view(json)); }
+Value parse(const ::std::string &&) = delete;
 inline Value parse(Document &doc, const char *json) {
   return json::parse_reuse(doc, ::std::string_view(json));
 }
@@ -13760,7 +12588,7 @@ public:
     DocumentState *st = slot_->doc.state();
     if (st->ref_count.load(std::memory_order_acquire) != 1 ||
         static_cast<size_t>(st->tape.cap - st->tape.base) > kMaxKeptNodes ||
-        !st->synthetic_docs_.empty()) {
+        st->edited_) {
       DocumentView gone(std::move(slot_->doc));
     } else {
       st->source = {}; // never keep a view of the caller's buffer
@@ -13778,6 +12606,9 @@ inline void require_valid_(::std::string_view json) {
     rfc8259::validate(json); // scalar roots, and the diagnostics
 }
 } // namespace json::detail
+
+// From a part of a parsed document; the same as v.as<T>().
+template <typename T> [[nodiscard]] T read(const Value &v) { return v.template as<T>(); }
 
 template <typename T> [[nodiscard]] T read(::std::string_view json) {
   if constexpr (json::detail::direct_ok_<T>()) {
@@ -13798,9 +12629,8 @@ template <typename T> [[nodiscard]] T read(::std::string_view json) {
 // qbuem::parse_error instead of silently leaving it default-constructed. For a
 // reflectable aggregate, a member is "required" unless it is a std::optional;
 // model optional request fields as std::optional<U>. Checks nest through
-// aggregates and present optionals (so nested DTOs are validated); it does not
-// reach into list/map elements. For renamed/registered structs use read<T> plus
-// an explicit check — strict mode is reflection-driven.
+// aggregates, present optionals, lists and maps. For renamed/registered structs use
+// read<T> plus an explicit check — strict mode is reflection-driven.
 //   auto req = qbuem::read_strict<CreateUserReq>(body); // throws if "email" absent
 template <typename T> [[nodiscard]] T read_strict(::std::string_view json) {
   static_assert(::qbuem::json::detail::ReflectableAggregate<T>,
@@ -14136,17 +12966,11 @@ bool sax_parse(::std::string_view json, H &h) {
   return visit(root, h);
 }
 
-// ── RFC 6902 JSON Patch — functional applier + diff generation ───────────────
-// qbuem::apply_patch(doc, patch) applies a JSON Patch and returns the new
-// document as a string; qbuem::diff(from, to) computes the patch that takes one
-// to the other. Unlike the in-place Value::patch() (overlay-based), this applier
-// is purely functional — each op parses the current document and rebuilds it with
-// the edit applied, so multi-op patches, array-index removal, pointer-token
-// unescaping, and whole-document replacement all behave correctly.
+// ── RFC 6902 JSON Patch on text, and diff ────────────────────────────────────
+// qbuem::diff(from, to) computes the patch that takes one document to the other;
+// qbuem::apply_patch(doc, patch) applies it.
 
 namespace json::detail {
-
-inline bool value_equal(const Value &a, const Value &b); // defined below (diff)
 
 inline void p6902_push_(::std::string &out, bool &first, ::std::string_view j) {
   if (!first) out += ',';
@@ -14154,230 +12978,24 @@ inline void p6902_push_(::std::string &out, bool &first, ::std::string_view j) {
   out.append(j);
 }
 
-// Split a JSON Pointer (RFC 6901) into decoded reference tokens.
-inline ::std::vector<::std::string> p6902_tokens_(::std::string_view path) {
-  ::std::vector<::std::string> toks;
-  if (path.empty()) return toks; // whole document
-  ::std::size_t i = (path[0] == '/') ? 1 : 0;
-  ::std::string cur;
-  for (; i <= path.size(); ++i) {
-    if (i == path.size() || path[i] == '/') {
-      toks.push_back(cur);
-      cur.clear();
-    } else if (path[i] == '~' && i + 1 < path.size()) {
-      cur += (path[i + 1] == '0') ? '~' : (path[i + 1] == '1' ? '/' : path[i + 1]);
-      ++i;
-    } else {
-      cur += path[i];
-    }
-  }
-  return toks;
-}
-
-// op: 0=add, 1=remove, 2=replace.  Rebuild `v` to JSON with the node at
-// tokens[ti..] edited; `nv` is the new value's JSON (for add/replace).  Returns
-// nullopt if the path does not resolve (RFC 6902 failure).
-inline ::std::optional<::std::string>
-p6902_edit_(const Value &v, const ::std::vector<::std::string> &toks,
-            ::std::size_t ti, int op, ::std::string_view nv) {
-  if (ti == toks.size()) {
-    if (op == 1) return ::std::nullopt; // remove whole document — unsupported
-    return ::std::string(nv);           // add/replace whole document
-  }
-  const ::std::string &tok = toks[ti];
-  const bool last = (ti + 1 == toks.size());
-  if (v.is_object()) {
-    ::std::string out = "{";
-    bool first = true, found = false;
-    for (const auto &[rawk, child] : v.items()) {
-      if (::qbuem::json::detail::json_unescape(rawk) == tok) {
-        found = true;
-        if (last && op == 1) continue; // remove: drop this member
-        ::std::string mv;
-        if (last) {
-          mv.assign(nv); // add/replace existing key
-        } else {
-          auto sub = p6902_edit_(child, toks, ti + 1, op, nv);
-          if (!sub) return ::std::nullopt;
-          mv = ::std::move(*sub);
-        }
-        if (!first) out += ',';
-        first = false;
-        out += '"';
-        out.append(rawk);
-        out += "\":";
-        out += mv;
-      } else {
-        if (!first) out += ',';
-        first = false;
-        out += '"';
-        out.append(rawk);
-        out += "\":";
-        out += child.dump();
-      }
-    }
-    if (last && op == 0 && !found) { // add a new member
-      if (!first) out += ',';
-      first = false;
-      out += to_json_str(tok);
-      out += ':';
-      out.append(nv);
-      found = true;
-    }
-    if (!found) return ::std::nullopt; // replace/remove on a missing key, or
-                                       // descend into a missing parent
-    out += '}';
-    return out;
-  }
-  if (v.is_array()) {
-    const ::std::size_t n = v.size();
-    const bool dash = (tok == "-");
-    ::std::size_t idx = 0;
-    if (!dash) {
-      const char *b = tok.data(), *e = b + tok.size();
-      auto [p, ec] = ::std::from_chars(b, e, idx);
-      if (ec != ::std::errc{} || p != e) return ::std::nullopt;
-    }
-    ::std::string out = "[";
-    bool first = true;
-    if (!last) {
-      if (dash || idx >= n) return ::std::nullopt;
-      for (::std::size_t i = 0; i < n; ++i) {
-        if (i == idx) {
-          auto sub = p6902_edit_(v[i], toks, ti + 1, op, nv);
-          if (!sub) return ::std::nullopt;
-          p6902_push_(out, first, *sub);
-        } else {
-          p6902_push_(out, first, v[i].dump());
-        }
-      }
-    } else if (op == 0) { // add/insert
-      const ::std::size_t at = dash ? n : idx;
-      if (at > n) return ::std::nullopt;
-      for (::std::size_t i = 0; i < n; ++i) {
-        if (i == at) p6902_push_(out, first, nv);
-        p6902_push_(out, first, v[i].dump());
-      }
-      if (at == n) p6902_push_(out, first, nv);
-    } else { // remove / replace at index
-      if (dash || idx >= n) return ::std::nullopt;
-      for (::std::size_t i = 0; i < n; ++i) {
-        if (i == idx) {
-          if (op == 1) continue; // remove
-          p6902_push_(out, first, nv); // replace
-        } else {
-          p6902_push_(out, first, v[i].dump());
-        }
-      }
-    }
-    out += ']';
-    return out;
-  }
-  return ::std::nullopt; // cannot descend into a scalar
-}
-
-// Read the JSON of the value at `path` in already-parsed `root` (for move/copy/
-// test sources). nullopt if absent.
-inline ::std::optional<::std::string>
-p6902_value_at_(const Value &root, ::std::string_view path) {
-  Value v = root;
-  for (const auto &tok : p6902_tokens_(path)) {
-    if (v.is_object()) {
-      auto m = v.find(tok); // NB: matches raw key bytes
-      if (!m) {
-        // fall back to a decoded-key scan for escaped keys
-        bool hit = false;
-        for (const auto &[rk, cv] : v.items())
-          if (::qbuem::json::detail::json_unescape(rk) == tok) { v = cv; hit = true; break; }
-        if (!hit) return ::std::nullopt;
-      } else {
-        v = *m;
-      }
-    } else if (v.is_array()) {
-      ::std::size_t idx = 0;
-      const char *b = tok.data(), *e = b + tok.size();
-      auto [p, ec] = ::std::from_chars(b, e, idx);
-      if (ec != ::std::errc{} || p != e || idx >= v.size()) return ::std::nullopt;
-      v = v[idx];
-    } else {
-      return ::std::nullopt;
-    }
-  }
-  return v.dump();
-}
-
-// Apply one RFC 6902 op to `doc_json`, returning the new document JSON.
-inline ::std::optional<::std::string>
-p6902_apply_one_(::std::string_view doc_json, const Value &op_obj) {
-  if (!op_obj.is_object()) return ::std::nullopt;
-  const ::std::string op = op_obj["op"] | "";
-  const ::std::string path = op_obj["path"] | "";
-  if (op.empty() || (!path.empty() && path[0] != '/')) return ::std::nullopt;
-  Document doc;
-  Value root = ::qbuem::parse(doc, doc_json);
-  const auto toks = p6902_tokens_(path);
-  if (op == "add" || op == "replace") {
-    Value val = op_obj["value"];
-    if (!val.is_valid()) return ::std::nullopt;
-    return p6902_edit_(root, toks, 0, op == "add" ? 0 : 2, val.dump());
-  }
-  if (op == "remove") {
-    return p6902_edit_(root, toks, 0, 1, "");
-  }
-  if (op == "copy" || op == "move") {
-    const ::std::string from = op_obj["from"] | "";
-    if (from.empty() && (op_obj["from"] | "x") == "x") return ::std::nullopt;
-    auto src = p6902_value_at_(root, from);
-    if (!src) return ::std::nullopt;
-    if (op == "move") {
-      auto removed = p6902_edit_(root, p6902_tokens_(from), 0, 1, "");
-      if (!removed) return ::std::nullopt;
-      Document d2;
-      Value r2 = ::qbuem::parse(d2, *removed);
-      return p6902_edit_(r2, toks, 0, 0, *src);
-    }
-    return p6902_edit_(root, toks, 0, 0, *src);
-  }
-  if (op == "test") {
-    Value val = op_obj["value"];
-    auto cur = p6902_value_at_(root, path);
-    if (!cur || !val.is_valid()) return ::std::nullopt;
-    Document da, db;
-    Value a = ::qbuem::parse(da, *cur);
-    if (!value_equal(a, val)) return ::std::nullopt;
-    return ::std::string(doc_json); // test passes — document unchanged
-  }
-  return ::std::nullopt; // unknown op
-}
 } // namespace json::detail
 
-// Apply a whole RFC 6902 patch to `doc_json`. Throws qbuem::parse_error on
-// malformed JSON; throws std::runtime_error if any op fails (per RFC 6902, a
-// patch is all-or-nothing).
+// Applies an RFC 6902 patch to the text of a document: Value::patch() for those who
+// have no parsed document. Throws qbuem::parse_error if either is not JSON, and
+// std::runtime_error if an operation fails; nothing is applied then.
 //
-// Complexity: O(ops × docsize) — the functional applier reparses and rebuilds
-// the whole document once per op, so a P-op patch over an N-byte document is
-// O(P·N). This trades speed for correctness (multi-op patches, array-index
-// removal, and pointer unescaping all round-trip); for a one-shot edit of a huge
-// document, prefer the in-place Value::patch().
-//
-// apply_patch_to(buf, doc, patch) APPENDS the patched document to `buf` (the
-// caller owns the buffer); apply_patch() is the convenience that returns a fresh
-// string.
+// apply_patch_to(buf, doc, patch) appends the patched document to `buf`, apply_patch()
+// returns it.
 inline void apply_patch_to(::std::string &buf, ::std::string_view doc_json,
                            ::std::string_view patch_json) {
-  Document pdoc;
-  Value patch = parse(pdoc, patch_json);
+  Document pdoc, doc;
+  const Value patch = parse(pdoc, patch_json);
   if (!patch.is_array())
     throw ::std::runtime_error("apply_patch: patch must be a JSON array");
-  ::std::string cur(doc_json);
-  for (const Value &op : patch.elements()) {
-    auto next = json::detail::p6902_apply_one_(cur, op);
-    if (!next)
-      throw ::std::runtime_error("apply_patch: operation failed (bad path or op)");
-    cur = ::std::move(*next); // settle: the next op sees this op's effect
-  }
-  buf += cur;
+  Value root = parse(doc, doc_json);
+  if (!root.patch(patch))
+    throw ::std::runtime_error("apply_patch: operation failed (bad path or op)");
+  buf += root.dump();
 }
 [[nodiscard]] inline ::std::string apply_patch(::std::string_view doc_json,
                                                ::std::string_view patch_json) {
@@ -14419,16 +13037,20 @@ inline bool value_equal(const Value &a, const Value &b) {
     return na == nb;
   }
   if (a.is_array() && b.is_array()) {
-    if (a.size() != b.size()) return false;
-    for (::std::size_t i = 0; i < a.size(); ++i)
-      if (!value_equal(a[i], b[i])) return false;
-    return true;
+    const auto x = a.elements(), y = b.elements();
+    auto i = x.begin();
+    auto j = y.begin();
+    for (; i != x.end() && j != y.end(); ++i, ++j)
+      if (!value_equal(*i, *j)) return false;
+    return i == x.end() && j == y.end();
   }
   if (a.is_string() && b.is_string()) return a.decoded() == b.decoded();
   // Integers compare exactly (a double compare would equate e.g. 2^53 and
   // 2^53+1); only mixed/real numbers fall back to a double compare so 1 == 1.0.
-  if (a.is_int() && b.is_int())
-    return a.template as<int64_t>() == b.template as<int64_t>();
+  if (a.is_int() && b.is_int()) {
+    const auto x = a.template try_as<int64_t>(), y = b.template try_as<int64_t>();
+    return x || y ? x == y : a.dump() == b.dump(); // beyond int64_t: by the digits
+  }
   if (a.is_number() && b.is_number())
     return a.template as<double>() == b.template as<double>();
   if (a.is_bool() && b.is_bool())

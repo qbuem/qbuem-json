@@ -38,7 +38,8 @@ doc.share();                 // before the other threads start
 It is safe without `share()`, but slow. A `Value` normally keeps the memory of its document alive
 by counting references, and all threads would change that one counter. After `share()` nothing is
 counted. In exchange, **the `Document` and the text have to outlive every `Value`**, which is good
-practice in any case. Editing the document or parsing into it again ends the sharing.
+practice in any case. Editing the document or parsing into it again ends the sharing;
+look up your `Value`s again after that.
 
 Time for one pass over a small document (100 objects) on an Apple M1, in microseconds, lower is better:
 
@@ -56,7 +57,11 @@ threads slow every library down a little.
 Do not edit in place. Build a new one and swap a pointer:
 
 ```cpp
-struct Config { std::string text; qbuem::Document doc; qbuem::Value root; };
+struct Config {
+  std::string text;
+  qbuem::Document doc;
+  qbuem::Value root;
+};
 
 std::shared_ptr<const Config> load(std::string text) {
   auto c = std::make_shared<Config>();
@@ -65,7 +70,9 @@ std::shared_ptr<const Config> load(std::string text) {
   c->doc.share();
   return c;
 }
-std::atomic<std::shared_ptr<const Config>> current; // readers: auto c = current.load();
+
+std::atomic<std::shared_ptr<const Config>> current;
+// readers: auto config = current.load();
 ```
 
 ## How other libraries do it

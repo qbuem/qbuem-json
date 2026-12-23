@@ -331,7 +331,7 @@ while (auto line = read_line()) {
 | Memory layout | Contiguous tape | Scattered heap | Tape (read-only) |
 | String storage | Zero-copy `string_view` | Heap `std::string` | Zero-copy `string_view` |
 | Object skip | O(N) contiguous scan | O(N) pointer-chase | **O(1)** jump index |
-| Mutation support | ✅ overlay map | ✅ in-place | ❌ |
+| Mutation support | ✅ beside the parsed document | ✅ in-place | ❌ |
 | Serialize support | ✅ | ✅ | ❌ |
 | Peak RSS (twitter.json) | **3.4 MB** | 27.4 MB | 11.0 MB |
 

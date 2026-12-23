@@ -32,7 +32,7 @@
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">sanitizers</div>
   </div>
   <div>
-    <div style="font-size: 1.9rem; font-weight: 800; color: #12306e; line-height: 1.1;">20</div>
+    <div style="font-size: 1.9rem; font-weight: 800; color: #12306e; line-height: 1.1;">21</div>
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">fuzz targets</div>
   </div>
 </div>
@@ -47,16 +47,17 @@ reproduce locally.
 
 | Signal | Status | Details |
 |:---|:---:|:---|
-| Total tests | **700+** | 34 test files, ~8,900 lines |
+| Total tests | **700+** | 37 test files, ~9,900 lines |
 | RFC 8259 compliance tests | **73** | 23 accept · 24 reject · 8 impl-defined · 3 roundtrip · 3 API |
 | RFC 6901 JSON Pointer | ✅ | Pointer navigation + edge cases |
 | RFC 6902 JSON Patch | ✅ | add / remove / replace / move / copy / test ops, transactional rollback |
 | AddressSanitizer (ASan) | ✅ CI | [sanitizers.yml](https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml) |
 | UndefinedBehaviorSanitizer (UBSan) | ✅ CI | [sanitizers.yml](https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml) |
-| ThreadSanitizer (TSan) | ✅ CI | [sanitizers.yml](https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml) |
-| Fuzz testing | ✅ | 19 libFuzzer targets |
+| ThreadSanitizer (TSan) | ✅ CI | the whole suite, with [tests of eight threads](https://github.com/qbuem/qbuem-json/blob/main/tests/test_threads.cpp) on shared and separate documents; [sanitizers.yml](https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml) |
+| Out of memory | ✅ | [Every allocation](https://github.com/qbuem/qbuem-json/blob/main/tests/test_out_of_memory.cpp) of 25 calls fails once; `std::bad_alloc` reaches the caller, nothing leaks |
+| Fuzz testing | ✅ | 20 libFuzzer targets |
 | JSONTestSuite conformance | ✅ CI | **283/283** mandatory cases (95 accept · 188 reject) under ASan+UBSan |
-| IEEE 754 round-trip | ✅ | All 64-bit doubles; parsing is correctly rounded: Eisel-Lemire, then an exact integer comparison where that is inconclusive |
+| IEEE 754 round-trip | ✅ | Doubles of all magnitudes, millions of random ones; parsing is correctly rounded: Eisel-Lemire, then an exact integer comparison where that is inconclusive |
 | CodeQL static analysis | ✅ CI weekly | security-extended query suite |
 | Multi-platform CI | ✅ [10 configs](https://github.com/qbuem/qbuem-json/blob/main/.github/workflows/ci.yml) | GCC 13/14 · Clang 18 · Apple Clang · x86_64 · aarch64 · Apple Silicon |
 
@@ -323,7 +324,8 @@ the other parts (CBOR, JSONPath, NDJSON, SAX, diff/patch, reflection):
 | `fuzz_ndjson` | Arbitrary bytes | NDJSON line splitter + sub-view parse safety |
 | `fuzz_jsonpath` | Arbitrary bytes | JSONPath (RFC 9535) parser + evaluator, incl. filters |
 | `fuzz_sax` | Arbitrary bytes | SAX event visitor recursion + handler dispatch |
-| `fuzz_apply_patch` | Arbitrary bytes | RFC 6902 functional applier + diff generation |
+| `fuzz_apply_patch` | Arbitrary bytes | RFC 6902 patches on text + diff generation |
+| `fuzz_edit` | Random edits | Every way of reading an edited document against a plain tree |
 | `fuzz_reflect` | Arbitrary bytes | Macro-free aggregate reflection: JSON read + CBOR decode |
 
 ### In CI and before releases

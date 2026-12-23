@@ -59,6 +59,7 @@ add_fuzz_target(fuzz_api_stress) # DOM mutation and SafeValue stress test
 add_fuzz_target(fuzz_float)      # High-precision float parsing (Eisel-Lemire)
 add_fuzz_target(fuzz_direct)     # DirectParser & Key mapping stress test
 add_fuzz_target(fuzz_diff nlohmann_json::nlohmann_json) # Differential testing vs nlohmann/json
+add_fuzz_target(fuzz_edit)       # Random edits vs a plain tree
 add_fuzz_target(fuzz_pmr)        # PMR allocator stress test
 add_fuzz_target(fuzz_patch)      # JSON Pointer & Mutation stress test
 add_fuzz_target(fuzz_cbor)       # CBOR codec: decode hostile bytes + round-trip

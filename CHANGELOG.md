@@ -26,6 +26,13 @@ Strict by default, a new engine for structs, and public measurements against oth
   U+FFFD instead of being copied.
 - JSONPath queries follow RFC 9535: four malformed forms that used to be accepted are
   errors now (also controlled by `QBUEM_JSON_RELAXED`).
+- **`read<T>` rejects JSON of the wrong shape.** A number or object where a list belongs, or anything
+  but an object for a struct, left the target empty without a word: `read<Order>("5")` was a
+  default `Order`. It throws now, like a string in place of a number always did.
+- **An edit that would be lost is an error.** `root["typo"] = 1`, `push_back` on an object or
+  `insert(key, …)` on an array did nothing. They throw `std::runtime_error`. The JSON text given to
+  `insert_json` and `push_back_json` is checked. (`QBUEM_JSON_RELAXED` keeps the old behaviour of
+  this and the previous entry.)
 
 ### Added
 - `QBUEM_JSON_VERSION` (20000 for 2.0.0), to support 1.x and 2.x in one code base.
@@ -36,6 +43,13 @@ Strict by default, a new engine for structs, and public measurements against oth
   macro's compile-time `switch` stays the peak-dispatch path for very wide hot-path
   structs (~1.5× on a realistic DTO, growing with field count). GCC/Clang, plain
   aggregate, ≤32 fields. A `QBUEM_JSON_FIELDS` registration always wins when present.
+
+- **Editing documents:** `set(key, value)` changes a member or adds it; `=`, `set`, `insert` and
+  `push_back` take whatever `write()` takes, structs and containers included.
+- `value.as<T>()` and `read<T>(value)` for structs and containers, `value == "text"`, comparison of
+  two documents, `std::cout << value`, and `parse(text)` without a `Document`.
+- Errors about a wrong type say what was found and where: `not an integer (found string at line 2,
+  column 6)`. `read_strict<T>` looks into lists and maps, too.
 
 - **`QBUEM_JSON_RAW_STRINGS`.** Defined for the whole program, it keeps the raw string
   bytes that `read<T>` / `fuse<T>` stored up to 1.16, for code that unescapes them itself.
@@ -85,13 +99,24 @@ Strict by default, a new engine for structs, and public measurements against oth
   whole blocks, without putting a last piece together.
 - Doubles with 16 and 17 digits are read into structs 10 to 14 % faster, members of a document
   looked up 4 to 10 % faster.
+- Pretty-printing with `dump(indent)` took 66 ms for twitter.json; it takes 0.7 ms.
 - `decoded(std::string &buffer)` returns a view and copies only if there are escapes.
 
 ### Fixed
+- **`dump(buffer)` could write past the end of the buffer**, in 1.16 too: when the same `Document` had
+  parsed something longer since the last `dump(buffer)`, and on Apple silicon also when the text had
+  more white space than the output. If you use `dump(buffer)`, update.
+- **Editing a document gave wrong results in several cases.** Replacing an object by a number wrote
+  invalid JSON; loops left out elements added with `push_back`; positions were off after an `erase`;
+  changes inside an inserted object were lost; `patch()` returned `true` with the wrong result when
+  one operation built on another. What is in an object or array now is kept in one list that every
+  way of reading uses, and random edits are compared with a plain tree in a test and a fuzz target.
+- `apply_patch` replaced the whole document if an operation had no `path`, and took `/a/01` for an
+  index. It works like `Value::patch()` now, without building the document again for every operation.
 - **Running out of memory no longer ends the program.** `write`, `write_to`, `cbor::encode`, lookups
   and `value()` were `noexcept` around allocations, so a failed one called `std::terminate`. They
   throw `std::bad_alloc` now, and `try_as`, `value()` and `|` do not report it as a missing value.
-  A test makes every single allocation of 24 calls fail once.
+  A test makes every single allocation of 25 calls fail once.
 - **Reading one document from several threads was a data race** although the documentation allowed it:
   `dump(out)` stored the size it had seen, and looking up inserted values filled a table without a
   lock. New tests with eight threads run under ThreadSanitizer.

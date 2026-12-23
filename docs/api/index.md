@@ -516,114 +516,47 @@ for (int i = 0; i < 1'000'000; ++i) {
 
 ---
 
-## 🔴 `Value` — Mutations
+## 🔴 `Value` — Changing a document
 
-qbuem-json uses **non-destructive mutations**: the original tape is immutable. Changes live in a fast overlay map.
+The parsed document is not touched: edits are kept beside it and show in every way of reading.
+Every `value` below may be of any type that `write()` takes, or another `Value`, which is copied.
 
-### Scalar Mutation — `set(v)` / `operator=(v)`
-
-```cpp
-auto root = qbuem::parse(doc, R"({"id": 1, "name": "Alice", "score": 87.5})");
-
-root["id"]    = 99;           // integer
-root["name"]  = "Bob";        // string
-root["score"] = 100.0;        // double
-root["active"] = true;        // bool
-root["data"]   = nullptr;     // null
-
-// Explicit .set() form (identical behaviour)
-root["id"].set(99);
-root["name"].set("Bob");
-
-std::cout << root.dump() << "\n";
-// {"id":99,"name":"Bob","score":100.0,"active":true,"data":null}
-```
-
-### `.unset()` — Restore Original Parsed Value
-
-Reverts a scalar mutation back to the **original parsed value**. This is not a "reset to null" — after `unset()`, the value behaves exactly as if it had never been mutated.
+| Call | Does |
+| :--- | :--- |
+| `v = value`, `v.set(value)` | replaces what is there. Throws if there is nothing: `root["typo"] = 1` |
+| `v.set(key, value)` | changes the member, or adds it |
+| `v.insert(key, value)` | adds a member without looking for the key first |
+| `v.insert(index, value)` | inserts an element before the one at `index` |
+| `v.push_back(value)` | appends an element |
+| `v.erase(key)`, `v.erase(index)` | removes; `false` if there was nothing |
+| `v.unset()` | undoes `set()`: again what was parsed |
+| `set_json`, `insert_json`, `push_back_json` | the same from JSON text, which is checked |
+| `v.merge(other)` | takes over all members of `other`, one level deep |
+| `v.merge_patch(text)` | JSON Merge Patch (RFC 7396): recursive, `null` removes |
+| `v.patch(text)` | JSON Patch (RFC 6902): all operations, or `false` and no change |
 
 ```cpp
-root["id"].unset();
-std::cout << root["id"].as<int>(); // 1 (original restored, NOT null)
-// type_name() also returns the original type ("int", not "null")
-```
+auto root = qbuem::parse(doc, R"({"id":1,"tags":["a"]})");
+root["id"] = 99;
+root.set("owner", user);              // a struct
+root["tags"].push_back("b");
+root["owner"]["name"] = "Bob";        // inside what was added
 
-> [!NOTE]
-> `unset()` only removes the scalar mutation overlay. Keys added via `insert()` and array elements added via `push_back()` are **not** affected by `unset()` — those are structural mutations managed separately.
-
-### `.insert(key, value)` — Add Object Key
-
-```cpp
-root.insert("version", 2);
-root.insert("label", std::string_view{"preview"});
-root.insert("debug", false);
-root.insert("ptr", nullptr);
-```
-
-### `.insert_json(key, raw_json)` — Add Key from Raw JSON
-
-```cpp
-root.insert_json("meta", R"({"build": "release", "arch": "x86_64"})");
-root.insert_json("tags", R"(["cpp20", "performance"])");
-```
-
-### `.erase(key)` / `.erase(idx)` — Remove Key or Element
-
-Accepts `int`, `unsigned int`, or `size_t` for array indices — no cast needed.
-
-```cpp
-root.erase("deprecated");   // remove object key
-root["tags"].erase(0);      // remove first array element
-root["tags"].erase(1);      // remove by plain int — works fine
-
-int i = 2;
-root["tags"].erase(i);      // int variable — also works
-```
-
-### `.push_back(value)` — Append to Array
-
-Appended elements are immediately visible via `size()`, `elements()`, and `items()`.
-
-```cpp
-root["tags"].push_back(std::string_view{"new_tag"});
-root["tags"].push_back(true);
-root["tags"].push_back(42);
-root["tags"].push_back(nullptr);
-
-// size() reflects push_back() additions:
-size_t n = root["tags"].size(); // tape count + push_back count
-```
-
-### `.push_back_json(raw_json)` — Append from Raw JSON
-
-```cpp
-root["users"].push_back_json(R"({"id": 3, "name": "Charlie"})");
-root["ids"].push_back_json("99");
-```
-
-### `.merge(other)` / `.merge_patch(json)` — RFC 7396 Merge Patch
-
-```cpp
-auto root = qbuem::parse(doc, R"({"a": 1, "b": 2, "c": 3})");
-
-// Merge: fields in `other` override/add fields; null removes
-root.merge_patch(R"({"b": 99, "c": null, "d": "new"})");
-
-std::cout << root.dump() << "\n";
-// {"a":1,"b":99,"d":"new"}  ("c" removed because it was null in patch)
-```
-
-### `.patch(json_array)` — RFC 6902 JSON Patch
-
-```cpp
 bool ok = root.patch(R"([
-    {"op": "add",     "path": "/version", "value": 2},
-    {"op": "replace", "path": "/name",    "value": "Bob"},
-    {"op": "remove",  "path": "/legacy"}
+    {"op": "add",    "path": "/version", "value": 2},
+    {"op": "remove", "path": "/tags/0"}
 ])");
+```
 
-if (!ok) std::cerr << "Patch failed\n";
+`push_back` on something that is no array, `insert(key, …)` on something that is no object and an
+index past the end throw `std::runtime_error`; text that is not JSON throws `qbuem::parse_error`.
+
+## 🔴 `Value` — Comparing and printing
+
+```cpp
+if (root["type"] == "order") …        // false, not an error, if it is a number or missing
+if (a == b) …                         // two documents: same meaning, whatever the order of members
+std::cout << root["tags"];            // JSON text
 ```
 
 ---
@@ -841,7 +774,7 @@ std::string json = qbuem::write(pos); // "[1.0,2.0,3.5]"
 | `qbuem::write(v)` | ❌ | `std::string` | Serialize any type |
 | `qbuem::write(v, indent)` | ❌ | `std::string` | Pretty print |
 | `qbuem::write_to(buf, v)` | ❌ | `void` | Zero-alloc hot loops |
-| `v.as<T>()` | ✅ | `T` | Confident typed access |
+| `v.as<T>()`, `qbuem::read<T>(v)` | ✅ | `T` | Typed access; also structs and containers |
 | `v.try_as<T>()` | ❌ | `optional<T>` | Safe typed access |
 | `v \| default` | ❌ | `T` | Access with fallback |
 | `v.get("key")` | ❌ | `SafeValue` | Deep optional chain |
@@ -850,7 +783,9 @@ std::string json = qbuem::write(pos); // "[1.0,2.0,3.5]"
 | `v.at("/a/b")` | ❌ | `Value` | JSON Pointer access |
 | `v.dump()` | ❌ | `std::string` | Serialize subtree |
 | `v.erase(key)` | ❌ | `bool` | Remove object key |
-| `v.insert(key, val)` | ❌ | `void` | Add object key |
-| `v.push_back(val)` | ❌ | `void` | Append array element |
-| `v.merge_patch(json)` | ❌ | `void` | RFC 7396 merge |
-| `v.patch(json)` | ❌ | `bool` | RFC 6902 JSON Patch |
+| `v = val`, `v.set(val)` | ✅ | | Replace a value that is there |
+| `v.set(key, val)` | ✅ | `void` | Change or add a member |
+| `v.insert(key, val)` | ✅ | `void` | Add a member |
+| `v.push_back(val)` | ✅ | `void` | Append array element |
+| `v.merge_patch(json)` | ✅ | `void` | RFC 7396 merge |
+| `v.patch(json)` | ✅ (not JSON) | `bool` | RFC 6902 JSON Patch |

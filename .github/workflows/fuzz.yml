@@ -60,7 +60,7 @@ jobs:
                  fuzz_patch fuzz_api_stress fuzz_rfc8259 fuzz_float fuzz_cbor \
                  fuzz_ndjson fuzz_jsonpath fuzz_sax fuzz_apply_patch fuzz_reflect \
                  fuzz_typed_strings fuzz_strict fuzz_direct_reader \
-                 fuzz_diff fuzz_roundtrip; do
+                 fuzz_diff fuzz_edit fuzz_roundtrip; do
           echo "::group::$t (${SECS}s)"
           if ! ./build-fuzz/fuzz/$t fuzz/corpus -dict=fuzz/json.dict \
                  -max_len=65536 -rss_limit_mb=4096 -max_total_time=$SECS \
