@@ -81,6 +81,10 @@ Strict by default, a new engine for structs, and public measurements against oth
   with AVX2 or AVX-512, chosen at run time; short text in one pass instead of two.
 - Visiting every value of a document takes another 10 to 45 % less time: iterators do not check for
   edits in a document that has none, and integers and reals of a known length are read without a loop.
+- Documents with a lot of non-ASCII text are parsed 1.5 times as fast: the end of a string is found
+  and its UTF-8 checked in one pass.
+- Doubles with 16 and 17 digits are read into structs 10 to 14 % faster, members of a document
+  looked up 4 to 10 % faster.
 - `decoded(std::string &buffer)` returns a view and copies only if there are escapes.
 
 ### Fixed

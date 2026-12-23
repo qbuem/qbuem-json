@@ -2723,6 +2723,49 @@ QBUEM_INLINE ThreeEights three_eights(uint64_t a, uint64_t b, uint64_t c) noexce
 #endif
 }
 
+// For f fraction digits: which bytes of the last sixteen belong to them, 10^f, and
+// what the multiplication by 10^-f needs.
+struct alignas(64) Fraction { uint64_t hi, lo, pow, sig, sig_lo, exponent; };
+inline constexpr auto kFraction = [] {
+    std::array<Fraction, 19> t{};
+    uint64_t pow = 1;
+    for (int f = 0; f <= 18; ++f, pow *= 10) {
+        auto last = [](int k) { return k == 0 ? 0 : ~0ULL << (8 * (8 - k)); };
+        const size_t i = (size_t)(-f - POW10_SIG_TABLE_128_MIN_EXP) * 2;
+        t[(size_t)f] = {last(f > 16 ? 8 : f > 8 ? f - 8 : 0), last(f > 8 ? 8 : f), pow,
+                        pow10_sig_table_128[i], pow10_sig_table_128[i + 1],
+                        (uint64_t)(63 + 1023 + ((-f * 217706) >> 16))};
+    }
+    return t;
+}();
+static_assert(POW10_SIG_TABLE_128_MIN_EXACT_EXP == 0); // 10^-f is never exact
+
+// m * 10^-f to the nearest double, k = kFraction[f]. False if that needs more digits than
+// the table has.
+QBUEM_INLINE bool scale_fraction(uint64_t m, const Fraction &k, uint64_t neg, double &out) noexcept {
+    uint64_t bits = 0;
+    if (QBUEM_LIKELY(m != 0)) { // eisel_lemire_bits for these exponents
+        const int lz = __builtin_clzll(m);
+        const uint64_t w = m << lz;
+        uint64_t upper, lower;
+        u128_mul(w, k.sig, &upper, &lower);
+        if (QBUEM_UNLIKELY((upper & 0x1FF) == 0x1FF)) {
+            uint64_t hi, lo;
+            u128_mul(w, k.sig_lo, &hi, &lo);
+            lower += hi;
+            upper += lower < hi;
+        }
+        const int top = (int)(upper >> 63);
+        const uint64_t half = 1ULL << (9 + top), rem = upper & (2 * half - 1);
+        if (QBUEM_UNLIKELY(rem == half - 1 && lower >= UINT64_MAX - 1)) return false;
+        bits = ((k.exponent - (uint64_t)lz + (uint64_t)top) << 52) +
+               ((upper >> (10 + top)) & 0x000FFFFFFFFFFFFFULL) + (rem >= half);
+    }
+    bits |= neg << 63;
+    std::memcpy(&out, &bits, sizeof out);
+    return true;
+}
+
 // The usual real number: 1..7 integer digits, '.', 1..18 fraction digits, 19 digits in
 // all. The caller has found its end; 16 bytes before |stop| and 8 from |p| must be
 // readable. Loading the fraction right-aligned leaves no step that depends on how many
@@ -2733,22 +2776,6 @@ QBUEM_INLINE bool parse_f64_known(const char *p, const char *stop, double &out) 
         std::memcpy(&v, q, 8);
         return v;
     };
-    // For f fraction digits: which bytes of the last sixteen belong to them, 10^f, and
-    // what the multiplication by 10^-f needs.
-    struct alignas(64) Fraction { uint64_t hi, lo, pow, sig, sig_lo, exponent; };
-    static constexpr auto kFraction = [] {
-        std::array<Fraction, 19> t{};
-        uint64_t pow = 1;
-        for (int f = 0; f <= 18; ++f, pow *= 10) {
-            auto last = [](int k) { return k == 0 ? 0 : ~0ULL << (8 * (8 - k)); };
-            const size_t i = (size_t)(-f - POW10_SIG_TABLE_128_MIN_EXP) * 2;
-            t[(size_t)f] = {last(f > 16 ? 8 : f > 8 ? f - 8 : 0), last(f > 8 ? 8 : f), pow,
-                            pow10_sig_table_128[i], pow10_sig_table_128[i + 1],
-                            (uint64_t)(63 + 1023 + ((-f * 217706) >> 16))};
-        }
-        return t;
-    }();
-    static_assert(POW10_SIG_TABLE_128_MIN_EXACT_EXP == 0); // 10^-f is never exact
     const uint64_t neg = *p == '-';
     p += neg;
     const uint64_t head = load(p), x = head ^ 0x2E2E2E2E2E2E2E2EULL;
@@ -2773,27 +2800,7 @@ QBUEM_INLINE bool parse_f64_known(const char *p, const char *stop, double &out) 
         if (QBUEM_UNLIKELY(d0 > 9 || d1 > 9)) return false;
         m += (fr == 17 ? d0 : d0 * 10 + d1) * 10000000000000000ULL;
     }
-    uint64_t bits = 0;
-    if (QBUEM_LIKELY(m != 0)) { // eisel_lemire_bits for these exponents
-        const int lz = __builtin_clzll(m);
-        const uint64_t w = m << lz;
-        uint64_t upper, lower;
-        u128_mul(w, k.sig, &upper, &lower);
-        if (QBUEM_UNLIKELY((upper & 0x1FF) == 0x1FF)) {
-            uint64_t hi, lo;
-            u128_mul(w, k.sig_lo, &hi, &lo);
-            lower += hi;
-            upper += lower < hi;
-        }
-        const int top = (int)(upper >> 63);
-        const uint64_t half = 1ULL << (9 + top), rem = upper & (2 * half - 1);
-        if (QBUEM_UNLIKELY(rem == half - 1 && lower >= UINT64_MAX - 1)) return false;
-        bits = ((k.exponent - (uint64_t)lz + (uint64_t)top) << 52) +
-               ((upper >> (10 + top)) & 0x000FFFFFFFFFFFFFULL) + (rem >= half);
-    }
-    bits |= neg << 63;
-    std::memcpy(&out, &bits, sizeof out);
-    return true;
+    return scale_fraction(m, k, neg, out);
 }
 
 // Common shape: 1..7 integer digits without a leading zero, maybe '.' and up to 18
@@ -2852,21 +2859,31 @@ QBUEM_INLINE const char *parse_f64_plain(const char *orig, const char *end,
     const int n1 = count(w1);
     const int n2 = n1 == 8 ? count(load(f + 8)) : 0;
     const char *stop = f + n1 + n2;
-    if (n2 == 8) { // 17 or 18 fraction digits
-        stop += (unsigned char)(*stop - '0') <= 9;
-        stop += (unsigned char)(*stop - '0') <= 9;
-    }
+    uint64_t more = 0, morePow = 1; // 17th and 18th fraction digit
+    if (n2 == 8)
+        for (int k = 0; k < 2; ++k) {
+            const unsigned d = (unsigned char)(*stop - '0');
+            if (d > 9) break;
+            more = more * 10 + d;
+            morePow *= 10;
+            ++stop;
+        }
     const unsigned char c = (unsigned char)*stop;
     if (n1 == 0 || (unsigned char)(c - '0') <= 9 || (c | 0x20) == 'e') return nullptr;
-    if (stop - orig >= 16) // the loads of parse_f64_known stay inside the number
-        return parse_f64_known(orig, stop, out) ? stop : nullptr;
-
-    // At most 14 digits: both operands are exact, so the quotient is correctly rounded.
     static constexpr uint64_t kPow10[9] = {1, 10, 100, 1000, 10000, 100000,
                                            1000000, 10000000, 100000000};
-    uint64_t m = value(iw, in) * kPow10[n1] + value(w1, n1);
-    if (n2) m = m * kPow10[n2] + value(load(f + 8), n2);
-    finish((double)(int64_t)m / kScale[n1 + n2]);
+    if (n1 == 8) { // the three words are digits already, so compute with them
+        const int fr = (int)(stop - f);
+        if (in + fr > 19) return nullptr;
+        const ThreeEights v = three_eights(iw << (8 * (8 - in)), w1,
+                                           n2 ? load(f + 8) << (8 * (8 - n2)) : 0);
+        const uint64_t m = ((v.a * 100000000 + v.b) * kPow10[n2] + v.c) * morePow + more;
+        return scale_fraction(m, kFraction[(size_t)fr], neg, out) ? stop : nullptr;
+    }
+
+    // At most 14 digits: both operands are exact, so the quotient is correctly rounded.
+    const uint64_t m = value(iw, in) * kPow10[n1] + value(w1, n1);
+    finish((double)(int64_t)m / kScale[n1]);
     return stop;
 }
 
@@ -3262,6 +3279,28 @@ QBUEM_INLINE bool utf8_ok_short(V16 v, const char *p, size_t n) noexcept {
   (void)v;
   return utf8_ok({p, n});
 #endif
+}
+// The first byte in [p, lim) that would have to be escaped, if everything before it is
+// UTF-8. One pass: the check covers the whole block of that byte, so text behind it can
+// make this give up. nullptr: not sure, find out in two steps.
+QBUEM_TARGET_V16 QBUEM_NOINLINE inline const char *text_end_v16_(const char *p, const char *lim) noexcept {
+  if (lim - p < 16) return nullptr;
+  Utf8Blocks b;
+  V16 v = V16::load(p);
+  b.add(v);
+  for (;;) {
+    if (const int n = to_escape(v).first(); n < 16) return b.ok() ? p + n : nullptr;
+    p += 16;
+    if (lim - p < 16) return nullptr;
+    v = V16::load(p);
+    b.add(v, V16::load(p - 1), V16::load(p - 2), V16::load(p - 3));
+  }
+}
+QBUEM_INLINE const char *checked_text_end(const char *p, const char *lim) noexcept {
+#if defined(QBUEM_ARCH_X86_64) && !QBUEM_HAS_UTF8_V16
+  if (!__builtin_cpu_supports("ssse3")) return nullptr;
+#endif
+  return text_end_v16_(p, lim);
 }
 enum class Plain : uint8_t { Ok, Escape, BadUtf8 };
 
@@ -3936,6 +3975,10 @@ public:
   Value operator[](std::string_view key) const {
     if (!is_object())
       return {};
+    if (QBUEM_LIKELY(!doc_->edited_)) {
+      const uint32_t at = member_(key);
+      return at ? Value(doc_, at) : Value();
+    }
     uint32_t i = idx_ + 1;
     const size_t ntape = doc_->tape.size();
     while (i < ntape) {
@@ -3985,6 +4028,13 @@ public:
   Value operator[](size_t index) const {
     if (!is_array())
       return {};
+    if (QBUEM_LIKELY(!doc_->edited_)) {
+      const TapeNode *const base = doc_->tape.base;
+      uint32_t i = idx_ + 1;
+      for (; !is_end_(base[i]); --index, i = after_(doc_, i))
+        if (index == 0) return Value(doc_, i);
+      return {};
+    }
     uint32_t i = idx_ + 1;
     const size_t ntape = doc_->tape.size();
     size_t count = 0;
@@ -4027,6 +4077,19 @@ private:
            detail::json_unescape(raw) == key;
   }
   // The tape index of a member whose key is |key| but written with escapes; 0 if none.
+  // Node of the value of |key| in this object of an unedited document, or 0.
+  QBUEM_INLINE uint32_t member_(std::string_view key) const {
+    const TapeNode *const base = doc_->tape.base;
+    const char *const text = doc_->source.data();
+    for (uint32_t i = idx_ + 1; !is_end_(base[i]); i = after_(doc_, i + 1))
+      if (base[i].length() == key.size() &&
+          std::memcmp(text + base[i].offset, key.data(), key.size()) == 0)
+        return i + 1;
+    if (QBUEM_UNLIKELY(doc_->has_escapes_()))
+      if (const uint32_t at = escaped_key_(key)) return at + 1;
+    return 0;
+  }
+
   QBUEM_NOINLINE uint32_t escaped_key_(std::string_view key) const {
     const TapeNode *const base = doc_->tape.base;
     const auto size = static_cast<uint32_t>(doc_->tape.size());
@@ -4078,6 +4141,10 @@ public:
   std::optional<Value> find(std::string_view key) const {
     if (!is_object())
       return std::nullopt;
+    if (QBUEM_LIKELY(!doc_->edited_)) {
+      const uint32_t at = member_(key);
+      return at ? std::optional<Value>(Value(doc_, at)) : std::nullopt;
+    }
     uint32_t i = idx_ + 1;
     const size_t ntape = doc_->tape.size();
     while (i < ntape) {
@@ -8949,6 +9016,7 @@ struct StrictScan {
     if (QBUEM_UNLIKELY(static_cast<unsigned char>(*p) < 0x80))
       return nullptr; // a control byte: the caller must not come back to it
 #if QBUEM_HAS_V16
+    if (const char *q = detail::checked_text_end(p, lim_)) return q;
     for (const char *q = p; QBUEM_LIKELY(lim_ - q >= 16); q += 16)
       if (const int n = detail::to_escape(detail::V16::load(q)).first(); n < 16) {
         q += n;
