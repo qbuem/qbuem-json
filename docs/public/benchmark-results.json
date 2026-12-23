@@ -1,49 +1,49 @@
 {
-  "timestamp": "2026-06-22T11:06:46Z",
-  "commit": "b00e5728",
+  "timestamp": "2026-12-23T04:50:48Z",
+  "commit": "0fd9c23d",
   "platforms": [
     {
       "arch": "x86_64",
-      "label": "x86_64 · GCC 13 · Ubuntu",
+      "label": "x86_64 \u00b7 GCC 13 \u00b7 Ubuntu",
       "general": [
         {
           "file": "twitter.json",
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 190.18,
-              "serialize_us": 117.27,
-              "alloc_kb": 420
+              "parse_us": 185.15,
+              "serialize_us": 116.63,
+              "alloc_kb": 268
             },
             {
               "library": "simdjson",
-              "parse_us": 149.96,
-              "serialize_us": 665.47,
-              "alloc_kb": 1784
+              "parse_us": 143.75,
+              "serialize_us": 412.87,
+              "alloc_kb": 2096
             },
             {
               "library": "yyjson",
-              "parse_us": 578.29,
-              "serialize_us": 127.17,
-              "alloc_kb": 1240
+              "parse_us": 597.64,
+              "serialize_us": 123.24,
+              "alloc_kb": 1308
             },
             {
               "library": "RapidJSON",
-              "parse_us": 909.16,
-              "serialize_us": 527.55,
-              "alloc_kb": 884
+              "parse_us": 901.93,
+              "serialize_us": 510.52,
+              "alloc_kb": 980
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 1801.85,
-              "serialize_us": 364.42,
-              "alloc_kb": 2144
+              "parse_us": 1346.85,
+              "serialize_us": 237.29,
+              "alloc_kb": 2296
             },
             {
               "library": "nlohmann",
-              "parse_us": 4791.33,
-              "serialize_us": 1693.43,
-              "alloc_kb": 2224
+              "parse_us": 4683.2,
+              "serialize_us": 1717.6,
+              "alloc_kb": 2348
             }
           ]
         },
@@ -52,39 +52,39 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 1206.85,
-              "serialize_us": 766.74,
-              "alloc_kb": 3404
+              "parse_us": 886.9,
+              "serialize_us": 654.24,
+              "alloc_kb": 1748
             },
             {
               "library": "simdjson",
-              "parse_us": 1945.12,
-              "serialize_us": 8016.15,
-              "alloc_kb": 6880
+              "parse_us": 1994.59,
+              "serialize_us": 3901.64,
+              "alloc_kb": 6656
             },
             {
               "library": "yyjson",
-              "parse_us": 2369.88,
-              "serialize_us": 3617.38,
-              "alloc_kb": 6548
+              "parse_us": 2280.4,
+              "serialize_us": 2756.61,
+              "alloc_kb": 5028
             },
             {
               "library": "RapidJSON",
-              "parse_us": 4335.77,
-              "serialize_us": 7589.81,
-              "alloc_kb": 2864
+              "parse_us": 4394.86,
+              "serialize_us": 7317.81,
+              "alloc_kb": 2988
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 7261.63,
-              "serialize_us": 4217.35,
-              "alloc_kb": 10912
+              "parse_us": 6507.22,
+              "serialize_us": 2689.55,
+              "alloc_kb": 8180
             },
             {
               "library": "nlohmann",
-              "parse_us": 29738.98,
-              "serialize_us": 10658.49,
-              "alloc_kb": 5660
+              "parse_us": 31188.26,
+              "serialize_us": 10929.95,
+              "alloc_kb": 5788
             }
           ]
         },
@@ -93,39 +93,39 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 513.77,
-              "serialize_us": 300.83,
-              "alloc_kb": 1108
+              "parse_us": 418.44,
+              "serialize_us": 277.87,
+              "alloc_kb": 668
             },
             {
               "library": "simdjson",
-              "parse_us": 457.71,
-              "serialize_us": 859.47,
-              "alloc_kb": 5352
+              "parse_us": 394.97,
+              "serialize_us": 591.26,
+              "alloc_kb": 3880
             },
             {
               "library": "yyjson",
-              "parse_us": 1573.75,
-              "serialize_us": 225.08,
-              "alloc_kb": 2876
+              "parse_us": 1538.21,
+              "serialize_us": 220.0,
+              "alloc_kb": 2944
             },
             {
               "library": "RapidJSON",
-              "parse_us": 1795.8,
-              "serialize_us": 625.09,
-              "alloc_kb": 1204
+              "parse_us": 1615.84,
+              "serialize_us": 596.92,
+              "alloc_kb": 1308
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 2961.19,
-              "serialize_us": 863.35,
-              "alloc_kb": 5568
+              "parse_us": 2264.38,
+              "serialize_us": 810.41,
+              "alloc_kb": 4664
             },
             {
               "library": "nlohmann",
-              "parse_us": 8812.29,
-              "serialize_us": 2046.11,
-              "alloc_kb": 4048
+              "parse_us": 8323.26,
+              "serialize_us": 2014.31,
+              "alloc_kb": 4052
             }
           ]
         },
@@ -134,39 +134,39 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 591.82,
-              "serialize_us": 298.83,
-              "alloc_kb": 392
+              "parse_us": 463.38,
+              "serialize_us": 302.12,
+              "alloc_kb": 376
             },
             {
               "library": "simdjson",
-              "parse_us": 596.28,
-              "serialize_us": 3903.82,
-              "alloc_kb": 7868
+              "parse_us": 571.7,
+              "serialize_us": 2387.78,
+              "alloc_kb": 7584
             },
             {
               "library": "yyjson",
-              "parse_us": 1805.64,
-              "serialize_us": 944.89,
-              "alloc_kb": 4040
+              "parse_us": 2627.86,
+              "serialize_us": 859.19,
+              "alloc_kb": 4120
             },
             {
               "library": "RapidJSON",
-              "parse_us": 5260.8,
-              "serialize_us": 2483.68,
-              "alloc_kb": 3716
+              "parse_us": 5256.61,
+              "serialize_us": 2429.47,
+              "alloc_kb": 3784
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 3492.3,
-              "serialize_us": 1230.25,
-              "alloc_kb": 5860
+              "parse_us": 2727.85,
+              "serialize_us": 760.64,
+              "alloc_kb": 5260
             },
             {
               "library": "nlohmann",
-              "parse_us": 23162.46,
-              "serialize_us": 13749.2,
-              "alloc_kb": 5864
+              "parse_us": 22615.04,
+              "serialize_us": 14865.2,
+              "alloc_kb": 5992
             }
           ]
         },
@@ -175,39 +175,39 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 5546.39,
-              "serialize_us": 2576.95,
-              "alloc_kb": 8604
+              "parse_us": 3561.54,
+              "serialize_us": 2619.95,
+              "alloc_kb": 7084
             },
             {
               "library": "simdjson",
-              "parse_us": 4084.88,
-              "serialize_us": 11694.13,
-              "alloc_kb": 26928
+              "parse_us": 3679.9,
+              "serialize_us": 8719.89,
+              "alloc_kb": 23888
             },
             {
               "library": "yyjson",
-              "parse_us": 4689.91,
-              "serialize_us": 3557.46,
-              "alloc_kb": 19116
+              "parse_us": 4975.76,
+              "serialize_us": 3303.55,
+              "alloc_kb": 17464
             },
             {
               "library": "RapidJSON",
-              "parse_us": 13660.36,
-              "serialize_us": 13472.7,
-              "alloc_kb": 13992
+              "parse_us": 13670.26,
+              "serialize_us": 13481.11,
+              "alloc_kb": 14184
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 70971.11,
-              "serialize_us": 44585.29,
-              "alloc_kb": 60280
+              "parse_us": 88823.15,
+              "serialize_us": 10467.09,
+              "alloc_kb": 55908
             },
             {
               "library": "nlohmann",
-              "parse_us": 182705.67,
-              "serialize_us": 52302.88,
-              "alloc_kb": 33848
+              "parse_us": 77306.8,
+              "serialize_us": 21647.82,
+              "alloc_kb": 34020
             }
           ]
         }
@@ -218,33 +218,33 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 0.27,
-              "serialize_us": 0.05,
-              "alloc_kb": 68
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 0.06,
-              "serialize_us": 0.05,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 0.12,
-              "serialize_us": 0.06,
+              "parse_us": 0.16,
+              "serialize_us": 0.03,
               "alloc_kb": 128
             },
             {
+              "library": "qbuem-json (Nexus)",
+              "parse_us": 0.04,
+              "serialize_us": 0.03,
+              "alloc_kb": 128
+            },
+            {
+              "library": "glaze-struct",
+              "parse_us": 0.05,
+              "serialize_us": 0.05,
+              "alloc_kb": 224
+            },
+            {
               "library": "nlohmann-struct",
-              "parse_us": 0.97,
-              "serialize_us": 0.62,
+              "parse_us": 0.9,
+              "serialize_us": 0.65,
               "alloc_kb": 64
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.26,
-              "serialize_us": 0.26,
-              "alloc_kb": 0
+              "parse_us": 0.21,
+              "serialize_us": 0.22,
+              "alloc_kb": 64
             }
           ]
         },
@@ -253,32 +253,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 0.65,
-              "serialize_us": 0.1,
+              "parse_us": 0.28,
+              "serialize_us": 0.05,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.21,
-              "serialize_us": 0.1,
+              "parse_us": 0.1,
+              "serialize_us": 0.05,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.23,
-              "serialize_us": 0.07,
+              "parse_us": 0.15,
+              "serialize_us": 0.08,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 1.86,
-              "serialize_us": 1.04,
+              "parse_us": 1.79,
+              "serialize_us": 0.99,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.46,
-              "serialize_us": 0.41,
+              "parse_us": 0.41,
+              "serialize_us": 0.38,
               "alloc_kb": 0
             }
           ]
@@ -288,560 +288,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 1.59,
-              "serialize_us": 0.28,
+              "parse_us": 0.92,
+              "serialize_us": 0.15,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.77,
-              "serialize_us": 0.26,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 0.83,
-              "serialize_us": 0.29,
-              "alloc_kb": 0
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 6.02,
-              "serialize_us": 3.53,
-              "alloc_kb": 0
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 1.47,
-              "serialize_us": 1.22,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Recursive Tree (Depth 8)",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 67.8,
-              "serialize_us": 7.71,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 20.42,
-              "serialize_us": 5.63,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 24.57,
-              "serialize_us": 5.38,
-              "alloc_kb": 0
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 175.97,
-              "serialize_us": 115.05,
-              "alloc_kb": 0
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 52.64,
-              "serialize_us": 41.58,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Extreme Harsh STL (100 levels)",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 360.15,
-              "serialize_us": 15.8,
-              "alloc_kb": 80
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 69.93,
-              "serialize_us": 17.52,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 74.08,
-              "serialize_us": 18.48,
-              "alloc_kb": 12
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 373.48,
-              "serialize_us": 216.46,
-              "alloc_kb": 16
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 104.3,
-              "serialize_us": 57.48,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "L1 Market Tick",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 0.35,
-              "serialize_us": 0.09,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 0.1,
-              "serialize_us": 0.09,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 0.1,
-              "serialize_us": 0.16,
-              "alloc_kb": 0
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 1.91,
-              "serialize_us": 1.26,
-              "alloc_kb": 0
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 0.56,
-              "serialize_us": 0.44,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Order",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 0.58,
-              "serialize_us": 0.14,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 0.19,
+              "parse_us": 0.41,
               "serialize_us": 0.13,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.21,
-              "serialize_us": 0.12,
+              "parse_us": 1.64,
+              "serialize_us": 0.24,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 1.67,
-              "serialize_us": 1.74,
+              "parse_us": 5.63,
+              "serialize_us": 3.48,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.56,
-              "serialize_us": 0.47,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Trade",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 0.43,
-              "serialize_us": 0.09,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 0.13,
-              "serialize_us": 0.1,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 0.1,
-              "serialize_us": 0.08,
-              "alloc_kb": 0
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 1.08,
-              "serialize_us": 0.66,
-              "alloc_kb": 0
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 0.29,
-              "serialize_us": 0.25,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "L2 BookSnapshot 5x5",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 1.44,
-              "serialize_us": 0.4,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 0.37,
-              "serialize_us": 0.38,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 0.5,
-              "serialize_us": 0.39,
-              "alloc_kb": 0
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 5.96,
-              "serialize_us": 4.7,
-              "alloc_kb": 0
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 1.0,
-              "serialize_us": 1.32,
-              "alloc_kb": 0
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "arch": "apple-aarch64",
-      "label": "Apple Silicon · Apple Clang · macOS",
-      "general": [
-        {
-          "file": "twitter.json",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 1081.54,
-              "serialize_us": 109.69,
-              "alloc_kb": 352
-            },
-            {
-              "library": "simdjson",
-              "parse_us": 282.05,
-              "serialize_us": 542.99,
-              "alloc_kb": 1648
-            },
-            {
-              "library": "yyjson",
-              "parse_us": 207.84,
-              "serialize_us": 129.4,
-              "alloc_kb": 1136
-            },
-            {
-              "library": "RapidJSON",
-              "parse_us": 1454.48,
-              "serialize_us": 1322.6,
-              "alloc_kb": 1040
-            },
-            {
-              "library": "Glaze DOM",
-              "parse_us": 1886.85,
-              "serialize_us": 305.84,
-              "alloc_kb": 2272
-            },
-            {
-              "library": "nlohmann",
-              "parse_us": 4137.71,
-              "serialize_us": 1702.79,
-              "alloc_kb": 2016
-            }
-          ]
-        },
-        {
-          "file": "canada.json",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 2003.02,
-              "serialize_us": 934.93,
-              "alloc_kb": 1824
-            },
-            {
-              "library": "simdjson",
-              "parse_us": 2877.5,
-              "serialize_us": 9363.51,
-              "alloc_kb": 6272
-            },
-            {
-              "library": "yyjson",
-              "parse_us": 3697.22,
-              "serialize_us": 3639.2,
-              "alloc_kb": 4960
-            },
-            {
-              "library": "RapidJSON",
-              "parse_us": 4822.78,
-              "serialize_us": 9389.46,
-              "alloc_kb": 5104
-            },
-            {
-              "library": "Glaze DOM",
-              "parse_us": 11308.23,
-              "serialize_us": 6497.04,
-              "alloc_kb": 6992
-            },
-            {
-              "library": "nlohmann",
-              "parse_us": 59963.33,
-              "serialize_us": 11796.91,
-              "alloc_kb": 5248
-            }
-          ]
-        },
-        {
-          "file": "citm_catalog.json",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 1062.98,
-              "serialize_us": 257.25,
-              "alloc_kb": 704
-            },
-            {
-              "library": "simdjson",
-              "parse_us": 865.13,
-              "serialize_us": 753.21,
-              "alloc_kb": 3488
-            },
-            {
-              "library": "yyjson",
-              "parse_us": 846.36,
-              "serialize_us": 182.01,
-              "alloc_kb": 2816
-            },
-            {
-              "library": "RapidJSON",
-              "parse_us": 2238.38,
-              "serialize_us": 1892.11,
-              "alloc_kb": 1744
-            },
-            {
-              "library": "Glaze DOM",
-              "parse_us": 4504.44,
-              "serialize_us": 967.64,
-              "alloc_kb": 4816
-            },
-            {
-              "library": "nlohmann",
-              "parse_us": 12221.11,
-              "serialize_us": 1943.4,
-              "alloc_kb": 3264
-            }
-          ]
-        },
-        {
-          "file": "gsoc-2018.json",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 674.8,
-              "serialize_us": 273.06,
-              "alloc_kb": 368
-            },
-            {
-              "library": "simdjson",
-              "parse_us": 1042.36,
-              "serialize_us": 6428.51,
-              "alloc_kb": 7088
-            },
-            {
-              "library": "yyjson",
-              "parse_us": 1961.42,
-              "serialize_us": 1398.74,
-              "alloc_kb": 3952
-            },
-            {
-              "library": "RapidJSON",
-              "parse_us": 9326.09,
-              "serialize_us": 7398.32,
-              "alloc_kb": 3968
-            },
-            {
-              "library": "Glaze DOM",
-              "parse_us": 3089.87,
-              "serialize_us": 1205.23,
-              "alloc_kb": 8176
-            },
-            {
-              "library": "nlohmann",
-              "parse_us": 21482.26,
-              "serialize_us": 17350.13,
-              "alloc_kb": 5632
-            }
-          ]
-        },
-        {
-          "file": "harsh.json",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 7829.02,
-              "serialize_us": 4739.92,
-              "alloc_kb": 7072
-            },
-            {
-              "library": "simdjson",
-              "parse_us": 8163.2,
-              "serialize_us": 17298.59,
-              "alloc_kb": 23568
-            },
-            {
-              "library": "yyjson",
-              "parse_us": 9646.27,
-              "serialize_us": 4405.31,
-              "alloc_kb": 17344
-            },
-            {
-              "library": "RapidJSON",
-              "parse_us": 17253.09,
-              "serialize_us": 14464.87,
-              "alloc_kb": 29168
-            },
-            {
-              "library": "Glaze DOM",
-              "parse_us": 48777.17,
-              "serialize_us": 14162.7,
-              "alloc_kb": 40352
-            },
-            {
-              "library": "nlohmann",
-              "parse_us": 102951.26,
-              "serialize_us": 24753.52,
-              "alloc_kb": 26864
-            }
-          ]
-        }
-      ],
-      "structs": [
-        {
-          "file": "Simple Object",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 0.22,
-              "serialize_us": 0.06,
-              "alloc_kb": 64
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 0.07,
-              "serialize_us": 0.06,
-              "alloc_kb": 32
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 0.08,
-              "serialize_us": 0.08,
-              "alloc_kb": 32
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 0.84,
-              "serialize_us": 0.69,
-              "alloc_kb": 80
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 0.34,
-              "serialize_us": 0.4,
-              "alloc_kb": 16
-            }
-          ]
-        },
-        {
-          "file": "Nested Object",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 0.7,
-              "serialize_us": 0.09,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 0.56,
-              "serialize_us": 0.58,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 0.51,
-              "serialize_us": 0.1,
-              "alloc_kb": 16
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 1.88,
-              "serialize_us": 1.29,
-              "alloc_kb": 16
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 0.96,
-              "serialize_us": 1.32,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Complex Object",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 1.88,
-              "serialize_us": 0.3,
-              "alloc_kb": 32
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 1.01,
-              "serialize_us": 0.26,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 2.21,
-              "serialize_us": 1.23,
-              "alloc_kb": 0
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 6.31,
-              "serialize_us": 7.03,
-              "alloc_kb": 0
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 5.08,
-              "serialize_us": 2.2,
+              "parse_us": 1.33,
+              "serialize_us": 1.16,
               "alloc_kb": 0
             }
           ]
@@ -851,32 +323,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 97.32,
-              "serialize_us": 6.38,
-              "alloc_kb": 16
+              "parse_us": 24.67,
+              "serialize_us": 3.08,
+              "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 30.64,
-              "serialize_us": 6.17,
+              "parse_us": 11.4,
+              "serialize_us": 3.0,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 59.03,
-              "serialize_us": 12.18,
-              "alloc_kb": 16
+              "parse_us": 16.79,
+              "serialize_us": 3.98,
+              "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 358.28,
-              "serialize_us": 245.97,
-              "alloc_kb": 112
+              "parse_us": 199.46,
+              "serialize_us": 139.37,
+              "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 46.84,
-              "serialize_us": 131.12,
+              "parse_us": 44.33,
+              "serialize_us": 46.9,
               "alloc_kb": 0
             }
           ]
@@ -886,33 +358,33 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 566.16,
-              "serialize_us": 17.58,
-              "alloc_kb": 432
+              "parse_us": 78.08,
+              "serialize_us": 8.05,
+              "alloc_kb": 80
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 74.34,
-              "serialize_us": 14.09,
-              "alloc_kb": 32
+              "parse_us": 56.63,
+              "serialize_us": 7.81,
+              "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 75.13,
-              "serialize_us": 17.41,
-              "alloc_kb": 48
+              "parse_us": 57.65,
+              "serialize_us": 14.32,
+              "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 392.23,
-              "serialize_us": 279.33,
-              "alloc_kb": 64
+              "parse_us": 356.0,
+              "serialize_us": 215.8,
+              "alloc_kb": 28
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 141.0,
-              "serialize_us": 120.87,
-              "alloc_kb": 32
+              "parse_us": 99.76,
+              "serialize_us": 58.72,
+              "alloc_kb": 0
             }
           ]
         },
@@ -921,31 +393,31 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 0.34,
-              "serialize_us": 0.11,
+              "parse_us": 0.2,
+              "serialize_us": 0.05,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.14,
-              "serialize_us": 0.11,
+              "parse_us": 0.07,
+              "serialize_us": 0.05,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.1,
-              "serialize_us": 0.11,
+              "parse_us": 0.22,
+              "serialize_us": 0.1,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 1.17,
-              "serialize_us": 0.87,
+              "parse_us": 2.12,
+              "serialize_us": 0.85,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.36,
+              "parse_us": 0.41,
               "serialize_us": 0.37,
               "alloc_kb": 0
             }
@@ -956,32 +428,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 0.35,
-              "serialize_us": 0.09,
+              "parse_us": 0.37,
+              "serialize_us": 0.07,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.17,
-              "serialize_us": 0.09,
-              "alloc_kb": 16
+              "parse_us": 0.14,
+              "serialize_us": 0.07,
+              "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.13,
-              "serialize_us": 0.1,
+              "parse_us": 0.17,
+              "serialize_us": 0.09,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 1.33,
-              "serialize_us": 1.07,
-              "alloc_kb": 16
+              "parse_us": 2.02,
+              "serialize_us": 0.89,
+              "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.42,
-              "serialize_us": 0.4,
+              "parse_us": 0.32,
+              "serialize_us": 0.29,
               "alloc_kb": 0
             }
           ]
@@ -991,32 +463,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 0.28,
-              "serialize_us": 0.08,
+              "parse_us": 0.18,
+              "serialize_us": 0.04,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.21,
-              "serialize_us": 0.08,
+              "parse_us": 0.06,
+              "serialize_us": 0.03,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.1,
-              "serialize_us": 0.09,
+              "parse_us": 0.07,
+              "serialize_us": 0.07,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 1.38,
-              "serialize_us": 0.75,
+              "parse_us": 1.44,
+              "serialize_us": 0.91,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.33,
-              "serialize_us": 0.31,
+              "parse_us": 0.35,
+              "serialize_us": 0.32,
               "alloc_kb": 0
             }
           ]
@@ -1026,32 +498,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 1.53,
-              "serialize_us": 0.52,
+              "parse_us": 1.2,
+              "serialize_us": 0.25,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.56,
-              "serialize_us": 0.52,
+              "parse_us": 0.34,
+              "serialize_us": 0.24,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.58,
-              "serialize_us": 0.53,
+              "parse_us": 0.49,
+              "serialize_us": 0.47,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 5.55,
-              "serialize_us": 3.77,
+              "parse_us": 6.26,
+              "serialize_us": 4.03,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 1.09,
-              "serialize_us": 1.29,
+              "parse_us": 0.94,
+              "serialize_us": 1.34,
               "alloc_kb": 0
             }
           ]
@@ -1060,46 +532,46 @@
     },
     {
       "arch": "linux-aarch64",
-      "label": "Linux aarch64 · GCC 14 · Ubuntu",
+      "label": "Linux aarch64 \u00b7 GCC 14 \u00b7 Ubuntu",
       "general": [
         {
           "file": "twitter.json",
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 263.78,
-              "serialize_us": 105.64,
-              "alloc_kb": 360
+              "parse_us": 245.37,
+              "serialize_us": 107.17,
+              "alloc_kb": 364
             },
             {
               "library": "simdjson",
-              "parse_us": 336.87,
-              "serialize_us": 592.65,
-              "alloc_kb": 1792
+              "parse_us": 320.36,
+              "serialize_us": 404.19,
+              "alloc_kb": 1920
             },
             {
               "library": "yyjson",
-              "parse_us": 462.24,
-              "serialize_us": 138.87,
-              "alloc_kb": 1368
+              "parse_us": 539.05,
+              "serialize_us": 141.9,
+              "alloc_kb": 1432
             },
             {
               "library": "RapidJSON",
-              "parse_us": 1366.69,
-              "serialize_us": 919.07,
-              "alloc_kb": 1164
+              "parse_us": 1493.78,
+              "serialize_us": 920.12,
+              "alloc_kb": 1228
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 2069.01,
-              "serialize_us": 368.64,
-              "alloc_kb": 2336
+              "parse_us": 1660.35,
+              "serialize_us": 308.34,
+              "alloc_kb": 2504
             },
             {
               "library": "nlohmann",
-              "parse_us": 5680.11,
-              "serialize_us": 1590.67,
-              "alloc_kb": 2416
+              "parse_us": 5432.28,
+              "serialize_us": 1660.45,
+              "alloc_kb": 2420
             }
           ]
         },
@@ -1108,38 +580,38 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 1750.69,
-              "serialize_us": 503.51,
-              "alloc_kb": 1876
+              "parse_us": 908.34,
+              "serialize_us": 495.14,
+              "alloc_kb": 1880
             },
             {
               "library": "simdjson",
-              "parse_us": 2642.69,
-              "serialize_us": 7209.08,
-              "alloc_kb": 6388
+              "parse_us": 2463.05,
+              "serialize_us": 3397.79,
+              "alloc_kb": 6516
             },
             {
               "library": "yyjson",
-              "parse_us": 1982.8,
-              "serialize_us": 2740.8,
-              "alloc_kb": 5136
+              "parse_us": 1946.01,
+              "serialize_us": 2402.91,
+              "alloc_kb": 5264
             },
             {
               "library": "RapidJSON",
-              "parse_us": 4684.47,
-              "serialize_us": 6426.1,
-              "alloc_kb": 4360
+              "parse_us": 4996.68,
+              "serialize_us": 6296.46,
+              "alloc_kb": 4424
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 7944.47,
-              "serialize_us": 3526.27,
-              "alloc_kb": 10800
+              "parse_us": 7897.58,
+              "serialize_us": 2930.24,
+              "alloc_kb": 8244
             },
             {
               "library": "nlohmann",
-              "parse_us": 36286.31,
-              "serialize_us": 8666.64,
+              "parse_us": 35992.41,
+              "serialize_us": 9377.32,
               "alloc_kb": 5852
             }
           ]
@@ -1149,38 +621,38 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 638.7,
-              "serialize_us": 242.96,
-              "alloc_kb": 796
+              "parse_us": 468.87,
+              "serialize_us": 244.69,
+              "alloc_kb": 800
             },
             {
               "library": "simdjson",
-              "parse_us": 804.85,
-              "serialize_us": 813.3,
-              "alloc_kb": 3608
+              "parse_us": 747.52,
+              "serialize_us": 578.79,
+              "alloc_kb": 3736
             },
             {
               "library": "yyjson",
-              "parse_us": 1203.84,
-              "serialize_us": 241.97,
-              "alloc_kb": 3004
+              "parse_us": 1415.96,
+              "serialize_us": 241.2,
+              "alloc_kb": 3068
             },
             {
               "library": "RapidJSON",
-              "parse_us": 1963.59,
-              "serialize_us": 992.4,
-              "alloc_kb": 1784
+              "parse_us": 2139.85,
+              "serialize_us": 1001.06,
+              "alloc_kb": 1848
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 3530.93,
-              "serialize_us": 812.61,
-              "alloc_kb": 4436
+              "parse_us": 2800.57,
+              "serialize_us": 817.06,
+              "alloc_kb": 4744
             },
             {
               "library": "nlohmann",
-              "parse_us": 10996.57,
-              "serialize_us": 1910.9,
+              "parse_us": 10624.2,
+              "serialize_us": 2125.85,
               "alloc_kb": 4240
             }
           ]
@@ -1190,38 +662,38 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 658.91,
-              "serialize_us": 260.01,
-              "alloc_kb": 456
+              "parse_us": 683.31,
+              "serialize_us": 277.54,
+              "alloc_kb": 460
             },
             {
               "library": "simdjson",
-              "parse_us": 1333.3,
-              "serialize_us": 4893.38,
-              "alloc_kb": 7184
+              "parse_us": 1239.85,
+              "serialize_us": 2190.18,
+              "alloc_kb": 7312
             },
             {
               "library": "yyjson",
-              "parse_us": 2014.47,
-              "serialize_us": 883.05,
-              "alloc_kb": 4104
+              "parse_us": 2342.71,
+              "serialize_us": 896.02,
+              "alloc_kb": 4232
             },
             {
               "library": "RapidJSON",
-              "parse_us": 7783.65,
-              "serialize_us": 5651.76,
-              "alloc_kb": 4124
+              "parse_us": 7880.1,
+              "serialize_us": 5666.76,
+              "alloc_kb": 4188
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 4263.85,
-              "serialize_us": 1305.55,
-              "alloc_kb": 5632
+              "parse_us": 3768.82,
+              "serialize_us": 939.45,
+              "alloc_kb": 5448
             },
             {
               "library": "nlohmann",
-              "parse_us": 24818.37,
-              "serialize_us": 8215.22,
+              "parse_us": 22347.76,
+              "serialize_us": 10031.52,
               "alloc_kb": 6120
             }
           ]
@@ -1231,39 +703,39 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 5809.13,
-              "serialize_us": 2151.66,
-              "alloc_kb": 7160
+              "parse_us": 4031.99,
+              "serialize_us": 2008.26,
+              "alloc_kb": 7164
             },
             {
               "library": "simdjson",
-              "parse_us": 7297.45,
-              "serialize_us": 12485.54,
-              "alloc_kb": 23680
+              "parse_us": 6096.6,
+              "serialize_us": 8573.52,
+              "alloc_kb": 23808
             },
             {
               "library": "yyjson",
-              "parse_us": 5531.01,
-              "serialize_us": 3505.9,
-              "alloc_kb": 17548
+              "parse_us": 5787.9,
+              "serialize_us": 3446.91,
+              "alloc_kb": 17612
             },
             {
               "library": "RapidJSON",
-              "parse_us": 18513.41,
-              "serialize_us": 13463.3,
-              "alloc_kb": 18000
+              "parse_us": 21587.2,
+              "serialize_us": 13518.18,
+              "alloc_kb": 18064
             },
             {
               "library": "Glaze DOM",
-              "parse_us": 52293.84,
-              "serialize_us": 35419.86,
-              "alloc_kb": 59632
+              "parse_us": 147275.54,
+              "serialize_us": 11416.02,
+              "alloc_kb": 55924
             },
             {
               "library": "nlohmann",
-              "parse_us": 144298.82,
-              "serialize_us": 42082.05,
-              "alloc_kb": 34040
+              "parse_us": 170174.93,
+              "serialize_us": 51875.75,
+              "alloc_kb": 34044
             }
           ]
         }
@@ -1274,31 +746,31 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 0.3,
-              "serialize_us": 0.06,
+              "parse_us": 0.24,
+              "serialize_us": 0.04,
               "alloc_kb": 128
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.09,
-              "serialize_us": 0.05,
-              "alloc_kb": 0
+              "parse_us": 0.06,
+              "serialize_us": 0.04,
+              "alloc_kb": 128
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.11,
-              "serialize_us": 0.1,
-              "alloc_kb": 64
+              "parse_us": 0.07,
+              "serialize_us": 0.06,
+              "alloc_kb": 128
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 1.14,
-              "serialize_us": 0.69,
-              "alloc_kb": 4
+              "parse_us": 1.09,
+              "serialize_us": 0.79,
+              "alloc_kb": 64
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.38,
+              "parse_us": 0.34,
               "serialize_us": 0.32,
               "alloc_kb": 0
             }
@@ -1309,31 +781,31 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 0.74,
-              "serialize_us": 0.1,
+              "parse_us": 0.38,
+              "serialize_us": 0.07,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.28,
-              "serialize_us": 0.1,
+              "parse_us": 0.15,
+              "serialize_us": 0.07,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.26,
-              "serialize_us": 0.1,
-              "alloc_kb": 0
+              "parse_us": 0.22,
+              "serialize_us": 0.11,
+              "alloc_kb": 128
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 3.34,
-              "serialize_us": 1.16,
+              "parse_us": 2.41,
+              "serialize_us": 1.19,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.71,
+              "parse_us": 0.69,
               "serialize_us": 0.53,
               "alloc_kb": 0
             }
@@ -1344,32 +816,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 1.93,
-              "serialize_us": 0.3,
+              "parse_us": 1.14,
+              "serialize_us": 0.21,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 1.04,
-              "serialize_us": 0.29,
+              "parse_us": 0.57,
+              "serialize_us": 0.19,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.99,
-              "serialize_us": 0.39,
+              "parse_us": 0.86,
+              "serialize_us": 0.29,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 7.27,
-              "serialize_us": 3.93,
+              "parse_us": 6.7,
+              "serialize_us": 4.1,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 2.32,
-              "serialize_us": 1.6,
+              "parse_us": 2.25,
+              "serialize_us": 1.58,
               "alloc_kb": 0
             }
           ]
@@ -1379,32 +851,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 81.18,
-              "serialize_us": 7.37,
+              "parse_us": 35.35,
+              "serialize_us": 6.29,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 26.37,
-              "serialize_us": 7.37,
+              "parse_us": 15.1,
+              "serialize_us": 6.24,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 33.05,
-              "serialize_us": 8.37,
+              "parse_us": 21.61,
+              "serialize_us": 8.39,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 231.86,
-              "serialize_us": 136.16,
+              "parse_us": 227.27,
+              "serialize_us": 145.65,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 79.27,
-              "serialize_us": 51.94,
+              "parse_us": 74.95,
+              "serialize_us": 52.12,
               "alloc_kb": 0
             }
           ]
@@ -1414,32 +886,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 447.97,
-              "serialize_us": 16.62,
+              "parse_us": 95.38,
+              "serialize_us": 11.27,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 87.7,
-              "serialize_us": 16.21,
+              "parse_us": 66.31,
+              "serialize_us": 11.06,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 76.04,
-              "serialize_us": 20.54,
-              "alloc_kb": 68
+              "parse_us": 60.23,
+              "serialize_us": 23.84,
+              "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 442.22,
-              "serialize_us": 243.63,
-              "alloc_kb": 20
+              "parse_us": 450.78,
+              "serialize_us": 255.25,
+              "alloc_kb": 152
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 142.5,
-              "serialize_us": 79.73,
+              "parse_us": 149.32,
+              "serialize_us": 72.01,
               "alloc_kb": 0
             }
           ]
@@ -1449,14 +921,49 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 0.4,
-              "serialize_us": 0.09,
+              "parse_us": 0.29,
+              "serialize_us": 0.05,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.13,
+              "parse_us": 0.09,
+              "serialize_us": 0.05,
+              "alloc_kb": 0
+            },
+            {
+              "library": "glaze-struct",
+              "parse_us": 0.09,
               "serialize_us": 0.09,
+              "alloc_kb": 0
+            },
+            {
+              "library": "nlohmann-struct",
+              "parse_us": 1.55,
+              "serialize_us": 0.9,
+              "alloc_kb": 0
+            },
+            {
+              "library": "rapidjson-struct",
+              "parse_us": 0.4,
+              "serialize_us": 0.57,
+              "alloc_kb": 0
+            }
+          ]
+        },
+        {
+          "file": "Order",
+          "results": [
+            {
+              "library": "qbuem-json (DOM)",
+              "parse_us": 0.31,
+              "serialize_us": 0.05,
+              "alloc_kb": 0
+            },
+            {
+              "library": "qbuem-json (Nexus)",
+              "parse_us": 0.1,
+              "serialize_us": 0.05,
               "alloc_kb": 0
             },
             {
@@ -1467,49 +974,14 @@
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 1.58,
-              "serialize_us": 0.87,
+              "parse_us": 1.7,
+              "serialize_us": 1.04,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.45,
-              "serialize_us": 0.38,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Order",
-          "results": [
-            {
-              "library": "qbuem-json (DOM)",
-              "parse_us": 0.44,
-              "serialize_us": 0.09,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (Nexus)",
-              "parse_us": 0.17,
-              "serialize_us": 0.09,
-              "alloc_kb": 0
-            },
-            {
-              "library": "glaze-struct",
-              "parse_us": 0.14,
-              "serialize_us": 0.08,
-              "alloc_kb": 0
-            },
-            {
-              "library": "nlohmann-struct",
-              "parse_us": 1.87,
-              "serialize_us": 1.12,
-              "alloc_kb": 0
-            },
-            {
-              "library": "rapidjson-struct",
-              "parse_us": 0.54,
-              "serialize_us": 0.41,
+              "parse_us": 0.48,
+              "serialize_us": 0.4,
               "alloc_kb": 0
             }
           ]
@@ -1520,31 +992,31 @@
             {
               "library": "qbuem-json (DOM)",
               "parse_us": 0.33,
-              "serialize_us": 0.07,
+              "serialize_us": 0.04,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.12,
-              "serialize_us": 0.07,
+              "parse_us": 0.08,
+              "serialize_us": 0.04,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.1,
+              "parse_us": 0.08,
               "serialize_us": 0.07,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 1.31,
-              "serialize_us": 0.74,
+              "parse_us": 1.25,
+              "serialize_us": 0.76,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 0.4,
-              "serialize_us": 0.32,
+              "parse_us": 0.38,
+              "serialize_us": 0.33,
               "alloc_kb": 0
             }
           ]
@@ -1554,32 +1026,32 @@
           "results": [
             {
               "library": "qbuem-json (DOM)",
-              "parse_us": 1.77,
-              "serialize_us": 0.43,
+              "parse_us": 1.0,
+              "serialize_us": 0.23,
               "alloc_kb": 0
             },
             {
               "library": "qbuem-json (Nexus)",
-              "parse_us": 0.46,
-              "serialize_us": 0.42,
+              "parse_us": 0.38,
+              "serialize_us": 0.22,
               "alloc_kb": 0
             },
             {
               "library": "glaze-struct",
-              "parse_us": 0.59,
-              "serialize_us": 0.43,
+              "parse_us": 0.35,
+              "serialize_us": 0.36,
               "alloc_kb": 0
             },
             {
               "library": "nlohmann-struct",
-              "parse_us": 7.45,
-              "serialize_us": 4.04,
+              "parse_us": 7.14,
+              "serialize_us": 4.2,
               "alloc_kb": 0
             },
             {
               "library": "rapidjson-struct",
-              "parse_us": 1.49,
-              "serialize_us": 1.79,
+              "parse_us": 1.41,
+              "serialize_us": 1.77,
               "alloc_kb": 0
             }
           ]
