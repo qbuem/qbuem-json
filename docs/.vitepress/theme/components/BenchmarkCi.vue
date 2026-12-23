@@ -233,7 +233,7 @@ function pct(v: number): string {
 
 function fmtVal(v: number): string {
   if (selectedMetric.value === 'alloc_kb') return v.toLocaleString() + ' KB'
-  // Show ns for sub-microsecond values (typical in HFT struct section)
+  // Show ns for sub-microsecond values
   if (selectedMetric.value !== 'alloc_kb' && v < 1) return (v * 1000).toFixed(0) + ' ns'
   return v.toFixed(2) + ' μs'
 }

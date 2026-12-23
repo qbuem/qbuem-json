@@ -92,4 +92,4 @@ in the text is converted directly.
 
 Millions of random doubles, short decimals and texts next to a midpoint are compared with `strtod`, and the
 fuzzer `fuzz_diff` compares whole documents with nlohmann/json. See
-[Correctness](/guide/correctness#ieee-754-floating-point-correctness).
+[Correctness](/guide/correctness#numbers).

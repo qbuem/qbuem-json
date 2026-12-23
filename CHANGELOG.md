@@ -45,10 +45,7 @@ Strict by default, a new engine for structs, and public measurements against oth
 - **Macro-free `fuse<T>` for aggregates.** The zero-tape Nexus engine now works on a
   plain aggregate with no `QBUEM_JSON_FIELDS` — including generic (template) and nested
   aggregates — completing the macro-free story (already true for `read` / `write` /
-  `read_strict` / CBOR). Key→field routing uses a reflected compile-time-hash ladder; the
-  macro's compile-time `switch` stays the peak-dispatch path for very wide hot-path
-  structs (~1.5× on a realistic DTO, growing with field count). GCC/Clang, plain
-  aggregate, ≤32 fields. A `QBUEM_JSON_FIELDS` registration always wins when present.
+  `read_strict` / CBOR). Up to 32 members. A `QBUEM_JSON_FIELDS` registration always wins when present.
 
 - **Editing documents:** `set(key, value)` changes a member or adds it; `=`, `set`, `insert` and
   `push_back` take whatever `write()` takes, structs and containers included.
@@ -64,6 +61,12 @@ Strict by default, a new engine for structs, and public measurements against oth
   references from then on. Eight threads reading one document took 328 us per pass on an Apple M1
   because they waited for each other's reference counts; after `share()` it is 7 us. A guide about
   threads is new as well.
+
+- `write("text")` and string literals in tuples and pairs, `value_or("text")` with a literal, and
+  `Document::reserve(bytes)`, which the documentation had promised before they existed.
+- **The documentation is checked in CI.** Every C++ example is compiled, and the messages, allocation counts
+  and drawings are compared with what the library does. All pages were rewritten or corrected on the way:
+  numbers without a source and functions that never existed are gone.
 
 ### Performance
 - **New single-pass strict parser.** `parse_strict` no longer validates byte by byte
@@ -109,6 +112,10 @@ Strict by default, a new engine for structs, and public measurements against oth
 - `decoded(std::string &buffer)` returns a view and copies only if there are escapes.
 
 ### Fixed
+- `fuse<T>` and `fuse_strict<T>` left members empty, without an error, if their type has a hand-written
+  `from_qbuem_json()`. They call it now.
+- Every type error of `fuse_strict<T>` has a byte offset; it was missing below the root. A number that does not fit
+  and a fraction for an integer are named as such.
 - **`dump(buffer)` could write past the end of the buffer**, in 1.16 too: when the same `Document` had
   parsed something longer since the last `dump(buffer)`, and on Apple silicon also when the text had
   more white space than the output. If you use `dump(buffer)`, update.

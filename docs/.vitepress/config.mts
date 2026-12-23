@@ -243,7 +243,7 @@ export default withMermaid(
                         targetProduct: { '@id': 'https://qbuem.com/qbuem-json/#application' },
                         version: '2.0.0',
                         license: 'https://www.apache.org/licenses/LICENSE-2.0',
-                        keywords: 'C++, JSON, SIMD, AVX-512, High-Performance, HFT, parser, serializer, zero-allocation',
+                        keywords: 'C++, JSON, SIMD, AVX-512, CBOR, RFC 8259, parser, serializer, struct mapping',
                         author: { '@id': 'https://qbuem.com/#organization' }
                     },
                     {
@@ -252,7 +252,7 @@ export default withMermaid(
                         '@type': 'HowTo',
                         '@id': 'https://qbuem.com/qbuem-json/#howto',
                         name: 'How to use qbuem-json in a C++ project',
-                        description: 'qbuem-json is a single-header C++20 JSON library. Add the header to your project, register your structs with QBUEM_JSON_FIELDS, then use qbuem::parse / qbuem::read / qbuem::fuse to deserialize and qbuem::write to serialize.',
+                        description: 'qbuem-json is a single-header C++20 JSON library. Add the header to your project, then use qbuem::read and qbuem::write for structs, or qbuem::parse for JSON of unknown shape.',
                         image: 'https://qbuem.com/qbuem-json/banner.png',
                         totalTime: 'PT5M',
                         supply: [
@@ -264,21 +264,21 @@ export default withMermaid(
                                 '@type': 'HowToStep',
                                 position: 1,
                                 name: 'Download the header',
-                                text: 'Copy qbuem_json.hpp into your project: wget https://raw.githubusercontent.com/qbuem/qbuem-json/main/include/qbuem_json/qbuem_json.hpp',
+                                text: 'Copy qbuem_json.hpp into your project: wget https://raw.githubusercontent.com/qbuem/qbuem-json/v2.0.0/include/qbuem_json/qbuem_json.hpp',
                                 url: 'https://qbuem.com/qbuem-json/guide/getting-started#option-a-single-header-drop-in'
                             },
                             {
                                 '@type': 'HowToStep',
                                 position: 2,
-                                name: 'Include the header and parse JSON',
+                                name: 'Parse JSON of unknown shape',
                                 text: 'Include <qbuem_json/qbuem_json.hpp>. Create a qbuem::Document and call qbuem::parse(doc, json_string) to get a qbuem::Value root. Access fields with root["key"].as<T>().',
                                 url: 'https://qbuem.com/qbuem-json/guide/parsing'
                             },
                             {
                                 '@type': 'HowToStep',
                                 position: 3,
-                                name: 'Register your struct with QBUEM_JSON_FIELDS',
-                                text: 'Define your struct, then add QBUEM_JSON_FIELDS(MyStruct, field1, field2, ...) outside the struct at namespace scope. Use qbuem::read<MyStruct>(json) or qbuem::fuse<MyStruct>(json) to deserialize.',
+                                name: 'Read JSON into a struct',
+                                text: 'Define a plain struct with public members and call qbuem::read<MyStruct>(json). To rename members or for types with constructors, add QBUEM_JSON_FIELDS(MyStruct, field1, field2, ...) outside the struct at namespace scope.',
                                 url: 'https://qbuem.com/qbuem-json/guide/mapping'
                             },
                             {
@@ -292,7 +292,7 @@ export default withMermaid(
                                 '@type': 'HowToStep',
                                 position: 5,
                                 name: 'Compile with C++20',
-                                text: 'Compile with: g++ -std=c++20 -O3 -march=native my_app.cpp -o my_app',
+                                text: 'Compile with: g++ -std=c++20 -O2 my_app.cpp -o my_app',
                                 url: 'https://qbuem.com/qbuem-json/guide/getting-started#build-configuration'
                             }
                         ]
@@ -309,7 +309,7 @@ export default withMermaid(
                                 name: 'What is qbuem-json?',
                                 acceptedAnswer: {
                                     '@type': 'Answer',
-                                    text: 'qbuem-json is a header-only C++20 JSON library with two engines: a DOM (flat tape) for JSON of unknown shape, and Nexus Fusion, which fills structs directly. It is distributed as a single header file with zero external dependencies and is licensed under Apache 2.0.'
+                                    text: 'qbuem-json is a header-only C++20 JSON library. It reads JSON straight into structs and writes it from them, and has a small DOM for JSON of unknown shape. It is distributed as a single header file with zero external dependencies and is licensed under Apache 2.0.'
                                 }
                             },
                             {
@@ -317,7 +317,7 @@ export default withMermaid(
                                 name: 'How do I install qbuem-json?',
                                 acceptedAnswer: {
                                     '@type': 'Answer',
-                                    text: 'Option A (recommended): copy qbuem_json.hpp into your project with: wget https://raw.githubusercontent.com/qbuem/qbuem-json/main/include/qbuem_json/qbuem_json.hpp. Option B: use CMake FetchContent. Option C: clone the repository and build with cmake. All options require a C++20 compiler (GCC 13+, Clang 18+, or Apple Clang).'
+                                    text: 'Option A (recommended): copy qbuem_json.hpp into your project with: wget https://raw.githubusercontent.com/qbuem/qbuem-json/v2.0.0/include/qbuem_json/qbuem_json.hpp. Option B: use CMake FetchContent. Option C: clone the repository and build with cmake. All options require a C++20 compiler (GCC 13+, Clang 18+, or Apple Clang).'
                                 }
                             },
                             {
@@ -325,7 +325,7 @@ export default withMermaid(
                                 name: 'How do I parse JSON with qbuem-json?',
                                 acceptedAnswer: {
                                     '@type': 'Answer',
-                                    text: 'Create a qbuem::Document and call qbuem::parse(doc, json_string). Access values with root["key"].as<T>(). For struct mapping, add QBUEM_JSON_FIELDS(MyStruct, fields...) outside the struct and call qbuem::read<MyStruct>(json) or qbuem::fuse<MyStruct>(json) for zero-tape mapping.'
+                                    text: 'Create a qbuem::Document and call qbuem::parse(doc, json_string). Access values with root["key"].as<T>(). For a plain struct, call qbuem::read<MyStruct>(json); no macro is needed.'
                                 }
                             },
                             {
@@ -341,15 +341,15 @@ export default withMermaid(
                                 name: 'What is the QBUEM_JSON_FIELDS macro and where should I put it?',
                                 acceptedAnswer: {
                                     '@type': 'Answer',
-                                    text: 'QBUEM_JSON_FIELDS(StructName, field1, field2, ...) registers a struct for automatic JSON serialization and deserialization. It must be placed OUTSIDE the struct body at namespace scope. Placing it inside the struct breaks ADL (Argument-Dependent Lookup) and will cause compile errors. It supports up to 32 fields and works with nested structs and STL containers automatically.'
+                                    text: 'QBUEM_JSON_FIELDS(StructName, field1, field2, ...) registers a struct for automatic JSON serialization and deserialization. Plain structs do not need it; it is for renaming or leaving out members, and for types with constructors or private members. It must be placed OUTSIDE the struct body at namespace scope. Placing it inside the struct breaks ADL (Argument-Dependent Lookup) and will cause compile errors. It supports up to 32 fields and works with nested structs and STL containers automatically.'
                                 }
                             },
                             {
                                 '@type': 'Question',
-                                name: 'What is Nexus Fusion and when should I use it?',
+                                name: 'What is the difference between qbuem::read and qbuem::fuse?',
                                 acceptedAnswer: {
                                     '@type': 'Answer',
-                                    text: 'Nexus Fusion is qbuem-json\'s zero-tape engine. Instead of building a DOM tape first, it streams JSON bytes directly into struct fields, routing each key by a compile-time key hash for O(1) dispatch. Use qbuem::fuse<T>() instead of qbuem::read<T>() when you need minimum latency (50–230 ns) on a known-schema DTO — e.g. the request-handling hot path of a high-throughput C++ backend. Register the struct with QBUEM_JSON_FIELDS for the macro\'s compile-time switch dispatch, or — on GCC/Clang — fuse a plain aggregate (including generic and nested) macro-free via reflection, at a small dispatch cost on very wide structs.'
+                                    text: 'Both read JSON straight into a struct, at the same speed, and throw if the text is not valid JSON. If a value has the wrong type, read throws, and fuse keeps the default of that member. If a key occurs twice, read takes the first value and fuse the last.'
                                 }
                             },
                             {
@@ -357,7 +357,7 @@ export default withMermaid(
                                 name: 'Can qbuem-json serialize to binary (CBOR)?',
                                 acceptedAnswer: {
                                     '@type': 'Answer',
-                                    text: 'Yes. The same QBUEM_JSON_FIELDS registration also drives a CBOR (RFC 8949) binary codec: qbuem::cbor::encode<T>() and qbuem::cbor::decode<T>(). CBOR is self-describing, so the bytes decode in any language (for example the JavaScript cbor-x library) with no shared schema. Payloads are smaller than JSON; the decoder is fully bounds-checked and fuzzed for untrusted network input.'
+                                    text: 'Yes. The same QBUEM_JSON_FIELDS registration also drives a CBOR (RFC 8949) binary codec: qbuem::cbor::encode<T>() and qbuem::cbor::decode<T>(). CBOR is self-describing, so the bytes decode in any language (for example the JavaScript cbor-x library) with no shared schema. Payloads are smaller than JSON; the decoder checks every length and is fuzzed.'
                                 }
                             },
                             {
@@ -411,6 +411,7 @@ export default withMermaid(
                         text: 'Introduction',
                         items: [
                             { text: 'What is qbuem-json?', link: '/guide/introduction' },
+                            { text: 'When to Use It', link: '/guide/when-to-use' },
                             { text: 'Getting Started', link: '/guide/getting-started' },
                             { text: 'Coming from RapidJSON', link: '/guide/from-rapidjson' },
                             { text: 'Correctness & Safety', link: '/guide/correctness' },
@@ -424,18 +425,18 @@ export default withMermaid(
                             { text: 'Parsing & Access', link: '/guide/parsing' },
                             { text: 'Serialization', link: '/guide/serialization' },
                             { text: 'CBOR (Binary)', link: '/guide/cbor' },
-                            { text: 'Object Mapping (Macros)', link: '/guide/mapping' },
+                            { text: 'Object Mapping', link: '/guide/mapping' },
                             { text: 'Error Handling', link: '/guide/errors' }
                         ]
                     },
                     {
                         text: 'Advanced',
                         items: [
-                            { text: 'Custom Allocators', link: '/guide/allocators' },
+                            { text: 'Memory & Allocators', link: '/guide/allocators' },
                             { text: 'Threads', link: '/guide/threads' },
                             { text: 'Low-Latency Patterns', link: '/guide/low-latency-patterns' },
-                            { text: 'Compile-Time Performance', link: '/guide/compile-time' },
-                            { text: 'Nexus Diagnostics', link: '/guide/nexus-diagnostics' },
+                            { text: 'Compile Time', link: '/guide/compile-time' },
+                            { text: 'When JSON Does Not Fit', link: '/guide/nexus-diagnostics' },
                             { text: 'Debugging Guide', link: '/guide/debugging' }
                         ]
                     }
@@ -444,13 +445,13 @@ export default withMermaid(
                     {
                         text: 'Engineering Theory',
                         items: [
-                            { text: 'The Tape Architecture', link: '/theory/architecture' },
+                            { text: 'The Tape', link: '/theory/architecture' },
                             { text: 'SIMD: Where It Helps', link: '/theory/simd' },
                             { text: 'Reading Numbers', link: '/theory/reading-numbers' },
                             { text: 'Writing Numbers', link: '/theory/numeric-serialization' },
-                            { text: 'Zero-Allocation Principle', link: '/theory/zero-allocation' },
-                            { text: 'Nexus Fusion (Zero-Tape)', link: '/theory/nexus-fusion' },
-                            { text: 'CBOR Binary Codec', link: '/theory/cbor' }
+                            { text: 'Memory', link: '/theory/zero-allocation' },
+                            { text: 'Straight into the Struct', link: '/theory/nexus-fusion' },
+                            { text: 'CBOR', link: '/theory/cbor' }
                         ]
                     }
                 ]

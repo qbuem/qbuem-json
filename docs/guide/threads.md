@@ -75,6 +75,8 @@ std::atomic<std::shared_ptr<const Config>> current;
 // readers: auto config = current.load();
 ```
 
+`std::atomic<std::shared_ptr>` comes with GCC's library, not with libc++ on macOS. There, use a `std::shared_mutex`.
+
 ## How other libraries do it
 
 | Library | Own objects per thread | Many threads read one document |

@@ -40,6 +40,7 @@ documents and loses on others; the [benchmarks](/guide/benchmarks) show both.
 The first 16 bytes of a string are loaded once, and one comparison marks every byte that needs
 attention: a quote, a backslash, a control character, or the start of a non-ASCII character.
 
+<!-- example-skip: an excerpt of the library -->
 ```cpp
 const uint64_t stop = V16::load(p).stops();     // one bit per interesting byte
 if (stop & 1)  return p;                        // each test is its own branch,

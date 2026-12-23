@@ -38,6 +38,7 @@ out/
 # Keep config JSONs, ignore test data
 *.json
 !package.json
+!docs/.vitepress/theme/data/library.json
 !**/package.json
 !package-lock.json
 !**/package-lock.json

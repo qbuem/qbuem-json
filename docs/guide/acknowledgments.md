@@ -14,10 +14,8 @@ theory pages.
 
 ### Raffaello Giulietti — Schubfach Algorithm
 
-- **What we use:** The core double-to-decimal algorithm that produces the **shortest
-  round-trip decimal string** for any IEEE 754 `double`. Used in `qj_nc::to_chars(double)`.
-- **Why it matters:** Schubfach guarantees that parsing the output gives back the exact
-  same `double`. No fallback path, no precision loss, no trailing-zero bloat.
+- **What we use:** writing a `double` with the fewest digits that give the same one back. Usual magnitudes go through
+  a shorter calculation first; Schubfach does the rest.
 - **Source:** *"The Schubfach way to render doubles,"* Raffaello Giulietti, 2020.
   [PDF (Google Docs)](https://drive.google.com/file/d/1IEeATSVnEE6TkrHlCYNY2GjaraBjOT4f)
 
@@ -49,16 +47,19 @@ theory pages.
 
 ### Russ Cox (Google)
 
-- **Fast Unrounded Scaling**: The cornerstone of our bit-accurate **number parsing**.
-  His research simplified what was historically a complex and error-prone part of
-  systems programming. qbuem-json uses this for `parse()` stage-2 number reading.
+- **Unrounded scaling** read our numbers in versions 1.x. It is no longer used, but we learned from it.
 - [Floating-Point Printing and Parsing Can Be Simple and Fast (2026)](https://research.swtch.com/fp-all/)
+
+### John Keiser & Daniel Lemire
+
+- **UTF-8 validation:** the check of long strings is the algorithm of
+  [*Validating UTF-8 In Less Than One Instruction Per Byte*](https://arxiv.org/abs/2010.03090), 2020.
 
 ### Daniel Lemire & Michael Eisel
 
 - **Eisel-Lemire Algorithm**: For the high-speed 64-bit parsing path that handles
   the vast majority of well-formed JSON numbers without any bignum fallback.
-- [fast_float: 28 GB/s floating-point parsing](https://github.com/fastfloat/fast_float)
+- [fast_float](https://github.com/fastfloat/fast_float)
 
 ---
 
@@ -75,13 +76,6 @@ theory pages.
 - *Langdale & Lemire, "Parsing Gigabytes of JSON per Second," VLDB Journal, 2020.*
   [DOI](https://doi.org/10.1007/s00778-019-00578-5)
 
-### yyjson (Tape DOM Architecture)
-
-In addition to the numeric algorithms above, yyjson independently developed a
-**flat Tape DOM** architecture (similar to simdjson's) that demonstrated the
-performance ceiling achievable with a contiguous node array. This validated our
-own DOM Tape design and provided a direct competitive reference point.
-
 ### glaze — Stephen Berry et al.
 
 - **What we drew from:** The [glaze](https://github.com/stephenberry/glaze) library's
@@ -97,8 +91,7 @@ own DOM Tape design and provided a direct competitive reference point.
 
 > **Transparency note:** qbuem-json benchmarks include glaze as a primary competitor.
 > We believe open acknowledgment of mutual influence strengthens the ecosystem.
-> Where qbuem-json Nexus wins, it is because we extended these ideas further.
-> Where glaze wins (or ties), those results are published honestly in our CI benchmarks.
+> Where it is faster than we are, the [benchmarks](./benchmarks) say so.
 
 ### RapidJSON
 
@@ -111,8 +104,7 @@ own DOM Tape design and provided a direct competitive reference point.
 ## 🛠️ Infrastructure & Tools
 
 - **VitePress**: For the beautiful documentation framework.
-- **Google Benchmark (Google Test + Google Mock)**: For the test infrastructure that
-  validates every claim.
+- **Google Test**: For the test infrastructure.
 - **GitHub Actions**: For CI across three native hardware runners (x86\_64, aarch64, Apple Silicon).
 
 ---

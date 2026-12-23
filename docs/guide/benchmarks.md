@@ -107,7 +107,7 @@ length and type, and is fuzzed.
 - CI machines are shared and differ between runs. Compare within one table, not across tables. We have seen the
   same ratio move by 10 % and more between runs.
 
-What it does not measure: compile time, binary size, memory under load, latency percentiles, and
+What it does not measure: [compile time](./compile-time), binary size, memory under load, latency percentiles, and
 your data. If performance decides, put your own message into `compare.cpp`.
 
 ```bash
@@ -119,17 +119,6 @@ python3 benchmarks/compare/summary.py result.md
 ```
 
 Glaze needs C++23 and a recent compiler, which is why the comparison does; the library itself is C++20.
-
----
-
-## 🧬 Generic Types — Zero Overhead {#generic-types-zero-overhead}
-
-[`QBUEM_JSON_FIELDS_TPL`](./mapping#generic-template-types) registers a class
-template once for every instantiation. Because it emits the codecs as function
-templates that the compiler instantiates to the **same machine code** as a
-concrete `QBUEM_JSON_FIELDS` registration, it carries **no runtime cost**.
-
-The bytes written are the same. Use it whenever you have a `Box<T>` / `Message<T>` style type.
 
 ---
 

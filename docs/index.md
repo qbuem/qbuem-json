@@ -16,8 +16,8 @@ hero:
       text: Benchmarks
       link: /guide/benchmarks
     - theme: alt
-      text: Coming from RapidJSON
-      link: /guide/from-rapidjson
+      text: When to use it
+      link: /guide/when-to-use
 
 features:
   - title: Structs in, structs out
@@ -63,7 +63,7 @@ it comes from people you do not trust, or if you use RapidJSON or nlohmann/json 
 
 **Rather [simdjson](https://github.com/simdjson/simdjson)** for a few fields of large documents on x86-64,
 **[yyjson](https://github.com/ibireme/yyjson)** to visit every value of documents of unknown shape, and either of them for Windows.
-The [benchmarks](/guide/benchmarks) say by how much, and why.
+[When to use it](/guide/when-to-use) has examples of both kinds, and the limits.
 
 ## Quick Start
 
@@ -130,7 +130,7 @@ g++ -std=c++20 -O3 my_app.cpp -o my_app
 | **Conformance** | All 283 mandatory cases of [JSONTestSuite](https://github.com/nst/JSONTestSuite), the JSONPath compliance suite except regular expressions, and the RFC 8785 vectors |
 | **Tests** | Over 700, with GCC, Clang and Apple Clang on x86-64, Arm64 and Apple silicon |
 | **Sanitizers** | Address, undefined behaviour and thread, on every pull request |
-| **Fuzzing** | 20 targets. One compares whole documents with nlohmann/json, one the fast paths with the plain ones |
+| **Fuzzing** | 21 targets. One compares whole documents with nlohmann/json, one the fast paths with the plain ones |
 | **Numbers** | Compared with the standard library on millions of values, those next to a rounding boundary included |
 
 [The details, and how to repeat them](/guide/correctness)

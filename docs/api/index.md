@@ -1,6 +1,6 @@
 # API Reference
 
-A complete reference for all public APIs in qbuem-json v2.0.0.
+The public functions and types of qbuem-json 2.0. The guide explains them; this page is for looking things up.
 
 > [!TIP]
 > Looking for auto-generated class/struct documentation? The **[Doxygen Reference](/qbuem-json/api/reference/index.html)** is rebuilt automatically whenever `qbuem_json.hpp` changes and deployed to Pages alongside this guide.
@@ -11,7 +11,7 @@ A complete reference for all public APIs in qbuem-json v2.0.0.
 
 ### `qbuem::Document`
 
-The **owner** of all parsed JSON data. It holds the tape arena and must outlive all `Value` objects derived from it.
+The memory of a parsed text. It refers to the text, which has to outlive it. Each `Value` keeps its document alive.
 
 ```cpp
 #include <qbuem_json/qbuem_json.hpp>
@@ -20,9 +20,11 @@ The **owner** of all parsed JSON data. It holds the tape arena and must outlive 
 qbuem::Document doc;
 qbuem::Value root = qbuem::parse(doc, R"({"name": "Alice"})");
 
-// Re-parse into the same document (reuses capacity — zero malloc after warmup)
-qbuem::Value root2 = qbuem::parse(doc, R"({"name": "Bob"})");
-// ⚠️ root is now invalid! Always use the latest returned Value.
+// Parse the next text into the same document: its memory is used again.
+root = qbuem::parse(doc, R"({"name": "Bob"})");
+// ⚠️ Values from before must not be used any more.
+
+doc.reserve(64 * 1024);   // memory for a text of 64 KB, before it arrives
 ```
 
 ---
@@ -71,11 +73,9 @@ Identical to `qbuem::parse()` — resets the tape and mutation overlays, then pa
 qbuem::Document doc;
 doc.reserve(4 * 1024); // optional: pre-warm
 
-while (running) {
-    auto msg = source.receive();
-    qbuem::Value root = qbuem::parse_reuse(doc, msg); // zero malloc after warmup
-    if (!root.is_valid()) continue;
-    dispatch(root);
+while (auto text = next_message()) {
+    qbuem::Value root = qbuem::parse_reuse(doc, *text);
+    process(root["id"] | 0);
 }
 ```
 
@@ -91,8 +91,8 @@ try {
     auto root = qbuem::parse_strict(doc, R"({"key": "value"})"); // OK
     auto bad  = qbuem::parse_strict(doc, "[1, 2,]");             // throws!
 } catch (const qbuem::parse_error& e) {
-    std::cerr << e.what()        // "RFC 8259 violation at offset 6: trailing comma in array"
-              << " @ " << e.offset() << "\n"; // 6
+    std::cerr << e.what()        // "RFC 8259 violation at line 1 column 6 (byte offset 5): trailing comma in array"
+              << " @ " << e.offset() << "\n"; // 5
 }
 ```
 
@@ -126,14 +126,15 @@ Thrown by `parse`, `parse_reuse`, `parse_strict`, `read<T>`, `fuse<T>`, and `rfc
 | Member | Returns | Meaning |
 | :--- | :--- | :--- |
 | `offset()` | `std::size_t` | 0-based byte position of the failure (== input size on premature end) |
-| `what()` | `const char*` | Human-readable message, including the offset |
+| `line()`, `column()` | `std::size_t` | The same place, counted from 1; 0 for CBOR |
+| `what()` | `const char*` | The message, with the place |
 
 ```cpp
 try {
     qbuem::Document doc;
     qbuem::parse(doc, "[1, 2,"); // truncated
 } catch (const qbuem::parse_error& e) {
-    log("parse failed at byte %zu: %s", e.offset(), e.what());
+    std::cerr << "at byte " << e.offset() << ": " << e.what();
 }
 ```
 
@@ -141,7 +142,7 @@ try {
 
 ### `qbuem::read<T>(json)` — Deserialize Directly to C++ Type
 
-The highest-level API. Combines parsing and deserialization in one call.
+Reads a text straight into a type. Throws `qbuem::parse_error` if it is not JSON, `std::runtime_error` if a value does not fit. Relatives: `read_strict<T>` (missing members throw), `fuse<T>` (what does not fit is left out), `fuse_strict<T>`. [All differences](/guide/nexus-diagnostics#all-cases)
 
 ```cpp
 // Scalars
@@ -155,9 +156,8 @@ auto map = qbuem::read<std::map<std::string, int>>(R"({"a":1,"b":2})");
 auto opt = qbuem::read<std::optional<int>>("null");    // → std::nullopt
 auto tup = qbuem::read<std::tuple<int, std::string>>("[42, \"hi\"]");
 
-// Custom struct (requires QBUEM_JSON_FIELDS)
-struct User { std::string name; int age; };
-QBUEM_JSON_FIELDS(User, name, age)
+// A struct of your own
+struct User { std::string name; int age = 0; };
 auto user = qbuem::read<User>(R"({"name": "Alice", "age": 30})");
 ```
 
@@ -180,15 +180,15 @@ qbuem::write(std::optional<int>{});                 // "null"
 qbuem::write(std::tuple{1, "x", true});            // "[1,\"x\",true]"
 qbuem::write(std::pair{"key", 99});                 // "[\"key\",99]"
 
-// Custom struct
-struct Config { std::string host; int port; };
-QBUEM_JSON_FIELDS(Config, host, port)
+// A struct of your own
+struct Config { std::string host; int port = 0; };
 Config cfg{"localhost", 8080};
 qbuem::write(cfg); // "{\"host\":\"localhost\",\"port\":8080}"
 ```
 
 ### `qbuem::write(value, indent)` — Pretty Print
 
+<!-- example: std::vector<int> cfg; -->
 ```cpp
 qbuem::write(cfg, 2);  // 2-space indented JSON
 qbuem::write(cfg, 4);  // 4-space indented JSON
@@ -198,6 +198,7 @@ qbuem::write(cfg, 4);  // 4-space indented JSON
 
 For hot loops where you want to **reuse** a pre-allocated string buffer:
 
+<!-- example: std::vector<int> live_events; -->
 ```cpp
 std::string buf;
 buf.reserve(4096);
@@ -205,7 +206,7 @@ buf.reserve(4096);
 for (auto& event : live_events) {
     buf.clear();
     qbuem::write_to(buf, event);   // no heap allocation after warmup!
-    send_to_network(buf);
+    send(buf);
 }
 ```
 
@@ -254,7 +255,7 @@ double       score = root["score"].as<double>();
 std::string  tag   = root["tag"].as<std::string>();
 bool         flag  = root["flag"].as<bool>();
 
-// Zero-copy view — valid as long as doc is alive
+// Without a copy: valid as long as the text is
 std::string_view sv = root["tag"].as<std::string_view>();
 
 // Throws std::runtime_error on type mismatch or missing key
@@ -361,9 +362,8 @@ auto root = qbuem::parse(doc, R"({"store": {"books": [{"title": "C++ Primer"}]}}
 std::string t = root.at("/store/books/0/title").as<std::string>();
 // "C++ Primer"
 
-// Compile-time JSON Pointer (zero runtime overhead)
-using namespace qbuem::literals;
-auto title = root.at("/store/books/0/title"_jptr).as<std::string>();
+// The same, taken apart at compile time
+auto title = root.at<"/store/books/0/title">().as<std::string>();
 ```
 
 ---
@@ -375,10 +375,10 @@ auto title = root.at("/store/books/0/title"_jptr).as<std::string>();
 Accepts `int`, `unsigned int`, or `size_t` — no cast needed. Returns an invalid `Value{}` if the index is out of range or negative (never throws).
 
 ```cpp
-auto root = qbuem::parse(doc, R"({"tags": ["cpp", "simd", "hft"]})");
+auto root = qbuem::parse(doc, R"({"tags": ["cpp", "simd", "json"]})");
 std::string first  = root["tags"][0].as<std::string>(); // "cpp"
 std::string second = root["tags"][1].as<std::string>(); // "simd"
-std::string third  = root["tags"][2].as<std::string>(); // "hft"
+std::string third  = root["tags"][2].as<std::string>(); // "json"
 
 int i = 1;
 std::string by_var = root["tags"][i].as<std::string>(); // "simd" — int var works too
@@ -434,8 +434,9 @@ A loop by reference costs no reference count, a loop by value costs one per step
 are safe: whatever is copied or moved out of the loop keeps the document alive.
 
 ```cpp
-for (const auto &[key, val] : root.items())            // fastest
-    if (val.is_string()) kept.push_back(val);          // the copy owns the document
+std::vector<qbuem::Value> kept;
+for (const auto &[key, val] : root.items())              // fastest
+    if (val.is_string()) kept.push_back(val);            // the copy owns the document
 for (auto elem : root["scores"].elements()) return elem; // fine as well
 ```
 
@@ -467,8 +468,8 @@ for (auto v : root["scores"].try_as_array<int>()) {
 #include <ranges>
 
 auto high_scores = root["scores"].elements()
-    | std::views::filter([](auto v){ return v.as<int>() >= 90; })
-    | std::views::transform([](auto v){ return v.as<int>(); });
+    | std::views::filter([](const qbuem::Value &v){ return v.as<int>() >= 90; })
+    | std::views::transform([](const qbuem::Value &v){ return v.as<int>(); });
 
 auto max_val = std::ranges::max(root["scores"].as_array<int>());
 ```
@@ -501,7 +502,9 @@ std::string pretty = root.dump(2);  // 2-space indent
 std::string pretty4 = root.dump(4); // 4-space indent
 ```
 
-### `.dump(buffer)` — Append to Existing Buffer (Reuse)
+### `.dump(buffer)` — Into a string that exists
+
+Replaces what is in it. (`write_to` appends.)
 
 ```cpp
 std::string buf;
@@ -509,7 +512,7 @@ buf.reserve(1024);
 
 for (int i = 0; i < 1'000'000; ++i) {
     root["counter"] = i;
-    root.dump(buf);   // zero extra allocation after first call
+    root.dump(buf);   // no allocation once buf is large enough
     send(buf);
 }
 ```
@@ -535,6 +538,7 @@ Every `value` below may be of any type that `write()` takes, or another `Value`,
 | `v.merge_patch(text)` | JSON Merge Patch (RFC 7396): recursive, `null` removes |
 | `v.patch(text)` | JSON Patch (RFC 6902): all operations, or `false` and no change |
 
+<!-- example: struct User { std::string name; } user; -->
 ```cpp
 auto root = qbuem::parse(doc, R"({"id":1,"tags":["a"]})");
 root["id"] = 99;
@@ -553,9 +557,10 @@ index past the end throw `std::runtime_error`; text that is not JSON throws `qbu
 
 ## 🔴 `Value` — Comparing and printing
 
+<!-- example: qbuem::Value a, b; -->
 ```cpp
-if (root["type"] == "order") …        // false, not an error, if it is a number or missing
-if (a == b) …                         // two documents: same meaning, whatever the order of members
+bool order = root["type"] == "order"; // false, not an error, if it is a number or missing
+bool same = a == b;                   // two documents: same meaning, whatever the order of members
 std::cout << root["tags"];            // JSON text
 ```
 
@@ -563,7 +568,7 @@ std::cout << root["tags"];            // JSON text
 
 ## 🟣 `SafeValue` — Monadic Chain
 
-`SafeValue` is created via `.get()` on any `Value`. It **never throws** under any circumstances.
+`.get()` on a `Value` gives a `SafeValue`. Missing members and wrong types do not throw; `value_or` or `|` gives the default.
 
 ```cpp
 // Object traversal
@@ -632,7 +637,7 @@ std::string pretty = qbuem::write(user, 2); // pretty print
 **Rules:**
 - Missing JSON fields keep their C++ **default values** (not an error)
 - JSON `null` on a non-optional field is **silently skipped**
-- Extra JSON fields not in the struct are **ignored**
+- Extra JSON fields not in the struct are **skipped**, but checked to be valid JSON
 - Supports up to **32 fields** per struct (see [Large Structs](#large-structs-32-fields) below)
 - Works **recursively** for nested structs
 
@@ -640,125 +645,33 @@ std::string pretty = qbuem::write(user, 2); // pretty print
 
 ## 🟣 Large Structs (> 32 fields) {#large-structs-32-fields}
 
-`QBUEM_JSON_FIELDS` is a variadic macro and supports a maximum of **32 fields**. For structs with more fields, define `from_qbuem_json` / `to_qbuem_json` / `append_qbuem_json` free functions manually in the **same namespace** as the struct. This is the same ADL hook mechanism that the macro generates — just written by hand.
+With or without the macro, a struct can have up to **32 members**. If you can, nest structs. If the JSON has to stay flat, write
+the two functions that the library looks for, in the **same namespace** as the struct:
 
 ```cpp
-struct BigOrder {
-    uint64_t    id;
-    std::string symbol;
-    double      price;
-    double      qty;
-    double      filled_qty;
-    int         side;          // 0=buy, 1=sell
-    int         type;          // 0=limit, 1=market
-    int         status;
-    std::string client_id;
-    std::string exchange_id;
-    int64_t     created_at;
-    int64_t     updated_at;
-    double      fee;
-    std::string fee_asset;
-    bool        reduce_only;
-    bool        post_only;
-    std::string time_in_force; // 33rd field — macro limit exceeded
+struct Sensors {                          // imagine 40 of them
+    double t01 = 0, t02 = 0, t03 = 0;
 };
 
-inline void from_qbuem_json(const qbuem::json::Value& v, BigOrder& o) {
-    qbuem::json::detail::from_json_field(v, "id",           o.id);
-    qbuem::json::detail::from_json_field(v, "symbol",       o.symbol);
-    qbuem::json::detail::from_json_field(v, "price",        o.price);
-    qbuem::json::detail::from_json_field(v, "qty",          o.qty);
-    qbuem::json::detail::from_json_field(v, "filled_qty",   o.filled_qty);
-    qbuem::json::detail::from_json_field(v, "side",         o.side);
-    qbuem::json::detail::from_json_field(v, "type",         o.type);
-    qbuem::json::detail::from_json_field(v, "status",       o.status);
-    qbuem::json::detail::from_json_field(v, "client_id",    o.client_id);
-    qbuem::json::detail::from_json_field(v, "exchange_id",  o.exchange_id);
-    qbuem::json::detail::from_json_field(v, "created_at",   o.created_at);
-    qbuem::json::detail::from_json_field(v, "updated_at",   o.updated_at);
-    qbuem::json::detail::from_json_field(v, "fee",          o.fee);
-    qbuem::json::detail::from_json_field(v, "fee_asset",    o.fee_asset);
-    qbuem::json::detail::from_json_field(v, "reduce_only",  o.reduce_only);
-    qbuem::json::detail::from_json_field(v, "post_only",    o.post_only);
-    qbuem::json::detail::from_json_field(v, "time_in_force",o.time_in_force);
+inline void from_qbuem_json(const qbuem::Value &v, Sensors &s) {
+    s.t01 = v["t01"] | s.t01;             // a default instead of an error
+    s.t02 = v["t02"] | s.t02;
+    s.t03 = v["t03"].as<double>();        // an error if it is missing
 }
 
-inline void to_qbuem_json(qbuem::json::Value& v, const BigOrder& o) {
-    qbuem::json::detail::to_json_field(v, "id",           o.id);
-    qbuem::json::detail::to_json_field(v, "symbol",       o.symbol);
-    qbuem::json::detail::to_json_field(v, "price",        o.price);
-    qbuem::json::detail::to_json_field(v, "qty",          o.qty);
-    qbuem::json::detail::to_json_field(v, "filled_qty",   o.filled_qty);
-    qbuem::json::detail::to_json_field(v, "side",         o.side);
-    qbuem::json::detail::to_json_field(v, "type",         o.type);
-    qbuem::json::detail::to_json_field(v, "status",       o.status);
-    qbuem::json::detail::to_json_field(v, "client_id",    o.client_id);
-    qbuem::json::detail::to_json_field(v, "exchange_id",  o.exchange_id);
-    qbuem::json::detail::to_json_field(v, "created_at",   o.created_at);
-    qbuem::json::detail::to_json_field(v, "updated_at",   o.updated_at);
-    qbuem::json::detail::to_json_field(v, "fee",          o.fee);
-    qbuem::json::detail::to_json_field(v, "fee_asset",    o.fee_asset);
-    qbuem::json::detail::to_json_field(v, "reduce_only",  o.reduce_only);
-    qbuem::json::detail::to_json_field(v, "post_only",    o.post_only);
-    qbuem::json::detail::to_json_field(v, "time_in_force",o.time_in_force);
-}
-
-inline void append_qbuem_json(std::string& out, const BigOrder& o) {
-    out += '{';
-    size_t prev = out.size();
-    qbuem::json::detail::append_json(out, "id",           o.id);
-    qbuem::json::detail::append_json(out, "symbol",       o.symbol);
-    // ... repeat for all fields ...
-    qbuem::json::detail::append_json(out, "time_in_force",o.time_in_force);
-    if (out.size() > prev) out.pop_back(); // remove trailing comma
+inline void append_qbuem_json(std::string &out, const Sensors &s) {
+    out += "{\"t01\":";  qbuem::write_to(out, s.t01);
+    out += ",\"t02\":";  qbuem::write_to(out, s.t02);
+    out += ",\"t03\":";  qbuem::write_to(out, s.t03);
     out += '}';
 }
 ```
 
-**Alternative: split into sub-structs**
+It goes through a document and is slower than a generated reader.
 
-If logically possible, decompose a large struct into smaller nested ones — each with ≤ 32 fields — and use `QBUEM_JSON_FIELDS` on all of them:
+## 🟣 Types of others
 
-```cpp
-struct OrderCore   { uint64_t id; std::string symbol; double price; double qty; /* ... */ };
-struct OrderFlags  { bool reduce_only; bool post_only; std::string time_in_force; /* ... */ };
-struct BigOrder    { OrderCore core; OrderFlags flags; /* ... */ };
-
-QBUEM_JSON_FIELDS(OrderCore,  id, symbol, price, qty, ...)
-QBUEM_JSON_FIELDS(OrderFlags, reduce_only, post_only, time_in_force, ...)
-QBUEM_JSON_FIELDS(BigOrder,   core, flags)
-```
-
-> **Note:** The sub-struct approach changes the JSON shape (fields are now nested under `"core"` / `"flags"`). Use manual ADL hooks when you need to preserve a flat JSON layout.
-
----
-
-## 🟣 ADL Hooks for Third-Party Types
-
-If you cannot modify a struct (e.g., from an external library), define these two functions in the **same namespace** as the type:
-
-```cpp
-namespace glm {
-    // Teach qbuem-json to parse glm::vec3 from a JSON array
-    inline void from_qbuem_json(const qbuem::Value& v, vec3& out) {
-        out.x = v[0].as<float>();
-        out.y = v[1].as<float>();
-        out.z = v[2].as<float>();
-    }
-
-    // Teach qbuem-json to serialize glm::vec3 to a JSON array
-    inline void to_qbuem_json(qbuem::Value& root, const vec3& in) {
-        root = qbuem::Value::array();
-        root.push_back(in.x);
-        root.push_back(in.y);
-        root.push_back(in.z);
-    }
-}
-
-// Now glm::vec3 works natively!
-glm::vec3 pos = qbuem::read<glm::vec3>("[1.0, 2.0, 3.5]");
-std::string json = qbuem::write(pos); // "[1.0,2.0,3.5]"
-```
+The same two functions, in the namespace of the type: [example](/guide/mapping#types-of-others).
 
 ---
 

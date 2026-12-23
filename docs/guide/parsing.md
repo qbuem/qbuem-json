@@ -1,6 +1,7 @@
 # Parsing & Access
 
-qbuem-json uses a **Tape DOM model** — it parses into a flat tape in a single pass, and you access values on demand. It's designed to be both fast and easy to use.
+For JSON whose shape you do not know. If you know it, [a struct](./mapping) is faster and shorter.
+`parse` checks the text and builds [one flat array](/theory/architecture); values are converted when you ask for them.
 
 ## 🚀 Quick Start
 
@@ -31,7 +32,8 @@ qbuem::Value root = qbuem::parse(doc, R"({"key": "value"})");
 ```
 
 > [!IMPORTANT]
-> `Document` must **outlive** all `Value` objects derived from it. Values are lightweight 16-byte handles pointing into the document's tape.
+> The **text** must outlive the document and all of its values: nothing is copied. The `Document` itself need not; each
+> `Value` keeps it alive.
 
 ### `qbuem::parse_reuse(doc, json)` — Explicit Reuse for Hot Loops
 
@@ -39,14 +41,12 @@ For high-frequency parsing (e.g., JSON streams), use `qbuem::parse_reuse()` on t
 
 ```cpp
 qbuem::Document doc;
-doc.reserve(4 * 1024); // optional: pre-warm to avoid first-parse realloc
+doc.reserve(4 * 1024); // optional: for texts of up to 4 KB
 std::string line;
 
-while (std::getline(socket_stream, line)) {
-    // Re-uses the previously allocated tape capacity — zero extra malloc
-    qbuem::Value root = qbuem::parse_reuse(doc, line);
-    if (!root.is_valid()) continue;
-    process(root);
+while (std::getline(std::cin, line)) {
+    qbuem::Value root = qbuem::parse_reuse(doc, line);   // the memory is there already
+    process(root["event"] | "");
 }
 ```
 
@@ -62,7 +62,7 @@ try {
     qbuem::Document doc;
     auto root = qbuem::parse_strict(doc, "[1, 2,]"); // throws!
 } catch (const qbuem::parse_error& e) {
-    // "RFC 8259 violation at offset 6: trailing comma in array"
+    // "RFC 8259 violation at line 1 column 6 (byte offset 5): trailing comma in array"
     std::cerr << e.what() << " (byte " << e.offset() << ")\n";
 }
 ```
@@ -76,21 +76,14 @@ try {
 
 Accepts what `parse` accepted up to 1.16: trailing or missing commas, leading zeros, control characters in strings, text after the value, malformed UTF-8. The result is a best effort and it still throws `qbuem::parse_error` when nothing sensible can be read. Do not use it for untrusted input that another JSON parser also reads: the two may disagree. To get this behaviour everywhere, define [`QBUEM_JSON_RELAXED`](/guide/compile-time) for the whole program.
 
-### `qbuem::read<T>(json)` — Deserialize via Tape-DOM
+### `qbuem::read<T>(json)` and `qbuem::fuse<T>(json)`
 
-The standard way to map JSON to types. It first builds a Tape (SIMD) and then maps it to your type `T`. Excellent for large files and general purpose use.
+Straight into your own type, without a document. `read` throws if a value has the wrong type; `fuse` keeps the default of that
+member. See [Object Mapping](./mapping).
 
 ```cpp
+struct User { std::string name; int age = 0; };
 auto user = qbuem::read<User>(R"({"name": "Alice", "age": 30})");
-```
-
-### `qbuem::fuse<T>(json)` — Direct Fusion (Nexus Engine)
-
-The **lowest-latency** way to parse. It bypasses the Tape entirely and streams JSON directly into your struct. Register the struct with `QBUEM_JSON_FIELDS` for the macro's `O(1)` compile-time `switch` dispatch — or, on GCC/Clang, skip the macro entirely: a plain aggregate (incl. generic and nested) fuses [macro-free](/guide/mapping#macro-free-mapping-aggregate-reflection) via reflection, at a small dispatch cost on very wide structs.
-
-```cpp
-// 0.0 Tape Allocation. O(1) Perfect Hash Dispatch.
-auto user = qbuem::fuse<User>(R"({"name": "Alice", "age": 30})");
 ```
 
 ---
@@ -110,7 +103,7 @@ double  score  = root["score"].as<double>();
 std::string tag = root["tag"].as<std::string>();
 bool    active = root["active"].as<bool>();
 
-// Zero-copy string view (valid as long as doc is alive)
+// Without a copy: valid as long as the text is
 std::string_view sv = root["tag"].as<std::string_view>();
 ```
 
@@ -259,16 +252,15 @@ std::string mode = root.value("mode", std::string{"default"});
 ### Duplicate keys
 
 RFC 8259 says object names *should* (not *must*) be unique, so duplicates are
-valid JSON and both engines accept them. The resolution is **deterministic but
-differs by engine**:
+valid JSON and accepted. Which one counts **depends on the function**:
 
-| Engine | API | Duplicate resolution |
+| | API | Which one |
 | :--- | :--- | :--- |
 | DOM | `root["k"]`, `read<T>` | **first**-wins (returns the first occurrence) |
-| Nexus | `fuse<T>` | **last**-wins (overwrites the field, matching JS/Python/Go) |
+| Struct | `fuse<T>`, `fuse_strict<T>` | **last**-wins, as in JavaScript, Python and Go |
 
 If duplicate keys carry security meaning in untrusted input, reject or
-canonicalize upstream — do not rely on cross-engine agreement.
+canonicalize them first.
 
 ---
 
@@ -315,13 +307,13 @@ auto scores = root["scores"].elements();
 
 // Filter + transform pipeline
 auto high_scores = scores
-    | std::views::filter([](auto v){ return v.as<int>() >= 90; })
-    | std::views::transform([](auto v){ return v.as<int>(); });
+    | std::views::filter([](const qbuem::Value &v){ return v.as<int>() >= 90; })
+    | std::views::transform([](const qbuem::Value &v){ return v.as<int>(); });
 
 for (int s : high_scores) std::cout << s << " ";  // 95 100
 
 // Algorithm
-auto max_it = std::ranges::max_element(scores, {}, [](auto v){ return v.as<int>(); });
+const auto max_it = std::ranges::max_element(scores, {}, [](const qbuem::Value &v){ return v.as<int>(); });
 std::cout << "Best: " << max_it->as<int>() << "\n";  // 100
 ```
 
@@ -355,6 +347,7 @@ recursive descent, slices), use JSONPath below.
 query selects, in document order:
 
 ```cpp
+std::string store_json = R"({"store":{"book":[{"title":"A","author":"B","price":8.5}]},"nums":[1,2,3]})";
 auto root = qbuem::parse(doc, store_json);
 
 qbuem::query(root, "$.store.book[0].title");   // a single title
@@ -397,7 +390,7 @@ so keep the document alive.
 event for each node — for **transcoding, inspection, or folds** without
 navigating the DOM by hand. Derive a handler from `qbuem::sax_handler` and
 override only the events you want (the rest default to no-ops); dispatch is static
-(no virtuals → zero overhead). Return `false` from any event to **abort** the walk.
+(no virtual functions). Return `false` from any event to **abort** the walk.
 
 ```cpp
 struct PriceSum : qbuem::sax_handler {
@@ -414,7 +407,7 @@ qbuem::sax_parse(json, h);     // parse + visit in one call
 std::cout << h.total << '\n';
 ```
 
-This is an event walk over the proven tape parser — **not** a second streaming
+This is an event walk over the document — **not** a second streaming
 parser. For data larger than RAM, use [NDJSON](/guide/serialization#ndjson-json-lines)
 (`read_lines`). String/key values are the raw on-the-wire slice (zero-copy),
 matching `as<std::string_view>()`.
@@ -423,24 +416,20 @@ matching `as<std::string_view>()`.
 
 ## ⚠️ Common Pitfalls
 
-### 1. Doc Must Outlive Values
+### 1. The text must outlive the values
 
 ```cpp
-// ❌ WRONG — doc is destroyed before root is used
+// ❌ WRONG — text is destroyed, and root refers to it
 qbuem::Value bad_parse() {
     qbuem::Document doc;
-    return qbuem::parse(doc, R"({"x": 1})");
-} // doc destroyed here → dangling pointer!
+    std::string text = R"({"x": 1})";
+    return qbuem::parse(doc, text);
+}
 
-// ✅ CORRECT — keep them together
-struct ParseResult {
+// ✅ CORRECT — the caller owns the text. The Value keeps the document.
+qbuem::Value good_parse(std::string_view text) {
     qbuem::Document doc;
-    qbuem::Value root;
-};
-ParseResult good_parse(std::string_view json) {
-    ParseResult r;
-    r.root = qbuem::parse(r.doc, json);
-    return r;
+    return qbuem::parse(doc, text);
 }
 ```
 
@@ -474,7 +463,7 @@ auto tags = root.get("tags");   // SafeValue — may be absent
 size_t n = tags->size();
 
 // ✅ Returns 0 safely when absent
-size_t n = tags.size();
+size_t count = tags.size();
 bool   b = tags.empty();
 ```
 

@@ -14,7 +14,7 @@ RapidJSON was checked by running it (master `24b5e7a`, default settings, `-O2`).
 | Malformed UTF-8 | accepted unless you pass `kParseValidateEncodingFlag` | parse error with line and column |
 | Doubles with 17 digits | 13 % of our 200,000 samples were not the nearest double, unless you pass `kParseFullPrecisionFlag` | always the nearest double |
 | `a = b` | **moves**: `b` is null afterwards | copies |
-| Adding a member | needs the document's allocator, and strings need it as well | `root.insert("k", v)` |
+| Adding a member | needs the document's allocator, and strings need it as well | `root.set("k", v)` |
 | Memory for the parsed `canada.json` (2.3 MB) | 4.0 MB | 1.8 MB, plus the input text, which you keep |
 
 The RapidJSON column is not a list of bugs: checks are left out on purpose, for speed.
@@ -48,7 +48,7 @@ A field that is not in the JSON keeps its default. To reject that instead, use
 | Members | `for (auto &m : d.GetObject())` | `for (const auto &[key, val] : root.items())` |
 | Array | `for (auto &v : d["a"].GetArray())` | `for (const auto &v : root["a"].elements())` |
 | Change | `d["n"].SetInt(5)` | `root["n"] = 5` |
-| Add | `d.AddMember("k", 1, d.GetAllocator())` | `root.insert("k", 1)` |
+| Add | `d.AddMember("k", 1, d.GetAllocator())` | `root.set("k", 1)`, or `insert` without looking for the key |
 | Append | `d["a"].PushBack(1, d.GetAllocator())` | `root["a"].push_back(1)` |
 | Remove | `d.RemoveMember("k")` | `root.erase("k")` |
 | Write | `StringBuffer` + `Writer` + `Accept` | `root.dump()` |
@@ -65,8 +65,7 @@ A field that is not in the JSON keeps its default. To reject that instead, use
   instead of calling `a[i]` for every `i`. RapidJSON arrays do have constant-time access.
 - **Each document reserves eight times the input size in address space** for the tape and
   uses only what it needs. This matters under a hard `ulimit -v`.
-- `insert` does not look for an existing member, like `AddMember`. Assign, or `erase` first.
-- A container that you have just inserted is text to the document. Build it completely,
-  then insert it; edits made through `root["new"]` afterwards are lost.
+- `insert` does not look for an existing member, like `AddMember`. `set` does.
+- `root["new"] = 1` throws if there is no such member. `set` adds it.
 - There is no in-situ parsing, no custom character type and no Windows support. If you
   need one of these, stay with RapidJSON.

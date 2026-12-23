@@ -1,23 +1,27 @@
 # Introduction
 
-qbuem-json is a C++20 JSON library built around two parsing engines: a tape-based DOM engine and a zero-tape struct mapping engine (Nexus). Both ship in a single header with no dependencies.
+qbuem-json reads and writes JSON in C++20. It is one header without dependencies, and there are two ways to use it.
 
----
+**You know the shape.** Then a struct is all you need. The text goes straight into its members, and out of them again:
 
-## Two engines, one header
+```cpp
+struct User { int64_t id = 0; std::string name; };
+User user = qbuem::read<User>(json);
+std::string text = qbuem::write(user);
+```
 
-**DOM engine (`qbuem::parse`)** builds a flat tape of nodes in a single pass. No pointer chasing, no tree allocation — the output is a contiguous array you can traverse or mutate.
-
-**Nexus engine (`qbuem::read<T>`, `qbuem::fuse<T>`)** skips the tape entirely. It maps JSON keys directly to struct fields using compile-time key hashes — raw little-endian bytes for short keys, FNV-1a for long ones — writing each value into the struct as it's encountered. No intermediate representation, no second pass.
+**You do not.** Then `parse` makes a document to look around in, change and write again:
 
 ```cpp
 qbuem::Document doc;
-auto root = qbuem::parse(doc, json);    // DOM: tape → Value cursor
-
-User u = qbuem::fuse<User>(json);       // Nexus: stream → struct, no tape
+auto root = qbuem::parse(doc, json);
+std::string name = root["user"]["name"] | "nobody";
+root.set("seen", true);
+std::string text = root.dump();
 ```
 
-The two engines handle different shapes of work. DOM is the right choice when the schema isn't known at compile time, or when you need to inspect, mutate, or partially traverse arbitrary JSON. Nexus is right when you have a fixed struct and want it filled as fast as possible.
+The first one is faster, shorter, and the compiler checks the names. How they work: [into the struct](/theory/nexus-fusion),
+[the document](/theory/architecture).
 
 ---
 
@@ -30,7 +34,7 @@ The two engines handle different shapes of work. DOM is the right choice when th
 - CBOR (RFC 8949) binary codec from the same struct registration — cross-language
 - Macro-free struct mapping for plain aggregates; `read_strict` for required-field enforcement
 
-[Benchmarks](/guide/benchmarks) shows where it wins and where another library is the better choice.
+[When to use it](/guide/when-to-use) says what it is good at, and for what another library is the better choice.
 If you use RapidJSON today, see [Coming from RapidJSON](/guide/from-rapidjson).
 
 [Getting Started](/guide/getting-started) has the install step and first example.

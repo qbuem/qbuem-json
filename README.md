@@ -35,7 +35,7 @@
   <!-- Testing -->
   <p>
     <a href="https://qbuem.com/qbuem-json/guide/correctness"><img src="https://img.shields.io/badge/tests-over%20700-brightgreen" alt="over 700 tests"></a>
-    <a href="https://qbuem.com/qbuem-json/guide/correctness#fuzz-testing"><img src="https://img.shields.io/badge/fuzz-20%20libFuzzer%20targets-orange" alt="20 libFuzzer targets"></a>
+    <a href="https://qbuem.com/qbuem-json/guide/correctness#fuzzing"><img src="https://img.shields.io/badge/fuzz-21%20libFuzzer%20targets-orange" alt="21 libFuzzer targets"></a>
     <a href="https://qbuem.com/qbuem-json/guide/correctness#jsontestsuite-conformance"><img src="https://img.shields.io/badge/JSONTestSuite-100%25%20(283%2F283)-brightgreen" alt="JSONTestSuite 100% (283/283 mandatory cases)"></a>
   </p>
 

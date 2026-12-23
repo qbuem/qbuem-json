@@ -1,6 +1,6 @@
 # Getting Started
 
-Integrating qbuem-json into your project is designed to be effortless.
+One header, C++20, Linux or macOS.
 
 ## 📦 Installation
 
@@ -12,7 +12,7 @@ No CMake required — just copy the header.
 
 ```bash
 # Grab the header directly
-wget https://raw.githubusercontent.com/qbuem/qbuem-json/main/include/qbuem_json/qbuem_json.hpp
+wget https://raw.githubusercontent.com/qbuem/qbuem-json/v2.0.0/include/qbuem_json/qbuem_json.hpp
 # or: cp include/qbuem_json/qbuem_json.hpp /your/project/include/
 ```
 
@@ -40,7 +40,7 @@ include(FetchContent)
 FetchContent_Declare(
     qbuem_json
     GIT_REPOSITORY https://github.com/qbuem/qbuem-json
-    GIT_TAG        main
+    GIT_TAG        v2.0.0
 )
 FetchContent_MakeAvailable(qbuem_json)
 
@@ -94,56 +94,40 @@ find_package(qbuem_json CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE qbuem_json::qbuem_json)
 ```
 
-### 1. Choice of Engines
+## First steps
 
-qbuem-json offers two main ways to parse JSON data:
-
-#### A. qbuem-json DOM — For Flexible Throughput
-Best for general-purpose parsing, large files, or when you need a dynamic DOM.
+### 1. You know the shape: a struct
 
 ```cpp
 #include <qbuem_json/qbuem_json.hpp>
 
-qbuem::Document doc;
-qbuem::Value root = qbuem::parse(doc, json_data);
-auto name = root["name"].as<std::string>();
-```
-
-#### B. qbuem-json Nexus — For Micro-Latency DTOs
-Best for high-frequency objects where every nanosecond counts. It maps JSON **directly** into your struct with **zero intermediate tape**.
-
-```cpp
 struct User {
-    int id;
+    int id = 0;
     std::string name;
+    std::vector<std::string> roles;
 };
-QBUEM_JSON_FIELDS(User, id, name)   // ← outside the struct, at namespace scope
 
-// Zero-Tape Fusion
-User u = qbuem::fuse<User>(json_data);
+User user = qbuem::read<User>(R"({"id":1,"name":"Alice","roles":["admin"]})");
+user.roles.push_back("editor");
+std::string text = qbuem::write(user);   // {"id":1,"name":"Alice","roles":["admin","editor"]}
 ```
 
-### 2. High-Performance Serialization
+Malformed text and wrong types throw; members that are missing keep their default.
 
-Serialize structs directly using the powerful `QBUEM_JSON_FIELDS` macro.
+### 2. You do not: a document
 
 ```cpp
-struct Config {
-    std::string host;
-    int port;
-    bool secure;
-};
+std::string text = R"({"user":{"name":"Alice","age":30}})";
+qbuem::Document doc;
+qbuem::Value root = qbuem::parse(doc, text);        // text has to stay alive
 
-// Registers all fields for automation
-QBUEM_JSON_FIELDS(Config, host, port, secure)
-
-Config cfg{"localhost", 8080, true};
-std::string out = qbuem::write(cfg);
+std::string name = root["user"]["name"].as<std::string>();   // throws if it is no string
+int level = root["user"]["level"] | 1;                       // or a default
+root["user"].set("active", true);
+std::string changed = root.dump();   // {"user":{"name":"Alice","age":30,"active":true}}
 ```
 
-### 3. 🪄 Magic STL Conversions
-
-qbuem-json natively understands standard C++ containers out-of-the-box. No boilerplate, no configuration needed.
+### 3. Standard containers
 
 ```cpp
 std::map<std::string, std::vector<int>> data = {
@@ -168,7 +152,5 @@ auto parsed = qbuem::read<std::map<std::string, std::vector<int>>>(json);
 
 qbuem-json targets **C++20**. Ensure your compiler flags are set accordingly:
 
-- **GCC**: `-std=c++20 -O3 -march=native`
-- **Clang**: `-std=c++20 -O3 -march=native`
-
-For maximum performance on Apple Silicon, use `-mcpu=apple-m1` (or your specific M-series chip).
+`-std=c++20 -O2` or `-O3`. `-march=native` may help on x86-64 and ties the program to processors like yours; without it,
+AVX2 and AVX-512 are still used for long strings where the processor has them.

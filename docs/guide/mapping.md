@@ -1,6 +1,6 @@
 # Type Mapping & Macros
 
-qbuem-json uses a **Zero-Boilerplate Design**. It automatically deduces exactly how your C++ types should be represented in JSON — no configuration, no registration, no code generation step.
+Standard containers and plain structs are read and written as they are. For everything else there is a macro, or functions of your own.
 
 ## 🪄 STL Type Mapping Schema
 
@@ -9,13 +9,17 @@ You don't need to write any conversion code for standard library containers. Jus
 | C++ Type | JSON Schema | Example Input | JSON Output |
 | :--- | :--- | :--- | :--- |
 | **`std::vector<T>`**<br/>`std::list`, `std::deque` | Array `[ ... ]` | `{1, 2, 3}` | `[1,2,3]` |
-| **`std::array<T, N>`** | Fixed Array `[ ... ]` | `{1.0, 2.0}` | `[1.0,2.0]` |
-| **`std::set<T>`**<br/>`std::unordered_set` | Sorted Array | `{3, 1, 2}` | `[1,2,3]` |
+| **`std::array<T, N>`** | Fixed Array `[ ... ]` | `{1.5, 2.0}` | `[1.5,2]` |
+| **`std::set<T>`** | Array, sorted | `{3, 1, 2}` | `[1,2,3]` |
+| **`std::unordered_set<T>`** | Array, in no particular order | `{3, 1, 2}` | `[2,1,3]` |
 | **`std::map<string, T>`**<br/>`std::unordered_map` | Object `{ ... }` | `{{"a", 1}}` | `{"a":1}` |
 | **`std::optional<T>`** | Value or `null` | `std::nullopt` | `null` |
 | **`std::tuple<T...>`** | Heterogeneous Array | `{1, "A", true}` | `[1,"A",true]` |
 | **`std::pair<T1, T2>`** | 2-element Array | `{"key", 42}` | `["key",42]` |
-| **`std::variant<T...>`** | Dynamic Value Match | `(holds int) 123` | `123` |
+| **`std::string_view`**, `const char*` | String, **write only** | `"text"` | `"text"` |
+
+`std::variant` and pointers have no mapping. A `std::array` that is larger than the JSON array keeps its
+remaining elements; if it is smaller, the rest of the JSON is dropped without an error.
 
 > [!TIP]
 > **This mapping is fully recursive!** A `std::map<std::string, std::vector<std::optional<int>>>` works perfectly out of the box.
@@ -29,38 +33,23 @@ You don't need to write any conversion code for standard library containers. Jus
 
 ---
 
-## 🛠️ Choice of Engines: DOM vs. Nexus
-
-When mapping JSON to custom structs, qbuem-json allows you to choose your performance profile based on your data scale.
-
-### 1. The Standard Path: `qbuem::read<T>` (Tape-DOM)
-Best for **general-purpose bulk data**, large arrays, or when schemas are slightly fluid. It fills most types directly while parsing, and goes through the tape only for types that need it.
+## `read` or `fuse`
 
 ```cpp
-// 1. Build Tape (SIMD)
-// 2. Map to Struct
-User u = qbuem::read<User>(json_str);
+struct User { int64_t id = 0; std::string name; };
+User a = qbuem::read<User>(json);
+User b = qbuem::fuse<User>(json);
 ```
 
-### 2. The Nexus Path: `qbuem::fuse<T>` (Zero-Tape)
-Best for **latency-critical micro-DTOs**. It bypasses the Tape entirely, using **Nexus Fusion** technology to stream JSON directly into your struct members using $O(1)$ perfect-hash dispatch.
-
-```cpp
-// 1. Direct Stream-to-Struct mapping
-// 0.0 Tape Allocation
-User u = qbuem::fuse<User>(json_str);
-```
-
-> [!NOTE]
-> On invalid input `read<T>` / `fuse<T>` throw [`qbuem::parse_error`](/guide/errors#parse-errors)
-> (a `std::runtime_error` with `offset()`). For [duplicate object keys](/guide/parsing#duplicate-keys),
-> `fuse<T>` is **last-wins** (it overwrites the field) while the DOM `read<T>` is first-wins.
+Both read [straight into the struct](/theory/nexus-fusion), at the same speed, and throw `qbuem::parse_error` if the text is not JSON.
+They differ when a value does not fit its member: `read` throws, `fuse` keeps the default and goes on. Use `read` unless you want that.
+[All differences](./nexus-diagnostics#all-cases)
 
 ---
 
 ## ✨ Macro-Free Mapping (Aggregate Reflection)
 
-*(v1.14.0+, GCC/Clang)* For a **plain aggregate** — a struct with public members, no
+For a **plain aggregate** — a struct with public members, no
 user-declared constructors, and no base classes — you don't need any macro at all.
 `qbuem::write` / `read` / `read_strict`, the zero-tape `qbuem::fuse`, and
 `cbor::encode` / `decode` reflect the fields (and recover their **names**, used as
@@ -87,18 +76,17 @@ its own), `std::optional`, and STL containers all work — across every engine a
 | Detail | Behaviour |
 |:---|:---|
 | **Precedence** | A `QBUEM_JSON_FIELDS` / `from_qbuem_json` registration, if present, **always wins** — reflection is a fallback, so this is purely additive. |
-| **When to use the macro instead** | Field **renaming** (`(member, "jsonKey")`), **skip**, non-aggregates (private members / constructors), or `> 32` fields still require `QBUEM_JSON_FIELDS`. |
-| **`fuse<T>` performance** | `fuse<T>` works macro-free for aggregates too (generic and nested). Its key→field routing is a reflected hash-ladder rather than the macro's compile-time `switch`, so for **very wide hot-path structs** the macro (`QBUEM_JSON_FIELDS` / `QBUEM_JSON_FIELDS_TPL`) stays the peak-dispatch path (≈1.5× faster on a realistic DTO; the gap grows with field count). |
-| **Requirements** | Aggregate, default-constructible, ≤ 32 fields. Works for any linkage (incl. anonymous-namespace / function-local types) and non-`constexpr` members (`std::map`, …). |
-| **Why GCC/Clang only** | Field names are recovered from `__PRETTY_FUNCTION__`. The library is GCC/Clang-only by design, so this needs no MSVC fallback — the no-Windows scope *enables* the feature rather than limiting it. |
+| **When to use the macro instead** | To rename a member (`(member, "jsonKey")`), to leave one out, or for types with constructors, private members or base classes. |
+| **Requirements** | Aggregate, can be created with `T{}`, at most 32 members. Local types and members such as `std::map` are fine. With more members, nest structs or write [the functions yourself](/api/#large-structs-32-fields). |
+| **Why GCC/Clang only** | The names of the members come from `__PRETTY_FUNCTION__`. |
 
-## ✅ Validating request DTOs
+## ✅ Validating request DTOs {#validating-request-dtos}
 
 At an API boundary you parse untrusted JSON into a DTO and then must validate it.
 qbuem-json splits this into two layers — it owns the part that can't be done after
 the fact, and leaves business rules to a couple of explicit lines.
 
-**Required fields — `read_strict<T>` *(v1.15.0+)*.** Plain `read<T>` is lenient: a
+**Required fields — `read_strict<T>`.** Plain `read<T>` is lenient: a
 missing field is silently left default-constructed, so after deserializing you
 can't tell whether `age == 0` means "they sent 0" or "they sent nothing". That
 gap can't be closed in handler code. `read_strict<T>` closes it — a missing
@@ -131,17 +119,18 @@ language tends to balloon (regex, cross-field rules, error aggregation, i18n). I
 you want that, reach for a dedicated validator (reflect-cpp, a JSON Schema
 library). The idiomatic pattern:
 
+<!-- example: struct CreateUserReq { std::string email; int age = 0; }; int bad_request(const char *); -->
 ```cpp
 auto req = qbuem::read_strict<CreateUserReq>(body);
-if (req.age < 0 || req.age > 150)      return bad_request("age out of range");
-if (req.email.find('@') == npos)       return bad_request("email malformed");
+if (req.age < 0 || req.age > 150)               return bad_request("age out of range");
+if (req.email.find('@') == std::string::npos)   return bad_request("email malformed");
 // ... use req
 ```
 
 ## 🏗️ Direct Struct Mapping with `QBUEM_JSON_FIELDS`
 
-For your own types — or whenever you need renaming, skip, the `fuse<T>` fast path, or
-more than 32 fields — the `QBUEM_JSON_FIELDS` macro auto-generates optimized metadata used by both engines. It **must** be placed **outside** the struct definition, at namespace scope.
+For renaming or leaving out members, and for types with constructors or private members, there is the
+`QBUEM_JSON_FIELDS` macro. It takes up to 32 members, and it is as fast as going without. It **must** be placed **outside** the struct definition, at namespace scope.
 
 ```cpp
 struct Address {
@@ -166,13 +155,6 @@ QBUEM_JSON_FIELDS(User, id, username, address, tags, score, active)
 `QBUEM_JSON_FIELDS` expands to **free function** definitions (`from_qbuem_json`, `to_qbuem_json`, etc.). Placing it **inside** a struct body turns those into member functions, which breaks Argument-Dependent Lookup (ADL) — `qbuem::read<T>()` and `qbuem::write()` rely on ADL to find the free functions and **will not compile** if they are members.
 
 ```cpp
-// ❌ WRONG — inside struct body → member functions → ADL breaks
-struct User {
-    int id;
-    std::string name;
-    QBUEM_JSON_FIELDS(User, id, name)   // compile error: no matching read/write
-};
-
 // ✅ CORRECT — outside struct, at namespace scope
 struct User {
     int id;
@@ -181,15 +163,6 @@ struct User {
 QBUEM_JSON_FIELDS(User, id, name)       // free functions generated → ADL works
 ```
 :::
-
-> [!IMPORTANT]
-> To use `qbuem::fuse<T>`, the struct **must** be registered with `QBUEM_JSON_FIELDS` and use C++20 standard layout types where possible for maximum speed.
-
-### Performance Tip: Perfect Hash Dispatch
-Unlike other libraries that use runtime string comparisons, `QBUEM_JSON_FIELDS` computes **FNV-1a hashes at compile-time**. Whether your struct has 3 fields or 30, field lookup is always $O(1)$.
-
-> [!NOTE]
-> `QBUEM_JSON_FIELDS` now supports up to **32 fields** per struct. For larger structures, see the manual ADL hooks section below.
 
 ### Generic (template) types: `QBUEM_JSON_FIELDS_TPL` {#generic-template-types}
 
@@ -205,16 +178,16 @@ struct Pair { A a; B b; };
 QBUEM_JSON_FIELDS_TPL((typename A, typename B), (Pair<A, B>), a, b)
 ```
 
+<!-- example: template <typename T> struct Box { T v; int tag; }; QBUEM_JSON_FIELDS_TPL((typename T), (Box<T>), v, tag) -->
 ```cpp
 auto bytes = qbuem::cbor::encode(Box<int>{42, 7});      // works…
 auto a     = qbuem::read<Box<std::string>>(json);        // …for every instantiation
-auto f     = qbuem::fuse<Box<double>>(json);             // including the zero-tape engine
+auto f     = qbuem::fuse<Box<double>>(json);             // fuse as well
 ```
 
 It emits the same ADL surface as `QBUEM_JSON_FIELDS` (DOM `read`/`write`, Nexus `fuse`, FastWriter, and [CBOR](./cbor) `encode`/`decode`) but as **function templates**, so ADL resolves them for any instantiation. Nesting works too — `Envelope<Box<int>>`, `std::vector<Box<int>>`, etc.
 
-> [!NOTE] Zero runtime overhead
-> `QBUEM_JSON_FIELDS_TPL` is a **compile-time convenience only**. The compiler instantiates the templates to byte-for-byte the same code path as a concrete `QBUEM_JSON_FIELDS` registration. Measured on a structurally-identical 7-field type (concrete vs. template instantiation, same payload), encode/decode/`fuse` latency matched within noise (≤0.5 %) and the produced wire bytes were identical across both JSON and CBOR. See [Benchmarks → Generic types](./benchmarks#generic-types-zero-overhead).
+There is no cost at run time: the compiler generates the same functions as for a type that is registered by itself.
 
 ::: warning
 - Like `QBUEM_JSON_FIELDS`, invoke it at **namespace scope** in the same namespace as the template (ADL).
@@ -282,8 +255,7 @@ qbuem::cbor::encode(Color::Red);            // CBOR text "Red"
 ```
 
 It round-trips by name across JSON, `fuse`, and CBOR. On read, an unknown name
-leaves the field at its default (DOM) or throws `qbuem::parse_error` (CBOR /
-strict `fuse`). The names are the C++ enumerator identifiers; for custom wire
+leaves the field at its default (`read`, `fuse`) or throws (`fuse_strict`, CBOR). The names are the C++ enumerator identifiers; for custom wire
 strings, define the two ADL hooks yourself (`qbuem_enum_to_string(E)` and
 `qbuem_enum_from_string(std::string_view, E&)`).
 
@@ -366,80 +338,41 @@ reproduces `B`.
 
 ---
 
-## 🔌 Advanced: ADL & Custom Hooks (Nexus Engine)
+## 🔧 Types of others {#types-of-others}
 
-If you need to support third-party types that cannot be modified with macros, or if your struct exceeds 32 fields, you can manually implement the **ADL Hooks**.
-
-The Nexus Engine (`qbuem::fuse`) specifically looks for `nexus_pulse` via Argument-Dependent Lookup.
+A type from another library needs two functions in **its namespace**: one that takes it from a parsed value, and one that writes it.
 
 ```cpp
-// Manual Nexus Hook for a 3rd party type
-namespace third_party {
-    struct Custom { int x; };
-
-    inline void nexus_pulse(std::string_view key, const char*& p, const char* end, Custom& obj) {
-        // Same key hash the macro uses: fast_key_hash at runtime,
-        // fast_key_hash_ce (consteval) for the case labels. After a hash
-        // match, verify the raw bytes — exactly as the generated dispatch
-        // does — so a hash collision can never mis-route a field.
-        switch (qbuem::json::detail::fast_key_hash(key)) {
-            case qbuem::json::detail::fast_key_hash_ce("x"):
-                if (key == "x")
-                    qbuem::json::detail::from_json_direct(p, end, obj.x);
-                else
-                    qbuem::json::detail::skip_direct(p, end);
-                break;
-            default:
-                qbuem::json::detail::skip_direct(p, end);
-                break;
-        }
-    }
+namespace geo {                                     // not yours
+    class Point {
+    public:
+        Point() = default;
+        Point(double x, double y) : x_(x), y_(y) {}
+        double x() const { return x_; }
+        double y() const { return y_; }
+    private:
+        double x_ = 0, y_ = 0;
+    };
 }
-```
 
-By defining `nexus_pulse` in the same namespace as your type, `qbuem::fuse<T>` will automatically use it for direct, zero-tape mapping. 
-
----
-
-## 🔧 Third-Party Types via ADL (DOM Engine)
-
-If you **cannot** modify a struct (e.g., from a library like `glm`), define Argument-Dependent Lookup (ADL) functions in the **same namespace** as the type:
-
-```cpp
-#include <glm/vec3.hpp>
-
-namespace glm {
-
-    // Teach qbuem-json how to parse glm::vec3 from [x, y, z]
-    inline void from_qbuem_json(const qbuem::Value& v, vec3& out) {
-        out.x = v[0u].as<float>();
-        out.y = v[1u].as<float>();
-        out.z = v[2u].as<float>();
+namespace geo {                                     // yours: [x, y]
+    inline void from_qbuem_json(const qbuem::Value &v, Point &p) {
+        const auto xy = v.as<std::array<double, 2>>();
+        p = Point(xy[0], xy[1]);
     }
-
-    // Teach qbuem-json how to serialize glm::vec3 to [x, y, z]
-    inline void to_qbuem_json(qbuem::Value& root, const vec3& in) {
-        root = qbuem::Value::array();
-        root.push_back(qbuem::Value(in.x));
-        root.push_back(qbuem::Value(in.y));
-        root.push_back(qbuem::Value(in.z));
+    inline void append_qbuem_json(std::string &out, const Point &p) {
+        qbuem::write_to(out, std::array{p.x(), p.y()});
     }
 }
 
-// Now glm::vec3 works with qbuem-json natively!
-glm::vec3 pos = qbuem::read<glm::vec3>("[1.0, 2.0, 3.5]");
-std::string json = qbuem::write(pos);  // "[1.0,2.0,3.5]"
+struct Stop { std::string name; geo::Point at; };   // used like any other member
+
+Stop stop = qbuem::read<Stop>(R"({"name":"Center","at":[127.03,37.5]})");
+std::string text = qbuem::write(stop);              // {"name":"Center","at":[127.03,37.5]}
 ```
 
-This also works for nested structs containing third-party types:
-
-```cpp
-struct Transform {
-    glm::vec3 position;
-    glm::vec3 rotation;
-};
-QBUEM_JSON_FIELDS(Transform, position, rotation)  // glm::vec3 is automatically handled!
-```
+It works in `read`, `fuse` and `write`. The function takes a `Value`, so the text goes through a document,
+and that is slower: only this member with `fuse`, all of it with `read`. CBOR does not use these functions.
 
 ---
 

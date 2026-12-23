@@ -793,6 +793,24 @@ public:
     if (state_) state_->share();
   }
 
+  /// Allocates the memory for a text of |bytes| bytes now, so that not even the first
+  /// parse() has to. What is parsed already stays.
+  void reserve(size_t bytes) {
+    if (!state_) state_ = new DocumentState(), state_->ref();
+    TapeArena &tape = state_->tape;
+    if (bytes > 0xFFFFFFFFu) bytes = 0xFFFFFFFFu; // the longest text
+    if (tape.base && static_cast<size_t>(tape.cap - tape.base) >= bytes + 64) return;
+    TapeArena bigger;
+    bigger.reserve(bytes + 64);
+    if (const size_t n = tape.size()) {
+      ::std::memcpy(static_cast<void *>(bigger.base), tape.base, (n + 2) * sizeof(TapeNode));
+      bigger.head += n;
+    } else {
+      bigger.close();
+    }
+    tape = ::std::move(bigger);
+  }
+
   // Handle accessors
   DocumentState *state() const { return state_; }
   const char *data() const { return state_ ? state_->source.data() : nullptr; }
@@ -8460,6 +8478,7 @@ public:
     auto r = as<T>();
     return r ? *r : def;
   }
+  std::string value_or(const char *def) const { return *this | def; }
 
   // dump() — "null" when absent
   std::string dump() const { return has_ ? val_.dump() : "null"; }
@@ -10024,8 +10043,11 @@ template <typename W, typename T> void append_json(W &out, const T &in) {
       FastWriter w(out);
       append_json(w, in);
     }
-  } else if constexpr (std::is_same_v<T, const char *>) {
+  } else if constexpr (std::is_same_v<T, const char *> || std::is_same_v<T, char *>) {
     append_json(out, std::string_view(in ? in : ""));
+  } else if constexpr (std::is_same_v<std::remove_all_extents_t<T>, char> &&
+                       std::rank_v<T> == 1) { // a literal: up to its first '\0'
+    append_json(out, std::string_view(in, ::strnlen(in, std::extent_v<T>)));
   } else if constexpr (JsonDetailOptional<T>) {
     if (!in.has_value()) { json_write(out, "null", 4); return; }
     append_json(out, *in);
@@ -11473,6 +11495,7 @@ struct NexusScanner {
 };
 
 template <typename T> void from_json_direct_value_(const char *&p, const char *end, T &out);
+template <typename T> void from_json_part_(::std::string_view json, T &out); // after ReadDocument
 
 // Entry point for one typed value. Compact plain integers, the most common
 // field, are read inline; everything else takes the general reader.
@@ -11572,14 +11595,22 @@ QBUEM_COLD inline const char *peek_json_type(const char *p, const char *end) noe
   }
 }
 
+// The text that fuse_strict() reads in this thread, for the offsets in its messages.
+inline const char *&nexus_text() noexcept {
+  thread_local const char *text = nullptr;
+  return text;
+}
+
 // nexus_type_error: build and throw a runtime_error describing a Nexus type
 // mismatch.  |expected| is the C++ side expectation, |p| points to the
-// offending JSON token, |begin| (may be nullptr) enables byte-offset reporting.
+// offending JSON token, |begin| to the start of the text if known.
 [[noreturn]] QBUEM_COLD inline void nexus_type_error(
     const char *expected, const char *p, const char *end,
     const char *begin = nullptr)
 {
   char buf[160];
+  if (!begin) begin = nexus_text();
+  while (p < end && static_cast<unsigned char>(*p) <= 32) ++p;
   const char *got = peek_json_type(p, end);
   if (begin) {
     const std::ptrdiff_t off = p - begin;
@@ -11611,11 +11642,12 @@ template <typename T> void from_json_direct_value_(const char *&p, const char *e
     }
   } else if constexpr (std::is_enum_v<T>) {
     if constexpr (JsonDetailStringEnum<T>) {
+      const char *start = p;
       std::string tmp;
       from_json_direct(p, end, tmp);  // reuse the std::string token reader
       T e{};
       if (qbuem_enum_from_string(tmp, e)) out = e;
-      else if (nexus_strict_mode()) nexus_type_error("enum", p, end);
+      else if (nexus_strict_mode()) nexus_type_error("known enum name", start, end);
     } else {
       std::underlying_type_t<T> u{};
       from_json_direct(p, end, u);    // reuse the integer reader
@@ -11658,12 +11690,13 @@ template <typename T> void from_json_direct_value_(const char *&p, const char *e
       if (q != digits && q - digits < 19 && v <= max) [[likely]] {
         out = neg ? static_cast<T>(-static_cast<int64_t>(v)) : static_cast<T>(v);
         p = q;
+        if (in_token() && nexus_strict_mode()) nexus_type_error("integer", start, end);
         while (in_token()) ++p;
       } else {
         while (in_token()) ++p;
         auto [_nxt, _ec] = std::from_chars(start, p, out);
-        if (_ec != std::errc{} && nexus_strict_mode())
-          throw std::runtime_error("Nexus: integer parse failed (overflow or unexpected digits)");
+        if ((_ec != std::errc{} || _nxt != p) && nexus_strict_mode())
+          nexus_type_error("integer that fits the field", start, end);
       }
     }
   } else if constexpr (JsonDetailOptional<T>) {
@@ -11869,6 +11902,12 @@ template <typename T> void from_json_direct_value_(const char *&p, const char *e
       if (nexus_strict_mode()) nexus_type_error("array", p, end);
       else skip_direct(p, end);
     }
+  } else if constexpr (HasFromQbuemJson<T>) {
+    // A hand-written from_qbuem_json() takes a Value: parse just this part.
+    detail::ws(p, end);
+    const char *start = p;
+    skip_direct(p, end);
+    from_json_part_(::std::string_view(start, static_cast<size_t>(p - start)), out);
   } else if constexpr (ReflectableAggregate<T>) {
     // Macro-free nested aggregate: recurse via the same streaming fill (its keys
     // route through nexus_reflect_pulse_). Placed AFTER the container branches so
@@ -12597,6 +12636,11 @@ public:
   }
   DocumentView &get() noexcept { return slot_ ? slot_->doc : *own_; }
 };
+
+template <typename T> void from_json_part_(::std::string_view json, T &out) {
+  ReadDocument doc;
+  from_json(parse_reuse(doc.get(), json), out);
+}
 } // namespace json::detail
 
 namespace json::detail {
@@ -12685,6 +12729,8 @@ template <typename T> [[nodiscard]] T fuse_strict(::std::string_view json) {
   }
   // Rejected: the scanner below names the first type mismatch.
   json::detail::nexus_strict_mode() = true;
+  json::detail::nexus_text() = json.data();
+  struct Forget { ~Forget() { json::detail::nexus_text() = nullptr; } } forget;
   try {
     T obj{};
     json::detail::NexusScanner scanner{json.data(), json.data() + json.size(), json.data()};

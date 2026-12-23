@@ -71,6 +71,7 @@ if(NOT QBUEM_JSON_SANITIZE_THREAD AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=th
     add_qbuem_gtest(test_out_of_memory)
 endif()
 add_qbuem_gtest(test_editing)
+add_qbuem_gtest(test_documentation)
 add_qbuem_gtest(test_threads)
 add_qbuem_gtest(test_strict_number)
 add_qbuem_gtest(test_control_char)

@@ -13,6 +13,7 @@ text that reads back as the same value.
 
 Converting an integer to decimal typically looks like this:
 
+<!-- example: unsigned n = 0; char *p = nullptr; -->
 ```cpp
 // Naive — one division per digit
 while (n > 0) {
@@ -191,8 +192,8 @@ the same digits every time.
 qbuem-json's `qj_nc::to_chars(double)` maps non-finite values to JSON-safe strings:
 
 ```cpp
-if (std::isinf(v) || std::isnan(v))  →  writes "null"
--0.0                                  →  writes "0"   (positive zero form)
+qbuem::write(std::numeric_limits<double>::infinity());   // null, and so is NaN
+qbuem::write(-0.0);                                      // -0: the sign is kept
 ```
 
 This is intentional — JSON has no syntax for infinity or NaN, and `null` is the
