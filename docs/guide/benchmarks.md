@@ -15,25 +15,25 @@ read the same values.
 ## Summary
 
 yyjson 0.13.0, simdjson 5.5.0, Glaze 9.1.0, nlohmann/json 3.12.0, RapidJSON master of 2025.
-Machines: Neoverse-N2, Intel Xeon Platinum 8370C, Intel Xeon 6975P-C and AMD EPYC 9V45.
+Machines: Apple M1, Neoverse-N2, Intel Xeon 6975P-C, AMD EPYC 9V45 and AMD EPYC 9V74.
 The range covers all of them and all inputs of the task; more than 1x means that qbuem-json is faster.
 
 | Task | Compared with | Speed of qbuem-json |
 |:---|:---|:---|
-| JSON into structs | Glaze | 1.2x to 1.9x |
-| JSON into structs | RapidJSON DOM, copied by hand | 3.4x to 8.6x |
-| Structs into JSON | Glaze | 1.2x to 2.5x |
-| Structs into JSON | RapidJSON Writer | 2.5x to 6.7x |
-| Reading Korean text | Glaze | 1.3x to 4.2x |
-| Writing long Korean texts | Glaze | **slower**: 0.28x to 0.63x |
-| Writing integers of all lengths | Glaze | **slower**: 0.63x to 0.99x |
-| Doubles with 17 digits, both ways | Glaze | 0.85x to 1.6x |
-| Any JSON, parse | RapidJSON with the same checks | 3.4x to 9.9x |
-| Any JSON, parse | yyjson | 1.0x to 3.0x |
-| Any JSON, parse | simdjson DOM, x86-64 | 0.65x to 2.6x |
+| JSON into structs | Glaze | 1.1x to 1.9x |
+| JSON into structs | RapidJSON DOM, copied by hand | 3.3x to 13.5x |
+| Structs into JSON | Glaze | 1.5x to 2.2x |
+| Structs into JSON | RapidJSON Writer | 2.8x to 6.2x |
+| Reading Korean text | Glaze | 1.4x to 3.3x |
+| Writing long Korean texts | Glaze | **slower**: 0.29x to 0.70x |
+| Writing integers of all lengths | Glaze | 0.63x to 1.8x |
+| Doubles with 17 digits, both ways | Glaze | 0.79x to 2.0x |
+| Any JSON, parse | RapidJSON with the same checks | 3.9x to 9.8x |
+| Any JSON, parse | yyjson | 1.1x to 3.0x |
+| Any JSON, parse | simdjson DOM, x86-64 | 0.64x to 2.5x |
 | Any JSON, parse | simdjson DOM, Arm64 | 1.3x to 2.7x |
 | Any JSON, parse and visit every value | yyjson | 0.61x to 1.0x |
-| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.35x to 0.45x |
+| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.36x to 0.45x |
 
 The full tables of a run are in its [job summary](https://github.com/qbuem/qbuem-json/actions/workflows/compare.yml).
 
@@ -83,14 +83,14 @@ benchmark that table is always in the cache; we use 200 bytes instead and accept
 
 ## CBOR
 
-1270 bytes as CBOR, 1703 as JSON. Neoverse-N2:
+1270 bytes as CBOR, 1703 as JSON. Apple M1:
 
 | Library | Read | Write |
 |:---|---:|---:|
-| qbuem-json | 1580 ns | 608 ns |
-| Glaze | 1576 ns | 848 ns |
-| nlohmann/json | 26030 ns | 12265 ns |
-| qbuem-json, JSON instead of CBOR | 2019 ns | 738 ns |
+| qbuem-json | 1744 ns | 718 ns |
+| Glaze | 1917 ns | 815 ns |
+| nlohmann/json | 24088 ns | 12816 ns |
+| qbuem-json, JSON instead of CBOR | 1767 ns | 677 ns |
 
 Mostly it saves bytes; the gain in time is small.
 
@@ -135,7 +135,7 @@ The bytes written are the same. Use it whenever you have a `Box<T>` / `Message<T
 
 ## Trend on `main`
 
-An older suite runs on every push to `main` and also covers the Python, Go and Rust bindings. Its
+For the Python, Go and Rust packages see [Language Bindings](./bindings). An older suite runs on every push to `main`. Its
 [raw results](https://github.com/qbuem/qbuem-json/blob/main/docs/public/benchmark-results.json) are in
 the repository. Use it to see changes over time; for a comparison of libraries use the
 tables above.

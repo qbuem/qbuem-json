@@ -1,217 +1,209 @@
 # Language Bindings
 
-`qbuem-json` is built on a high-performance C++20 core, but it is designed to be accessible from any language. We provide native wrappers for major ecosystems and a **Stable C API** as the universal foundation.
+The parser is C++, but you do not have to be. There are packages for Python, Go, Rust and JavaScript, and a C
+interface for everything else.
 
----
+| | What it does best | Needs |
+|---|---|---|
+| [**Python**](#python) | `loads` and `dumps` like the `json` module, 2 to 14 times as fast | CPython 3.9 |
+| [**Go**](#go) | `Unmarshal` like `encoding/json`, 1.6 to 4.1 times as fast | Go 1.24, cgo |
+| [**Rust**](#rust) | reads your `serde` types; `Document` without copies | Rust 1.71 |
+| [**JavaScript**](#javascript) | canonical JSON, JSONPath and JSON Patch, which it lacks | WebAssembly |
+| [**C**](#c) | everything: parse, look, change, write | a C compiler |
 
-## 🚀 Official Support Matrix
+Linux and macOS, x86-64 and ARM. Building one from source needs a compiler for C++20.
 
-| Language | Binding Type | Maturity | Primary Use Case |
-| :--- | :--- | :--- | :--- |
-| **C++ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;** | Native (Header-only) | Production | Backend services, low-latency systems, DTO (de)serialization |
-| **C** | Shared Library (ABI) | Production | FFI Foundation, C Applications |
-| **Python** | `nanobind` / `ctypes` | Beta | Data Science, Rapid Prototyping |
-| **Rust** | `cxx` Bridge | Beta | Safe systems programming |
-| **Go** | `cgo` Shim | Alpha | High-speed cloud services |
-| **WebAssembly** | Emscripten / Embind | Beta | Browser & Node (validate, canonicalize, JSONPath) |
+All of them are strict (RFC 8259), decode every escape, keep large integers and say where a mistake is. CI
+compares them with the usual library of the language, on random and on broken input.
 
----
+## Installing them
 
-## 🕸️ WebAssembly (browser & Node)
+The packages of a version are at its [release on GitHub](https://github.com/qbuem/qbuem-json/releases).
 
-`bindings/wasm/` compiles the engine to WebAssembly, exposing the operations
-JavaScript lacks natively — fast RFC 8259 validation, compact/pretty
-re-serialization, **RFC 8785-style canonicalization** (deterministic bytes for
-signing/hashing), and **RFC 9535 JSONPath** queries — all over plain JSON strings.
+| | |
+|---|---|
+| Python | `pip install <file>.whl`, or `pip install "git+https://github.com/qbuem/qbuem-json#subdirectory=bindings/python"` |
+| Go | `go get github.com/qbuem/qbuem-json/bindings/go/v2` |
+| Rust | `cargo add qbuem-json --git https://github.com/qbuem/qbuem-json` |
+| JavaScript | `npm install <file>.tgz` |
+| C | `cmake -B build -DQBUEM_JSON_BUILD_BINDINGS=ON`, then link `qbuem_json_c` |
 
-```bash
-cd bindings/wasm
-./build.sh            # needs the Emscripten SDK → dist/qbuem_json.mjs + .wasm
-node test/smoke.mjs
+They are not on PyPI, crates.io or npm yet.
+
+## Why they are fast, and where they are not
+
+A call from Go or Rust into C++ takes longer than reading a small number. So there is only one: the C++ side
+checks the whole text and writes a list of what is where into memory that belongs to the *caller*. Your language
+reads that list itself. There is nothing to free, and nothing that could be used after it was freed.
+
+The time that is left is mostly spent on making the strings, lists and structs of your language. That part is
+the same for every library, so do not expect wonders there. The gain is largest where few of them are made: if you
+read one field of a large text.
+
+**Python 3.14.** How many times as fast as the others, x86-64 / ARM. Above 1 we are faster:
+
+| | than `json` | than orjson |
+|:---|---:|---:|
+| `loads`, 1000 objects (150 kB) | **1.8x** / **1.8x** | 0.93x / 0.87x |
+| `loads`, one small object | **3.7x** / **3.4x** | 0.89x / 0.90x |
+| `loads`, Korean text | **1.7x** / **1.6x** | 1.02x / 1.01x |
+| `loads`, 10,000 real numbers | **4.3x** / **3.8x** | 0.78x / 0.68x |
+| `loads`, twitter.json (630 kB) | **3.1x** / **3.1x** | 0.81x / 0.81x |
+| one field of 1000 objects: `parse` | **16.4x** / **15.3x** | **8.4x** / **7.4x** |
+| `dumpb`, 1000 objects | **6.5x** / **5.3x** | 0.69x / 0.64x |
+| `dumpb`, one small object | **8.6x** / **6.5x** | 0.58x / 0.65x |
+| `dumpb`, Korean text | **7.6x** / **5.6x** | 0.30x / 0.42x |
+| `dumpb`, 10,000 real numbers | **14.4x** / **11.7x** | 0.94x / 0.93x |
+| `dumpb`, twitter.json | **4.9x** / **4.5x** | 0.50x / 0.60x |
+
+**Go.** How many times as fast as `encoding/json`:
+
+| | x86-64 | ARM |
+|:---|---:|---:|
+| `Unmarshal`, one small struct | **1.8x** | **1.6x** |
+| `Unmarshal`, 1000 structs | **2.4x** | **2.5x** |
+| `Unmarshal`, 1000 objects into `any` | **4.1x** | **3.3x** |
+| `Unmarshal`, Korean strings | **4.0x** | **3.7x** |
+| one field of 1000 objects: `Parse` | **9.5x** | **9.2x** |
+
+**Rust.** How many times as fast as `serde_json`:
+
+| | x86-64 | ARM |
+|:---|---:|---:|
+| `from_slice`, one small struct | **1.1x** | 0.93x |
+| `from_slice`, 1000 structs | **1.2x** | **1.1x** |
+| `from_slice`, Korean strings | **2.4x** | **1.6x** |
+| one field of 1000 objects: `Document` | **17.8x** | **17.7x** |
+
+These are from CI, on shared machines: compare within a column, not across columns.
+
+- **orjson is faster than we are** at making all objects of a text and, by more, at writing strings. If reading and
+  writing whole objects in Python is all you need, take orjson. What we have instead: `parse`, which does not
+  make objects that you do not look at, JSONPath, canonical JSON and patches.
+- **Rust**: `serde_json` reads structs in one pass, we in two. It comes out 0.9 to 2.4 times as fast: level for
+  small texts, ahead for long strings, which our first pass reads with vector instructions.
+- **Go and Rust do not write JSON** with this library. Going through all your values from C++ would be slower than
+  what the languages have.
+
+## Python {#python}
+
+```python
+import qbuem_json
+
+data = qbuem_json.loads('{"name": "Alice"}')  # str or bytes
+text = qbuem_json.dumps(data)                 # dumpb() for bytes
+
+# Checks all of it, but makes objects only of what you look at:
+order = qbuem_json.parse(big_text)
+price = order["items"][0]["price"]
+names = order.query("$..name")  # JSONPath
 ```
+
+| | `json` | `qbuem_json` |
+|---|---|---|
+| `NaN`, `Infinity` | read and written | an error: they are not JSON |
+| Output | ASCII, with spaces | UTF-8, without spaces; `indent=` and `sort_keys=` as usual |
+| `"\ud800"`, half a character | a `str` that cannot be encoded | U+FFFD |
+| Nesting | until the stack ends | 1088 levels |
+
+A text that is not JSON raises `json.JSONDecodeError`. For types that JSON does not have there is `default=`:
+`dumps(order, default=str)`. Also there: `validate`, `canonicalize`, `diff`, `apply_patch`.
+
+## Go {#go}
+
+```go
+import qbuem "github.com/qbuem/qbuem-json/bindings/go/v2"
+
+var order Order
+err := qbuem.Unmarshal(data, &order)
+
+doc, err := qbuem.Parse(data) // or only the parts you need
+price, ok := doc.Root().Pointer("/items/0/price").Float64()
+for key, value := range doc.Root().Members() {
+	fmt.Println(key, value)
+}
+```
+
+`Unmarshal` can take the place of `json.Unmarshal`: tags, embedded structs, `json.Unmarshaler`, `time.Time` and the
+rest. A fuzz test reads the same input with both and compares the results. The differences:
+
+- Text that is not UTF-8 is an error.
+- A slice always gets new memory, so old elements cannot show up again.
+- A text that is not JSON gives a `*qbuem.Error` with line and column. Wrong types give a
+  `*json.UnmarshalTypeError`, as you know it.
+
+What is not there is no panic: `doc.Root().Get("a").Index(3).Get("b")` is a value that does not exist, and
+`Int64()` of it returns `0, false`. Also there: `Validate`, `Canonicalize`, `Query`, `Diff`, `ApplyPatch`, `Format`.
+
+The first build takes a few seconds longer, for the C++ code.
+
+## Rust {#rust}
+
+```rust
+#[derive(Deserialize)]
+struct Order<'a> {
+    id: u64,
+    symbol: &'a str, // borrowed from the text
+    price: f64,
+}
+let order: Order = qbuem_json::from_str(text)?;
+
+// Or only the parts you need:
+let doc = qbuem_json::Document::parse(text)?;
+let root = doc.root();
+let price = root.pointer("/items/0/price").and_then(|v| v.as_f64());
+let items: Vec<Item> = root.get("items").unwrap().to()?;
+```
+
+A `Document` borrows its text and a `Value` its document, so the compiler finds every use that is too late. All
+`unsafe` code is in [one file](https://github.com/qbuem/qbuem-json/blob/main/bindings/rust/src/ffi.rs). For many texts in
+a row, `Document::parse_into` uses the memory of the last one again.
+
+Also there: `validate`, `minify`, `prettify`, `canonicalize`, `query`, `diff`, `apply_patch`.
+
+## JavaScript (WebAssembly) {#javascript}
 
 ```js
 import createQbuemJson from '@qbuem/json-wasm';
 const Q = await createQbuemJson();
 
-Q.validate('{"a":1}');                  // true
-Q.canonicalize('{"b":1,"a":1.50}');     // '{"a":1.5,"b":1}'
-Q.query('{"n":[10,20,30]}', '$.n[-1]'); // '[30]'   (JSON array string)
+Q.canonicalize('{"b":1,"a":1.50}');             // '{"a":1.5,"b":1}', for signatures
+Q.query('{"b":[{"t":"A"},{"t":"B"}]}', '$..t'); // '["A","B"]'
+Q.diff('{"a":1}', '{"a":2}');                   // a JSON Patch; applyPatch() applies one
+Q.check('[1,]');                                // throws a SyntaxError with line and column
 ```
 
-`minify` / `prettify` / `canonicalize` / `query` throw on invalid input;
-`validate` returns a boolean. Since the browser already has `JSON.parse`, the
-value here is **canonicalization** and **JSONPath** (plus a fast SIMD validator)
-without bundling several JS libraries.
+It works in browsers and in Node. To turn text into objects use `JSON.parse`: it is about three times as fast as our
+`validate`, because the text does not have to be copied into WebAssembly first.
 
----
-
-## 📦 Portable vs. native builds (for distributing prebuilt bindings)
-
-qbuem-json picks its SIMD path **at compile time**, so a binary is tuned for the
-ISA it was built against. When you *recompile in your own project* (the normal
-header-only path), `-march=native` already gives the optimal kernel for that
-machine — nothing else to do.
-
-When you **distribute a prebuilt artifact** (a Python wheel, a Rust/Go shared
-lib), choose deliberately:
-
-| Goal | Build flags | Trade-off |
-|:---|:---|:---|
-| **Maximum speed**, known target | `-march=native` (or `-mavx2` / `-march=skylake-avx512`) | Fastest; **crashes** (illegal instruction) on a CPU lacking that ISA. |
-| **Maximum compatibility**, any x86-64 | `-mssse3` / baseline `x86-64` (SWAR fallback) | Runs everywhere; gives up wide-SIMD throughput. |
-| **Both** | Ship one artifact per ISA tier and select at install/load time | Most work; what manylinux wheels and distro packages do. |
-
-There is intentionally **no runtime CPU dispatch baked into the header** — for a
-header-only library the recompile path already yields optimal SIMD, and baking a
-multi-versioned dispatcher into the core hot path would add risk for a benefit
-only prebuilt artifacts see. Pick the build that matches how you ship.
-
----
-
-## 🛠 Usage Guides
-
-### 1. Stable C API (`bindings/c/`)
-The C API is the "universal donor" used by most other bindings. It uses opaque handles for memory safety and a stable ABI.
+## C, and other languages {#c}
 
 ```c
 #include "qbuem_json_c.h"
 
-// 1. Create a document (memory context)
-QbuemJSONDocument* doc = qbuem_json_doc_create();
+QbuemJSONDocument *doc = qbuem_json_doc_create();
+QbuemJSONValue root = qbuem_json_parse(doc, json, len); /* copies the text */
+if (!qbuem_json_is_valid(root)) {
+  const QbuemJSONError *e = qbuem_json_last_error();
+  fprintf(stderr, "%zu:%zu: %s\n", e->line, e->column, e->message);
+}
 
-// 2. Parse JSON string
-const char* json = "{\"version\": 1.0, \"tags\": [\"simd\", \"fast\"]}";
-QbuemJSONValue root = qbuem_json_parse(doc, json, strlen(json), 0);
+double price;
+if (qbuem_json_get_double(qbuem_json_at_pointer(root, "/items/0/price"), &price)) printf("%g\n", price);
 
-// 3. Navigate
-QbuemJSONValue tags = qbuem_json_get_key(root, "tags");
-QbuemJSONValue first = qbuem_json_get_idx(tags, 0);
-
-printf("First tag: %s\n", qbuem_json_as_string(first, NULL));
-
-// 4. Cleanup
+qbuem_json_set_member(root, "seen", "true", 4);
+puts(qbuem_json_dump(doc, root, 2, NULL));
 qbuem_json_doc_destroy(doc);
 ```
 
-### 2. Python Bindings (`bindings/python/`)
-Python developers can choose between **convenience** (`ctypes`) and **raw speed** (`nanobind`).
+No function throws or ends the program. Every one that can fail says so. The
+[header](https://github.com/qbuem/qbuem-json/blob/main/bindings/c/qbuem_json_c.h) describes them all.
 
-#### High-Performance Extension (`nanobind`)
-Direct C++ to Python mapping. Requires compiling the extension.
-```bash
-cmake -B build -DQBUEM_JSON_BUILD_PYTHON=ON
-cmake --build build --target qbuem_json_py
-```
+For a new language, start with `qbuem_json_tape()`: one call that fills an array of 8-byte nodes, which you own. The
+header has the layout. The Go package reads it in about
+[400 lines](https://github.com/qbuem/qbuem-json/blob/main/bindings/go/value.go) and is a good example.
 
-#### Standard Wrapper (`ctypes`)
-Requires only the C shared library. Zero build steps for the Python side.
-```python
-from qbuem_json import Document
+## Binaries for other machines
 
-doc = Document('{"status": "ok"}')
-print(doc["status"]) # Output: ok
-```
-
-### 3. Rust Bindings (`bindings/rust/`)
-Provides a safe, idiomatic Rust interface using the `cxx` bridge.
-
-```rust
-use qbuem_json::Document;
-
-let mut doc = Document::new();
-doc.parse(r#"{"data": 42}"#).unwrap();
-let val = doc.root().get("data").as_i64();
-```
-
----
-
-## 💎 Object Serialization & Deserialization
-
-`qbuem-json` provides high-level convenience functions that map JSON directly to your language's native types (structs, dicts, maps).
-
-### 🐍 Python (Standard API)
-The Python bindings offer a familiar `json`-like interface.
-
-```python
-from qbuem_json import loads, dumps
-
-# Deserialization (JSON -> dict)
-data = loads('{"name": "Alice", "active": true}')
-print(data["name"])
-
-# Serialization (dict -> JSON)
-json_str = dumps({"version": 2.0, "code": "QJ"})
-```
-
-### 🌏 Go (Standard API)
-The Go bindings support `Unmarshal` into structs and maps using reflection.
-
-```go
-import "github.com/qbuem/qbuem-json/bindings/go"
-
-type Config struct {
-    Port int    `json:"port"`
-    Host string `json:"host"`
-}
-
-var cfg Config
-qbuem.Unmarshal(jsonData, &cfg)
-
-// Value-level serialization
-root := doc.Root()
-fmt.Println(root.Dump(2)) // Pretty print with 2-space indent
-```
-
----
-
-## 🏎 Performance: The "Lazy Advantage"
-
-Traditional libraries like `encoding/json` or `json.loads` MUST parse the entire document into memory before you can access a single field. `qbuem-json` uses **Lazy Parsing**.
-
-### Benchmark: Extracting 1 Field from 1MB JSON
-| Method | Execution Time | Memory Overhead |
-| :--- | :--- | :--- |
-| **Python `json.loads`** | 12.4 ms | Large (Full AST) |
-| **Go `encoding/json`** | 8.2 ms | Large (Full Struct) |
-| **qbuem-json (Lazy)** | **0.15 ms** | **Zero** (Pointer View) |
-
-> [!TIP]
-> **When to use what?**
-> - Use **`loads()` / `Unmarshal()`** when you need *every* field in a small document.
-> - Use **`Value` access (`root["key"]`)** when you need *specific* fields or are dealing with large datasets. It is up to **80x faster** for random access.
-
----
-
-## 🧪 The "Core Binding Guide" (Technical Deep Dive)
-
-If your language isn't listed above, you can build a binding in minutes using the **Stable C API**. Follow these principles:
-
-### A. Mapping Opaque Handles
-The C API uses two primary types:
-- `QbuemJSONDocument*`: A memory arena. Always map this as a pointer (IntPtr, void*, etc.).
-- `QbuemJSONValue`: A small POD struct (12 bytes — a `void* state` plus a `uint32_t index`; 16 with padding), mirroring the C++ `Value` cursor. **Do not** allocate this on the heap. Pass it by value.
-
-```c
-typedef struct {
-    void* state;
-    uint32_t index;
-} QbuemJSONValue;
-```
-
-### B. Memory Ownership
-1. **The Document is the Owner**: All `QbuemJSONValue` handles returned by the API point to memory held by the `QbuemJSONDocument`.
-2. **Safety Rule**: If you destroy the `Document`, all associated `Value` objects become invalid (UAF).
-3. **Strings**: Functions returning `const char*` return pointers into the internal Tapestry. They are valid as long as the Document exists and is not modified.
-
-### C. Creating a New Binding (Step-by-Step)
-1. **Load Lib**: Use your language's FFI (e.g., `DllImport` in C#, `Foreign.Lib` in Haskell).
-2. **Define Value Struct**: Standardize the 12-byte (or 16-byte padded) `QbuemJSONValue` structure.
-3. **Wrap the Doc**: Create a class with a finalizer/destructor that calls `qbuem_json_doc_destroy`.
-4. **Proxy Methods**: Map `qbuem_json_get_key` to your language's `operator[]` or `get()` method.
-
-> [!IMPORTANT]
-> Always use `size_t*` version of `qbuem_json_as_string` for binary safety. `qbuem-json` supports internal null bytes in strings.
-
----
-
+You can build on one processor and run on another: which vector instructions there are is found out at run time (AVX2
+and AVX-512 on x86-64), so there is no need for `-march=native`, which would make a program that crashes elsewhere.

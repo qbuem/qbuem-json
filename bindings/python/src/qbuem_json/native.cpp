@@ -88,7 +88,11 @@ struct Text {
 // As json.loads() reports it. Its position counts characters, ours counts bytes.
 void set_decode_error(const qbuem::parse_error &e, const Text &text) {
   std::string message = e.what();
-  if (const size_t at = message.rfind(" at line "); at != message.npos) message.resize(at);
+  // "RFC 8259 violation at line 1 column 3 (byte offset 2): trailing comma in array"
+  if (const size_t reason = message.find("): "); reason != message.npos)
+    message.erase(0, reason + 3);
+  else if (const size_t at = message.rfind(" at line "); at != message.npos)
+    message.resize(at);
   const auto decode = [](std::string_view s) {
     return PyUnicode_DecodeUTF8(s.data(), static_cast<Py_ssize_t>(s.size()), "replace");
   };

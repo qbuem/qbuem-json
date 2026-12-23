@@ -72,6 +72,8 @@ def test_errors_say_where():
     with pytest.raises(json.JSONDecodeError) as e:
         q.loads('{"한글": 1,\n "b": x}')
     assert (e.value.lineno, e.value.colno) == (2, 7)
+    with pytest.raises(json.JSONDecodeError, match="^trailing comma in array: line 1 column 3"):
+        q.loads("[1,]")
     with pytest.raises(q.JSONDecodeError):
         q.loads(b'"\xff"')
     for wrong in (None, 5, ["[]"]):
