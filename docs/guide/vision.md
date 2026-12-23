@@ -11,12 +11,12 @@ The full, sourced roadmap lives in [`ROADMAP.md`](https://github.com/qbuem/qbuem
 ## Shipped ✅
 
 - **Dual engine** — flat-tape SIMD DOM + **Nexus Fusion** (zero-tape direct JSON↔struct mapping).
-- **SIMD** — AVX-512 · ARM NEON · **SVE** · SWAR structural indexing, with an
-  Eisel-Lemire float parser and Schubfach serialization.
+- **SIMD where it pays** — strings and UTF-8 with SSE, AVX2, AVX-512 and NEON, chosen at run time; numbers read
+  correctly rounded and written with the fewest digits.
 - **CBOR (RFC 8949)** — binary codec from the same `QBUEM_JSON_FIELDS` registration, positional
   decode fast-path, generic/template types via `QBUEM_JSON_FIELDS_TPL`. Cross-language (e.g. JS `cbor-x`).
 - **Standards** — JSON Pointer (RFC 6901), JSON Patch (RFC 6902), Merge Patch (RFC 7396),
-  relaxed/comments parse mode, RFC 8259 well-formedness validation.
+  RFC 8259 by default, a relaxed mode and comments on request.
 - **Integration** — `std::pmr` support; language bindings (Python/nanobind, Rust, Go); single-header,
   zero-dependency; continuously fuzzed + ASan/UBSan/TSan across x86-64 / aarch64 / Apple Silicon.
 
@@ -45,12 +45,12 @@ The full, sourced roadmap lives in [`ROADMAP.md`](https://github.com/qbuem/qbuem
 - ⏸️ **Chunked / incremental (socket) parsing** — **deferred**: WebSocket frames and framed CBOR are already message-delimited, so a full message arrives before parse.
 - ⏸️ **C++26 P2996 reflection backend** — **gated** to stable compilers (~2028): macro-free registration as an *opt-in fast-lane* (the macro stays the portable default).
 
-The curated roadmap is **complete as of v1.16.0** — Tier 1, Tier 2, and the subset
+The curated roadmap has been **complete since v1.16.0** — Tier 1, Tier 2, and the subset
 of Tier 3 that fits the library's identity are shipped (including macro-free
 aggregate reflection in v1.14.0, `read_strict<T>` strict deserialization in
 v1.15.0, and RFC conformance hardening verified against the official JSONPath /
 JCS / JSONTestSuite corpora in v1.16.0); everything else above is a conscious
-decline/defer/gate. Further work is demand-driven, not roadmap-driven.
+decline/defer/gate. Version 2.0.0 is about the core: strict by default, faster, and measured in public. Further work is demand-driven, not roadmap-driven.
 
 ## Declined
 

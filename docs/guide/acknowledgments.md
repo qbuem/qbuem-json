@@ -69,7 +69,8 @@ theory pages.
 - **Geoff Langdale & Daniel Lemire**: For the groundbreaking work on **two-phase SIMD
   parsing** and structural indexing which heavily influenced our Tape DOM design.
   The two-stage pipeline (Stage 1: SIMD structural scan → Stage 2: scalar tape
-  generation) is a direct extension of this architecture.
+  generation) was the design of our parser up to 1.16, and still is that of
+  `parse_relaxed()` in AVX-512 builds.
 - [simdjson: Parsing gigabytes of JSON per second](https://github.com/simdjson/simdjson)
 - *Langdale & Lemire, "Parsing Gigabytes of JSON per Second," VLDB Journal, 2020.*
   [DOI](https://doi.org/10.1007/s00778-019-00578-5)

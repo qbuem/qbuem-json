@@ -1,5 +1,11 @@
 <div align="center">
 
+  <img src="docs/public/logo.svg" width="150" alt="qbuem-json">
+
+  <h1>qbuem-json</h1>
+
+  <p><b>Strict JSON, straight into your structs</b></p>
+
   <!-- CI & Security -->
   <p>
     <a href="https://github.com/qbuem/qbuem-json/actions/workflows/ci.yml"><img src="https://github.com/qbuem/qbuem-json/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -36,7 +42,7 @@
 
   <!-- Distribution -->
   <p>
-    <a href="https://github.com/qbuem/qbuem-json/releases/tag/v1.16.0"><img src="https://img.shields.io/badge/version-v1.16.0-blue" alt="v1.16.0"></a>
+    <a href="https://github.com/qbuem/qbuem-json/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/version-v2.0.0-blue" alt="v2.0.0"></a>
     <a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0"></a>
     <a href="https://github.com/qbuem/qbuem-json/blob/main/include/qbuem_json/qbuem_json.hpp"><img src="https://img.shields.io/badge/header--only-single%20file-lightgrey" alt="header-only"></a>
     <img src="https://img.shields.io/badge/dependencies-zero-brightgreen" alt="zero dependencies">
@@ -76,33 +82,33 @@ RapidJSON or nlohmann/json today.
 **Something else is better, if**
 
 - you read a few fields of large documents on x86-64: use [simdjson](https://github.com/simdjson/simdjson) On-Demand, about 3 times as fast there;
-- you walk through every value of documents of unknown shape: [yyjson](https://github.com/ibireme/yyjson) is 1.3 to 1.6 times as fast;
+- you walk through every value of documents of unknown shape: [yyjson](https://github.com/ibireme/yyjson) is 1.0 to 1.7 times as fast;
 - you need Windows (not supported), C, or a library with a large community. This one is young and has one main author.
 
 ## How fast, and why
 
 Measured in CI on pull requests against yyjson 0.13.0, simdjson 5.5.0, Glaze 9.1.0,
 nlohmann/json 3.12.0 and current RapidJSON. Every library gives the same results, checked
-by a checksum. The ranges span Neoverse-N2, Intel Xeon Platinum 8573C and Intel Xeon 6975P-C.
+by a checksum. The ranges span Apple M1, Neoverse-N2 and AMD EPYC 9V45.
 
 More than 1x means that qbuem-json is faster.
 
 | Task | Compared with | Speed of qbuem-json |
 |:---|:---|:---|
-| JSON into structs | Glaze | 1.2x to 1.9x |
-| JSON into structs | RapidJSON DOM, copied by hand | 3.4x to 8.0x |
-| Structs into JSON | Glaze | 1.6x to 2.1x |
-| Structs into JSON | RapidJSON Writer | 2.7x to 5.4x |
-| Reading Korean text | Glaze | 1.2x to 3.3x |
-| Writing long Korean texts | Glaze | **slower**: 0.25x to 0.35x |
-| Writing integers of all lengths | Glaze | 0.71x to 1.0x |
-| Doubles with 17 digits, both ways | Glaze | 0.68x to 1.3x |
-| Any JSON, parse | RapidJSON with the same checks | 3.3x to 9.7x |
-| Any JSON, parse | yyjson | 1.0x to 2.7x |
-| Any JSON, parse | simdjson DOM, x86-64 | 0.57x to 2.5x |
-| Any JSON, parse | simdjson DOM, Arm64 | 1.3x to 2.7x |
-| Any JSON, parse and visit every value | yyjson | **slower**: 0.63x to 0.79x |
-| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.31x to 0.33x |
+| JSON into structs | Glaze | 1.1x to 1.9x |
+| JSON into structs | RapidJSON DOM, copied by hand | 3.4x to 13.7x |
+| Structs into JSON | Glaze | 1.4x to 2.4x |
+| Structs into JSON | RapidJSON Writer | 3.0x to 8.5x |
+| Reading Korean text | Glaze | 1.4x to 3.2x |
+| Writing long Korean texts | Glaze | **slower**: 0.27x to 0.77x |
+| Writing integers of all lengths | Glaze | 0.64x to 1.9x |
+| Doubles with 17 digits, both ways | Glaze | 0.79x to 1.7x |
+| Any JSON, parse | RapidJSON with the same checks | 4.0x to 9.9x |
+| Any JSON, parse | yyjson | 0.99x to 3.0x |
+| Any JSON, parse | simdjson DOM, x86-64 | 0.69x to 2.6x |
+| Any JSON, parse | simdjson DOM, Arm64 | 1.2x to 2.8x |
+| Any JSON, parse and visit every value | yyjson | **slower**: 0.60x to 0.99x |
+| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.39x to 0.43x |
 
 **Why it wins with structs.** There is no intermediate document. Keys are compared in the
 order of the struct first, so a member costs one comparison. Text is checked for UTF-8,
@@ -148,14 +154,13 @@ Its DOM checks types with `assert`. In a release build a wrong type gives you ga
 read `"abc"` as the integer 6513249. Deeply nested input overflows the stack, and
 malformed UTF-8 passes, unless you know the right flags. Here all three are errors you can catch, a
 missing member can have a default, adding a value needs no allocator, and with the same
-checks parsing is 3 to 10 times as fast.
+checks parsing is 4 to 10 times as fast.
 **[Coming from RapidJSON](https://qbuem.com/qbuem-json/guide/from-rapidjson)** has the code
 side by side, and what you give up.
 
 ## What it checks
 
-This page describes `main`. Version 1.16.0 and earlier were less strict; the
-[changelog](CHANGELOG.md) lists what changed.
+Version 1.16.0 and earlier were less strict; the [changelog](CHANGELOG.md) lists what changed.
 
 
 - **Strict by default.** RFC 8259 including UTF-8: all 283 mandatory cases of
@@ -191,7 +196,7 @@ Copy [`qbuem_json.hpp`](include/qbuem_json/qbuem_json.hpp) into your project, or
 ```cmake
 include(FetchContent)
 FetchContent_Declare(qbuem_json GIT_REPOSITORY https://github.com/qbuem/qbuem-json.git
-                     GIT_TAG main)   # better: a fixed commit or release tag
+                     GIT_TAG v2.0.0)
 FetchContent_MakeAvailable(qbuem_json)
 target_link_libraries(your_target PRIVATE qbuem_json::qbuem_json)
 ```
@@ -217,7 +222,7 @@ Machine-readable documentation for AI agents and RAG pipelines. Always accessibl
 
 | Category | Topics |
 |:---|:---|
-| **Engineering Theory** | [Tape DOM](https://qbuem.com/qbuem-json/theory/architecture), [Nexus Fusion](https://qbuem.com/qbuem-json/theory/nexus-fusion), [SIMD Acceleration](https://qbuem.com/qbuem-json/theory/simd) |
+| **Engineering Theory** | [Tape DOM](https://qbuem.com/qbuem-json/theory/architecture), [Nexus Fusion](https://qbuem.com/qbuem-json/theory/nexus-fusion), [SIMD](https://qbuem.com/qbuem-json/theory/simd), [Reading](https://qbuem.com/qbuem-json/theory/reading-numbers) and [Writing Numbers](https://qbuem.com/qbuem-json/theory/numeric-serialization) |
 | **Advanced Usage** | [Low-Latency Patterns](https://qbuem.com/qbuem-json/guide/low-latency-patterns), [Custom Allocators](https://qbuem.com/qbuem-json/guide/allocators), [Language Bindings](https://qbuem.com/qbuem-json/guide/bindings) |
 | **Guides** | [Getting Started](https://qbuem.com/qbuem-json/guide/getting-started), [Coming from RapidJSON](https://qbuem.com/qbuem-json/guide/from-rapidjson), [Object Mapping](https://qbuem.com/qbuem-json/guide/mapping), [Error Handling](https://qbuem.com/qbuem-json/guide/errors) |
 | **API Reference** | [Full C++ Doxygen Reference](https://qbuem.com/qbuem-json/api/reference/index.html) |
@@ -235,10 +240,10 @@ qbuem-json is licensed under the **Apache License 2.0** — permissive commercia
 
 ## 💡 Inspiration & Acknowledgements
 
-* **[Raffaello Giulietti](https://drive.google.com/file/d/1IEeATSVnEE6TkrHlCYNY2GjaraBjOT4f)** — Schubfach algorithm (2020). **Implemented** in `qj_nc` namespace (ported from yyjson, MIT). Powers all `double` → shortest-decimal serialization.
-* **[yyjson / ibireme (Y. Yuan)](https://github.com/ibireme/yyjson)** — MIT-licensed source of the Schubfach port (`qj_dtoa`) and yy-itoa integer serialization (`qj_itoa`) used in qbuem-json's `qj_nc` namespace.
-* **[Michael Eisel & Daniel Lemire](https://arxiv.org/abs/2101.11408)** — Eisel-Lemire algorithm (2020). **Implemented** as stage-1 float parser (`eisel_lemire_f64`). Handles ~98.8 % of decimal → double conversions in constant time via 128-bit multiplication against a pre-built power-of-10 table.
-* **[Russ Cox](https://research.swtch.com/fp)** — Fast Unrounded Scaling algorithm (2026). Formerly stage 2 of the float parser; replaced by an exact comparison. Resolves the ~1.2 % of inputs Eisel-Lemire cannot, by using the ceiling of the table's high word (`ph_ceil = ph + (pl≠0)`), making the sticky bit always decisive. Proved correct by the [Ivy companion proof](https://research.swtch.com/fp-proof).
+* **[yyjson / Y. Yuan](https://github.com/ibireme/yyjson)** (MIT) — source of the integer writer and of the port of **Raffaello Giulietti's** Schubfach algorithm in the `qj_nc` namespace.
+* **[Michael Eisel & Daniel Lemire](https://arxiv.org/abs/2101.11408)** — the algorithm that reads doubles. Where it is inconclusive, an exact comparison decides.
+* **[John Keiser & Daniel Lemire](https://arxiv.org/abs/2010.03090)** — UTF-8 validation with SIMD.
+* **[zmij / Victor Zverovich](https://github.com/vitaut/zmij)** — the idea of splitting off the last digit when writing doubles.
 * **[simdjson](https://github.com/simdjson/simdjson)** — Pioneered SIMD-accelerated JSON parsing at L1-cache speeds.
 * **[glaze / Stephen Berry](https://github.com/stephenberry/glaze)** — Compile-time FNV-1a dispatch and struct reflection patterns that influenced Nexus Fusion.
 * **[RapidJSON](https://github.com/Tencent/rapidjson)** — A decade of excellence in C++ JSON processing.
@@ -248,7 +253,7 @@ qbuem-json is licensed under the **Apache License 2.0** — permissive commercia
 1. **Raffaello Giulietti**, *"The Schubfach way to render doubles,"* 2020. [PDF](https://drive.google.com/file/d/1IEeATSVnEE6TkrHlCYNY2GjaraBjOT4f)
 2. **Y. Yuan (ibireme)**, *yyjson — A fast JSON library in ANSI C,* MIT License. [GitHub](https://github.com/ibireme/yyjson)
 3. **Michael Eisel & Daniel Lemire**, *"Number Parsing at a Gigabyte per Second,"* Software: Practice and Experience, 2021. [arXiv:2101.11408](https://arxiv.org/abs/2101.11408)
-4. **Russ Cox**, *"Floating-Point Printing and Parsing Can Be Simple and Fast,"* 2026. [research.swtch.com/fp](https://research.swtch.com/fp) · Companion proof: [research.swtch.com/fp-proof](https://research.swtch.com/fp-proof)
+4. **John Keiser & Daniel Lemire**, *"Validating UTF-8 In Less Than One Instruction Per Byte,"* Software: Practice and Experience, 2021. [arXiv:2010.03090](https://arxiv.org/abs/2010.03090)
 5. **Langdale & Lemire**, *"Parsing Gigabytes of JSON per Second,"* VLDB Journal, 2020. [DOI](https://doi.org/10.1007/s00778-019-00578-5)
 6. **Stephen Berry et al.**, *glaze — Extremely fast, in-memory, JSON and interface library,* MIT License. [GitHub](https://github.com/stephenberry/glaze)
 
@@ -256,7 +261,7 @@ qbuem-json is licensed under the **Apache License 2.0** — permissive commercia
 
 ## 📋 Changelog
 
-Release history for the v1 line (v1.0.0 → v1.16.0) is in **[CHANGELOG.md](CHANGELOG.md)**.
+The release history is in **[CHANGELOG.md](CHANGELOG.md)**.
 Per-release notes are also published on the [GitHub Releases](https://github.com/qbuem/qbuem-json/releases) page.
 
 ---

@@ -91,7 +91,7 @@ the number of `QBUEM_JSON_FIELDS` annotations per TU.
 |---|---|
 | C++20 concepts | Evaluated at every instantiation point |
 | `QBUEM_JSON_FIELDS` macro | Expands to five function bodies per annotated struct |
-| SIMD intrinsics (SSE4.2 / AVX-512 / NEON) | The compiler must validate intrinsic overloads |
+| SIMD intrinsics (SSE2 / NEON) | The compiler must validate intrinsic overloads |
 | Schubfach / yy-itoa numeric serializers | ~1,200 lines of constexpr / template code |
 | `NexusScanner` + `from_json_direct` | One template instantiation tree per target type |
 

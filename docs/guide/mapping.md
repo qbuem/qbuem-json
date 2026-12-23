@@ -34,7 +34,7 @@ You don't need to write any conversion code for standard library containers. Jus
 When mapping JSON to custom structs, qbuem-json allows you to choose your performance profile based on your data scale.
 
 ### 1. The Standard Path: `qbuem::read<T>` (Tape-DOM)
-Best for **general-purpose bulk data**, large arrays, or when schemas are slightly fluid. It uses the Stage 1 SIMD scanner to build a contiguous Tape, which is then mapped to your struct.
+Best for **general-purpose bulk data**, large arrays, or when schemas are slightly fluid. It fills most types directly while parsing, and goes through the tape only for types that need it.
 
 ```cpp
 // 1. Build Tape (SIMD)

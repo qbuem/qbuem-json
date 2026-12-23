@@ -15,26 +15,13 @@ Understanding the data flow is the foundation of effective debugging. Every pars
     <div class="bd-box bd-box--brand">Your JSON string <small>caller-owned buffer — never copied</small></div>
     <div class="bd-arrow"><div class="bd-arrow__icon">↓</div></div>
     <div class="bd-group" style="width:100%;max-width:520px;">
-      <div class="bd-group__title">Stage 1 — SIMD Structural Indexing</div>
+      <div class="bd-group__title">Parser — one pass</div>
       <div class="bd-group__body" style="align-items:flex-start;">
         <div class="bd-box bd-box--teal" style="max-width:100%;width:100%;text-align:left;">
-          Load 64 bytes → ZMM register (AVX-512)<br>
-          <small>cmpeq / cmpgt masks → 64-bit structural mask</small><br>
-          <small>prefix_xor shift-ladder → suppress chars in strings</small><br>
-          <small>Result: positions[] of structural offsets (via ctzll)</small>
-        </div>
-      </div>
-    </div>
-    <div class="bd-arrow"><div class="bd-arrow__icon">↓</div><div class="bd-arrow__label">clean_structural_mask</div></div>
-    <div class="bd-group" style="width:100%;max-width:520px;">
-      <div class="bd-group__title">Stage 2 — Tape Generation (scalar)</div>
-      <div class="bd-group__body" style="align-items:flex-start;">
-        <div class="bd-box" style="max-width:100%;width:100%;text-align:left;">
-          TZCNT iterate only structural positions (5–15%)<br>
-          <small>Each position → one TapeNode written</small><br>
-          <small>Strings → zero-copy string_view into input buf</small><br>
-          <small>Numbers → Russ Cox inline value (no strtod)</small><br>
-          <small>Jump patches resolved at OBJ_END / ARR_END</small>
+          Checks grammar and UTF-8, writes one TapeNode per value<br>
+          <small>Strings → position and length in your buffer, escapes untouched</small><br>
+          <small>Numbers → position and length, converted by .as&lt;T&gt;()</small><br>
+          <small>Brackets → where the container ends</small>
         </div>
       </div>
     </div>
@@ -44,8 +31,7 @@ Understanding the data flow is the foundation of effective debugging. Every pars
       <div class="bd-group__body" style="align-items:flex-start;">
         <div class="bd-box" style="max-width:100%;width:100%;text-align:left;">
           TapeArena* — owns all TapeNodes<br>
-          <small>string_view — points into your input buffer</small><br>
-          <small>Stage1Index — reused across calls, no extra alloc</small>
+          <small>string_view — points into your input buffer</small>
         </div>
       </div>
     </div>
@@ -58,9 +44,8 @@ Understanding the data flow is the foundation of effective debugging. Every pars
 
 | Stage | Typical errors |
 |:---|:---|
-| Stage 1 (SIMD) | Unterminated strings, malformed escape sequences |
-| Stage 2 (scalar) | Unexpected tokens, number overflow, missing closing bracket |
-| `.as<T>()` call | Type mismatch, null value access |
+| `parse()` | Anything that is not RFC 8259 JSON: unterminated strings, bad escapes, malformed UTF-8, stray commas, missing brackets |
+| `.as<T>()` call | Type mismatch, null value access, number out of range |
 | After parse | Dangling `string_view`, `Document` destroyed too early |
 
 ---
@@ -420,27 +405,11 @@ The line numbers in the `freed by` section show exactly where the input buffer w
 
 ---
 
-### 🔴 Expert: SIMD Edge Cases
-
-A small number of inputs trigger non-obvious Stage 1 behaviour. These are **not bugs** — they are correctness invariants that every advanced user should know:
+### 🔴 Expert: Limits
 
 #### Document and token size limits
 
 A `TapeNode` is `{ uint32_t meta, uint32_t offset }`. The 32-bit `offset` bounds the whole document to 4 GB — larger inputs are rejected up front. The 26-bit `length` field (in `meta`) records each token's length, up to 64 MiB; a longer string is rejected by the DOM, but not by `read<T>` and `fuse<T>`. These are the exact field widths of the 8-byte node, not heuristics.
-
-#### NEON path on ARM
-
-ARM NEON has no single-instruction byte-compaction. qbuem-json reduces each 16-byte compare result to a bitmask with `neon_movemask`, then drives the same `ctzll` bit-scan and `prefix_xor` shift-ladder as the x86 path. 
-
-#### Escaped quotes near the 64-byte boundary
-
-```
-// Input crossing a 64-byte window boundary:
-// window N ends at:       ...\"
-// window N+1 starts at:   value"...
-```
-
-The prefix-XOR carry value is passed between windows. If an escaped quote (`\"`) sits at the boundary, the carry must correctly suppress the `"` in window N+1. qbuem-json propagates the carry via a thread-local scalar variable. If you find a parse bug that only appears on inputs whose escaped-quote positions are multiples of 64 bytes, this is the area to investigate.
 
 ---
 
@@ -456,7 +425,7 @@ Use this when an error occurs and you're not sure where to start:
   <div class="bd-checklist-item">Are all strings closed with a matching <code>"</code>?</div>
   <div class="bd-checklist-item">Are all <code>{</code> matched with <code>}</code> and <code>[</code> matched with <code>]</code>?</div>
   <div class="bd-checklist-item">Are escape sequences valid? (<code>\"</code>, <code>\\</code>, <code>\/</code>, <code>\b</code>, <code>\f</code>, <code>\n</code>, <code>\r</code>, <code>\t</code>, <code>\uXXXX</code> only)</div>
-  <div class="bd-checklist-item">Does any integer exceed 2⁵⁶ − 1? Use double or string instead.</div>
+  <div class="bd-checklist-item">Does an integer exceed the range of the type you ask for? Use <code>double</code> or a string instead.</div>
   <div class="bd-checklist-item">Is the input null-terminated, or is the length passed correctly?</div>
 </div>
 
@@ -500,13 +469,8 @@ Use this when an error occurs and you're not sure where to start:
       </div>
       <div class="bd-pipe-arrow">→</div>
       <div class="bd-pipe-stage bd-box--teal" style="border-color:#0097a7;background:rgba(0,151,167,0.08);">
-        <span class="bd-pipe-stage__label">Stage 1</span>
-        <span class="bd-pipe-stage__main">SIMD</span>
-      </div>
-      <div class="bd-pipe-arrow">→</div>
-      <div class="bd-pipe-stage">
-        <span class="bd-pipe-stage__label">Stage 2</span>
-        <span class="bd-pipe-stage__main">Scalar</span>
+        <span class="bd-pipe-stage__label">parse()</span>
+        <span class="bd-pipe-stage__main">one pass</span>
       </div>
       <div class="bd-pipe-arrow">→</div>
       <div class="bd-pipe-stage bd-box--brand" style="border-color:var(--vp-c-brand-1);background:color-mix(in srgb,var(--vp-c-brand-1) 8%,transparent);">

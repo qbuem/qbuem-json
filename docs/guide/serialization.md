@@ -399,11 +399,10 @@ qbuem::write(9731);   // "9731"  — 3 multiplies, 2 table lookups, no div
 qbuem::write(-42LL);  // "-42"
 ```
 
-### Floats — Schubfach dtoa (R. Giulietti 2020, via yyjson, MIT)
+### Floats
 
-The Schubfach algorithm produces the **shortest decimal string that round-trips
-exactly** through any IEEE 754-conformant parser. Implemented with a 128-bit pow10
-table (1,336 precomputed constants) — no floating-point arithmetic, no fallback path.
+Doubles are written as the **shortest decimal text that reads back as the same value**, with one exact
+multiplication for the usual magnitudes and Schubfach for the rest.
 
 - **Bit-accurate round-tripping**: Parsing the output gives back the exact same `double`.
 - **Shortest representation**: Trailing zeros trimmed automatically.
@@ -420,7 +419,5 @@ qbuem::write(std::numeric_limits<double>::infinity()); // "null"
 ```
 
 > [!NOTE]
-> **Russ Cox + Eisel-Lemire** are used for number **parsing** (input → `double`).
-> **Schubfach + yy-itoa** are used for number **serialization** (number → string).
-> See [Numeric Serialization Theory](/theory/numeric-serialization) for a deep-dive
-> with diagrams, and [Acknowledgments](/guide/acknowledgments) for full attribution.
+> How it works: [Writing Numbers](/theory/numeric-serialization) and
+> [Reading Numbers](/theory/reading-numbers). Sources: [Acknowledgments](/guide/acknowledgments) for full attribution.

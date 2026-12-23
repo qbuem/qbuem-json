@@ -90,11 +90,11 @@ export default withMermaid(
 
             // Favicon — Google uses these to display the site icon in search result snippets.
             // SVG is preferred by modern browsers; ICO/PNG fallbacks cover older clients.
-            ['link', { rel: 'icon', type: 'image/svg+xml', href: '/qbuem-json/logo.svg' }],
-            ['link', { rel: 'icon', type: 'image/png', sizes: '263x234', href: '/qbuem-json/logo.png' }],
-            ['link', { rel: 'apple-touch-icon', sizes: '263x234', href: '/qbuem-json/logo.png' }],
+            ['link', { rel: 'icon', type: 'image/svg+xml', href: '/qbuem-json/favicon.svg' }],
+            ['link', { rel: 'icon', type: 'image/png', sizes: '512x512', href: '/qbuem-json/logo.png' }],
+            ['link', { rel: 'apple-touch-icon', sizes: '180x180', href: '/qbuem-json/apple-touch-icon.png' }],
             ['meta', { name: 'msapplication-TileImage', content: '/qbuem-json/logo.png' }],
-            ['meta', { name: 'theme-color', content: '#1a2744' }],
+            ['meta', { name: 'theme-color', content: '#0f2a5c' }],
 
             // SEO - Core
             ['meta', { name: 'keywords', content: 'C++ JSON, C++20 JSON library, strict JSON parser, SIMD JSON, AVX-512 JSON, zero-allocation JSON, high-performance JSON, C++ backend JSON, API DTO serialization, microservice JSON, JSON serializer, single header JSON, qbuem-json, CBOR C++, RFC 8949, binary serialization C++, C++ CBOR library, cbor-x interop, nlohmann alternative, simdjson alternative, RapidJSON alternative' }],
@@ -105,8 +105,8 @@ export default withMermaid(
             ['meta', { property: 'og:title', content: 'qbuem-json — strict JSON, straight into your structs' }],
             ['meta', { property: 'og:description', content: 'Header-only C++20 JSON and CBOR library that maps JSON straight into structs, strictly by RFC 8259. Single header, no dependencies.' }],
             ['meta', { property: 'og:image', content: 'https://qbuem.com/qbuem-json/banner.png' }],
-            ['meta', { property: 'og:image:width', content: '989' }],
-            ['meta', { property: 'og:image:height', content: '232' }],
+            ['meta', { property: 'og:image:width', content: '1200' }],
+            ['meta', { property: 'og:image:height', content: '630' }],
             ['meta', { property: 'og:image:type', content: 'image/png' }],
             ['meta', { property: 'og:image:alt', content: 'qbuem-json — C++20 JSON library' }],
             ['meta', { property: 'og:type', content: 'website' }],
@@ -142,8 +142,8 @@ export default withMermaid(
                             '@type': 'ImageObject',
                             '@id': 'https://qbuem.com/qbuem-json/logo.png',
                             url: 'https://qbuem.com/qbuem-json/logo.png',
-                            width: 263,
-                            height: 234,
+                            width: 512,
+                            height: 512,
                             caption: 'qbuem-json logo'
                         },
                         sameAs: [
@@ -179,10 +179,10 @@ export default withMermaid(
                         applicationCategory: 'DeveloperApplication',
                         applicationSubCategory: 'C++ Library',
                         operatingSystem: 'Linux, macOS',
-                        version: '1.16.0',
-                        softwareVersion: '1.16.0',
-                        releaseNotes: 'https://github.com/qbuem/qbuem-json/releases/tag/v1.16.0',
-                        downloadUrl: 'https://github.com/qbuem/qbuem-json/releases/tag/v1.16.0',
+                        version: '2.0.0',
+                        softwareVersion: '2.0.0',
+                        releaseNotes: 'https://github.com/qbuem/qbuem-json/releases/tag/v2.0.0',
+                        downloadUrl: 'https://github.com/qbuem/qbuem-json/releases/tag/v2.0.0',
                         installUrl: 'https://qbuem.com/qbuem-json/guide/getting-started',
                         license: 'https://www.apache.org/licenses/LICENSE-2.0',
                         keywords: 'C++ JSON library, C++20 JSON, strict JSON parser, SIMD JSON, AVX-512 JSON, zero-allocation JSON, high-performance JSON, C++ backend JSON, API DTO serialization, microservice JSON, JSON serializer, single header JSON, header-only JSON, CBOR C++, RFC 8949 CBOR, binary serialization C++, nlohmann alternative, simdjson alternative, RapidJSON alternative',
@@ -216,8 +216,8 @@ export default withMermaid(
                         screenshot: {
                             '@type': 'ImageObject',
                             url: 'https://qbuem.com/qbuem-json/banner.png',
-                            width: 989,
-                            height: 232,
+                            width: 1200,
+                            height: 630,
                             caption: 'qbuem-json — C++20 JSON library banner'
                         },
                         author: { '@id': 'https://qbuem.com/#organization' },
@@ -243,7 +243,7 @@ export default withMermaid(
                         },
                         runtimePlatform: 'C++20',
                         targetProduct: { '@id': 'https://qbuem.com/qbuem-json/#application' },
-                        version: '1.16.0',
+                        version: '2.0.0',
                         license: 'https://www.apache.org/licenses/LICENSE-2.0',
                         keywords: 'C++, JSON, SIMD, AVX-512, High-Performance, HFT, parser, serializer, zero-allocation',
                         author: { '@id': 'https://qbuem.com/#organization' }
@@ -384,7 +384,7 @@ export default withMermaid(
             })]
         ],
         themeConfig: {
-            logo: '/logo.png',
+            logo: '/logo.svg',
             nav: [
                 { text: 'Guide', link: '/guide/introduction' },
                 { text: 'Architecture', link: '/theory/architecture' },
@@ -399,9 +399,9 @@ export default withMermaid(
                     ]
                 },
                 {
-                    text: 'v1.16.0',
+                    text: 'v2.0.0',
                     items: [
-                        { text: 'Release Notes', link: 'https://github.com/qbuem/qbuem-json/releases/tag/v1.16.0' },
+                        { text: 'Release Notes', link: 'https://github.com/qbuem/qbuem-json/releases/tag/v2.0.0' },
                         { text: 'All Releases', link: 'https://github.com/qbuem/qbuem-json/releases' }
                     ]
                 }
@@ -447,9 +447,9 @@ export default withMermaid(
                         text: 'Engineering Theory',
                         items: [
                             { text: 'The Tape Architecture', link: '/theory/architecture' },
-                            { text: 'SIMD Acceleration', link: '/theory/simd' },
-                            { text: 'Numeric Serialization (Schubfach + yy-itoa)', link: '/theory/numeric-serialization' },
-                            { text: 'Unrounded Scaling (historical)', link: '/theory/russ-cox' },
+                            { text: 'SIMD: Where It Helps', link: '/theory/simd' },
+                            { text: 'Reading Numbers', link: '/theory/reading-numbers' },
+                            { text: 'Writing Numbers', link: '/theory/numeric-serialization' },
                             { text: 'Zero-Allocation Principle', link: '/theory/zero-allocation' },
                             { text: 'Nexus Fusion (Zero-Tape)', link: '/theory/nexus-fusion' },
                             { text: 'CBOR Binary Codec', link: '/theory/cbor' }

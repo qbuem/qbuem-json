@@ -15,7 +15,7 @@ flowchart TB
 
     subgraph DOM["DOM engine · this page"]
       direction TB
-      DOMa["Stage 1 — SIMD structural scan<br/>AVX-512 / NEON / SWAR"] --> DOMb["Stage 2 — write 8-byte TapeNodes<br/>into one TapeArena · 1 malloc"]
+      DOMa["one forward pass<br/>grammar, UTF-8 and structure"] --> DOMb["8-byte TapeNodes<br/>in one TapeArena · 1 malloc"]
     end
     subgraph NEX["Nexus engine · /theory/nexus-fusion"]
       direction TB
@@ -26,7 +26,7 @@ flowchart TB
     VAL -.->|"read&lt;T&gt;() copies out"| STR["your struct T"]
     NEXb --> STR
 
-    classDef eng fill:#1a274408,stroke:#3b6ea5,color:#1a2744;
+    classDef eng fill:#12306e08,stroke:#3b6ea5,color:#12306e;
     class DOM,NEX eng;
 ```
 
@@ -109,44 +109,16 @@ The flat array is the whole design. Every other mechanism is a consequence of it
 
 ---
 
-## But first, qbuem-json doesn't read most of your input
+## Written in a single pass
 
-Before writing a single tape node, qbuem-json runs a SIMD scan that classifies **64 bytes at once** using a single AVX-512 instruction. The output is a 64-bit bitmask — one bit per byte — where a `1` marks a structural character (`{`, `}`, `[`, `]`, `"`, `:`, `,`) and `0` marks data.
+The parser reads the document once, from left to right, and writes a node for each value as it meets it. Its place in
+the code *is* the grammar state: after a key only `:` is accepted, after a value only `,` or the matching bracket.
+So RFC 8259 is checked without a second pass, and invalid input never becomes a document.
 
-<div class="bd-diagram">
-  <div class="bd-col">
-    <div class="bd-group" style="width:100%;max-width:580px;">
-      <div class="bd-group__title">Stage 1 — one AVX-512 pass, 64 bytes in, 64-bit mask out</div>
-      <div class="bd-group__body">
-        <div class="bd-pipeline">
-          <div class="bd-pipe-stage">
-            <div class="bd-pipe-stage__label">Load</div>
-            <div class="bd-pipe-stage__main">_mm512_loadu_si512</div>
-            <div class="bd-pipe-stage__note">64 bytes → ZMM</div>
-          </div>
-          <div class="bd-pipe-arrow">→</div>
-          <div class="bd-pipe-stage">
-            <div class="bd-pipe-stage__label">Classify</div>
-            <div class="bd-pipe-stage__main">cmpeq / cmpgt → __mmask64</div>
-            <div class="bd-pipe-stage__note">brackets · quotes · backslash · whitespace</div>
-          </div>
-          <div class="bd-pipe-arrow">→</div>
-          <div class="bd-pipe-stage">
-            <div class="bd-pipe-stage__label">Suppress + Emit</div>
-            <div class="bd-pipe-stage__main">prefix_xor → ctzll</div>
-            <div class="bd-pipe-stage__note">mask out in-string chars, write structural offsets</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
+Each opening bracket gets the position of its end once that is known, for skipping it later. Strings are searched
+for their end 16 bytes at a time and checked to be UTF-8. Numbers are checked but not converted.
 
-The tape-writing pass (Stage 2) then iterates only the `1` bits using `TZCNT` — one instruction that finds the next set bit in a single cycle. Typical JSON has 5–15% structural characters. Stage 2 touches 5–15% of the input. The rest of your bytes are never visited.
-
-On ARM (Apple Silicon, Linux aarch64), four NEON 16-byte loads replace one AVX-512 load. The bitmask algorithm is identical.
-
-> Full SIMD mechanics, including the prefix-XOR string-suppression step: [SIMD Acceleration →](/theory/simd)
+> Why there is no separate SIMD pass over the input: [SIMD](/theory/simd)
 
 ---
 
@@ -333,7 +305,7 @@ Extraction is the one operation that touches data:
 
 ## The second parse is free
 
-The tape lives in a `DocumentView`. When you call `qbuem::parse()` again into the same `Document`, the existing `TapeArena` is reset (cursor back to zero, capacity kept) and reused — no `malloc` as long as the new document fits. The SIMD structural index is also reused the same way.
+The tape lives in a `DocumentView`. When you call `qbuem::parse()` again into the same `Document`, the existing `TapeArena` is reset (cursor back to zero, capacity kept) and reused — no `malloc` as long as the new document fits.
 
 <TapeFlowDiagram />
 

@@ -28,7 +28,7 @@ jobs:
         id: create_release
         uses: softprops/action-gh-release@v3
         with:
-          name: "qbuem-json ${{ github.ref_name }}: The Ultimate High-Performance C++20 JSON Parser"
+          name: "qbuem-json ${{ github.ref_name }}"
           generate_release_notes: true
           files: |
             include/qbuem_json/qbuem_json.hpp

@@ -14,25 +14,25 @@
 </div>
 
 <!-- Summary stats -->
-<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 0.75rem; background: linear-gradient(135deg, #f0f4ff, #e8f0ff); border: 1px solid #c0d0ff; border-radius: 12px; padding: 1.25rem 1.5rem; margin: 0 0 2rem; text-align: center;">
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 0.75rem; background: linear-gradient(135deg, #f1f6fb, #e8f0ff); border: 1px solid #c0d0ff; border-radius: 12px; padding: 1.25rem 1.5rem; margin: 0 0 2rem; text-align: center;">
   <div>
-    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">700+</div>
+    <div style="font-size: 1.9rem; font-weight: 800; color: #12306e; line-height: 1.1;">700+</div>
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">tests passing</div>
   </div>
   <div>
-    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">73</div>
+    <div style="font-size: 1.9rem; font-weight: 800; color: #12306e; line-height: 1.1;">73</div>
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">RFC 8259 cases</div>
   </div>
   <div>
-    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">10</div>
+    <div style="font-size: 1.9rem; font-weight: 800; color: #12306e; line-height: 1.1;">10</div>
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">CI configurations</div>
   </div>
   <div>
-    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">3×</div>
+    <div style="font-size: 1.9rem; font-weight: 800; color: #12306e; line-height: 1.1;">3×</div>
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">sanitizers</div>
   </div>
   <div>
-    <div style="font-size: 1.9rem; font-weight: 800; color: #1e2e5c; line-height: 1.1;">20</div>
+    <div style="font-size: 1.9rem; font-weight: 800; color: #12306e; line-height: 1.1;">20</div>
     <div style="font-size: 0.78rem; color: #555; margin-top: 0.2rem;">fuzz targets</div>
   </div>
 </div>
@@ -366,20 +366,20 @@ satisfies the **shortest round-trip** guarantee:
 
 > `parse(serialize(x)) == x` for all finite `double` values.
 
-This is enforced by a three-stage parsing pipeline and one serialization algorithm, all implemented in `include/qbuem_json/qbuem_json.hpp`:
+This is enforced by a two-stage parsing pipeline and one serialization algorithm, all implemented in `include/qbuem_json/qbuem_json.hpp`:
 
-### Parsing — three-stage pipeline
+### Parsing — two stages
 
 | Stage | Function | Coverage | Algorithm |
 |:---|:---|:---|:---|
-| 1 | `eisel_lemire_f64()` | ~98.8 % | 128-bit multiplication of normalized mantissa × table entry; second-multiply refinement if guard bits ambiguous. Returns false if still unresolved. |
+| 1 | `eisel_lemire_bits()` | ~98.8 % | 128-bit multiplication of normalized mantissa × table entry; second-multiply refinement if guard bits ambiguous. Returns false if still unresolved. |
 | 2 | `round_exact()` | (near-)ties, subnormals, some >19-digit literals | Compares the literal with the midpoint between the two candidate doubles in exact integer arithmetic. |
 
-Both fast-path functions share the pre-built `pow10_sig_table_128` (128-bit powers of 10 from 10⁻³⁴³ to 10³²⁴) that the Schubfach serializer already uses. No extra memory overhead.
+The first uses `pow10_sig_table_128` (128-bit powers of ten), which the serializer needs as well. See [Reading Numbers](/theory/reading-numbers).
 
 ### Serialization
 
-**Schubfach** (Giulietti 2020, ported from yyjson MIT) — implemented in `qj_nc::f64_to_dec()`.  Produces the unique shortest decimal representation in O(1) via 128-bit lookup.  No trailing zeros, no round-trip loss.
+One exact 64 × 64-bit multiplication for the usual magnitudes, **Schubfach** (Giulietti 2020, ported from yyjson, MIT) for the rest. Always the shortest text that reads back as the same double. See [Writing Numbers](/theory/numeric-serialization).
 
 ### Test coverage
 

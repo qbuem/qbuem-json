@@ -8,7 +8,7 @@ qbuem-json is a C++20 JSON library built around two parsing engines: a tape-base
 
 **DOM engine (`qbuem::parse`)** builds a flat tape of nodes in a single pass. No pointer chasing, no tree allocation — the output is a contiguous array you can traverse or mutate.
 
-**Nexus engine (`qbuem::fuse<T>`)** skips the tape entirely. It maps JSON keys directly to struct fields using compile-time key hashes — raw little-endian bytes for short keys, FNV-1a for long ones — writing each value into the struct as it's encountered. No intermediate representation, no second pass.
+**Nexus engine (`qbuem::read<T>`, `qbuem::fuse<T>`)** skips the tape entirely. It maps JSON keys directly to struct fields using compile-time key hashes — raw little-endian bytes for short keys, FNV-1a for long ones — writing each value into the struct as it's encountered. No intermediate representation, no second pass.
 
 ```cpp
 qbuem::Document doc;
@@ -24,8 +24,7 @@ The two engines handle different shapes of work. DOM is the right choice when th
 ## What's in the library
 
 - RFC 8259 checked by default, UTF-8 included, in the same pass that builds the result
-- Schubfach dtoa for shortest round-trip float serialization
-- yy-itoa for integer serialization without division
+- Doubles written as the shortest text that reads back as the same value
 - Correctly rounded decimal-to-double parsing (Eisel-Lemire, then an exact comparison)
 - JSON Pointer (RFC 6901), JSON Patch / diff (RFC 6902), JSONPath (RFC 9535, incl. filter selectors)
 - CBOR (RFC 8949) binary codec from the same struct registration — cross-language
