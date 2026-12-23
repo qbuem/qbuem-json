@@ -434,6 +434,7 @@ export default withMermaid(
                         text: 'Advanced',
                         items: [
                             { text: 'Custom Allocators', link: '/guide/allocators' },
+                            { text: 'Threads', link: '/guide/threads' },
                             { text: 'Language Bindings', link: '/guide/bindings' },
                             { text: 'Low-Latency Patterns', link: '/guide/low-latency-patterns' },
                             { text: 'Compile-Time Performance', link: '/guide/compile-time' },

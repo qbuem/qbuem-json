@@ -40,6 +40,11 @@ Strict by default, a new engine for structs, and public measurements against oth
 - **`QBUEM_JSON_RAW_STRINGS`.** Defined for the whole program, it keeps the raw string
   bytes that `read<T>` / `fuse<T>` stored up to 1.16, for code that unescapes them itself.
 
+- **`Document::share()`** for a document that several threads read at once. Values do not count
+  references from then on. Eight threads reading one document took 328 us per pass on an Apple M1
+  because they waited for each other's reference counts; after `share()` it is 7 us. A guide about
+  threads is new as well.
+
 ### Performance
 - **New single-pass strict parser.** `parse_strict` no longer validates byte by byte
   and then parses again; grammar, escapes and UTF-8 are checked in one pass that
@@ -83,6 +88,9 @@ Strict by default, a new engine for structs, and public measurements against oth
   and `value()` were `noexcept` around allocations, so a failed one called `std::terminate`. They
   throw `std::bad_alloc` now, and `try_as`, `value()` and `|` do not report it as a missing value.
   A test makes every single allocation of 24 calls fail once.
+- **Reading one document from several threads was a data race** although the documentation allowed it:
+  `dump(out)` stored the size it had seen, and looking up inserted values filled a table without a
+  lock. New tests with eight threads run under ThreadSanitizer.
 - Writing a number into a buffer whose size the compiler knows could abort with "buffer overflow
   detected" in programs built with `_FORTIFY_SOURCE`: the code formed a pointer one byte in front
   of the buffer (nothing was written there).

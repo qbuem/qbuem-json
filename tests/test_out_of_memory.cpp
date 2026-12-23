@@ -15,6 +15,15 @@ void *operator new(std::size_t n) {
   if (!p) throw std::bad_alloc();
   return p;
 }
+void *operator new[](std::size_t n) { return operator new(n); }
+void *operator new(std::size_t n, const std::nothrow_t &) noexcept {
+  try { return operator new(n); } catch (...) { return nullptr; }
+}
+void *operator new[](std::size_t n, const std::nothrow_t &t) noexcept { return operator new(n, t); }
+void operator delete[](void *p) noexcept { std::free(p); }
+void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
+void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
+void operator delete[](void *p, const std::nothrow_t &) noexcept { std::free(p); }
 void operator delete(void *p) noexcept { std::free(p); }
 void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 
@@ -66,6 +75,7 @@ TEST(OutOfMemory, ReachesTheCallerFromEveryFunction) {
     {"edit", [&] { qbuem::Document d; auto x = qbuem::parse(d, j); x["id"] = 5; x["who"] = std::string(60, 'q'); x.insert("new", std::string(60, 'z')); x.insert_json("raw", "[1,2,3]"); x.erase("m"); (void)x.dump(); (void)x["new"].as<std::string>(); }},
     {"iterate", [&] { qbuem::Document d; auto x = qbuem::parse(d, j); size_t n = 0; for (const auto &[k, e] : x["m"].items()) n += k.size() + size_t(e.as<int>()); for (const auto &e : x["items"].elements()) n += e["name"].as<std::string>().size(); }},
     {"lookups after edits", [&] { qbuem::Document d; auto x = qbuem::parse(d, j); x.insert("added", std::string(80, 'k')); x.insert_json("nest", "{\"deep\":{\"text\":\"" + std::string(60, 'd') + "\"}}"); size_t n = 0; n += x["added"].as<std::string>().size(); n += x["nest"]["deep"]["text"].as<std::string>().size(); n += x.at("/nest/deep/text").as<std::string>().size(); n += x.value("who", std::string(70, 'x')).size() + x.value("nope", "a default that does not fit into the small buffer").size(); n += (x.get("who") | std::string(70, 'y')).size() + (x.get("nope") | "another default that needs an allocation").size(); if (auto f = x.find("added")) n += f->as<std::string>().size(); n += x.contains("nest"); for (const auto &[k, e] : x.items()) n += k.size() + e.dump().size(); for (const auto &k : x.keys()) n += k.size(); std::string b; n += x["items"][0]["name"].decoded(b).size(); x["items"].push_back(7); (void)x.dump(); }},
+    {"share", [&] { qbuem::Document d; auto x = qbuem::parse(d, j); x.insert("added", std::string(80, 'k')); x.insert_json("nest", "{\"deep\":[1,2]}"); d.share(); (void)x["nest"]["deep"][1].as<int>(); }},
     {"merge patch", [&] { qbuem::Document d; auto x = qbuem::parse(d, j); x.merge_patch(j2); (void)x.dump(); }}, {"patch", [&] { qbuem::Document d; auto x = qbuem::parse(d, j); (void)x.patch(R"([{"op":"add","path":"/zz","value":"some long text that allocates memory"},{"op":"remove","path":"/m"}])"); (void)x.dump(); }}, {"scalars", [&] { std::string s; for (int i = 0; i < 400; i++) { qbuem::write_to(s, i); qbuem::write_to(s, i * 0.1); } }},
     {"diff+patch", [&] { (void)qbuem::apply_patch(j, qbuem::diff(j, j2)); }}, {"query", [&] { qbuem::Document d; auto x = qbuem::parse(d, j); (void)qbuem::query(x, "$.items[?@.p > 3].name"); }}, {"canonicalize", [&] { (void)qbuem::canonicalize(std::string_view(j)); }},
     {"cbor encode", [&] { (void)qbuem::cbor::encode(v); }}, {"cbor decode", [&] { (void)qbuem::cbor::decode<Or>(cb); }}};

@@ -65,7 +65,12 @@ add_qbuem_gtest(test_unicode)
 add_qbuem_gtest(test_raw_strings)
 add_qbuem_gtest(test_relaxed_option)
 add_qbuem_gtest(test_rfc_default)
-add_qbuem_gtest(test_out_of_memory)
+# Replaces operator new, which the ThreadSanitizer runtime defines as well (and one thread is
+# all it needs).
+if(NOT QBUEM_JSON_SANITIZE_THREAD AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread")
+    add_qbuem_gtest(test_out_of_memory)
+endif()
+add_qbuem_gtest(test_threads)
 add_qbuem_gtest(test_strict_number)
 add_qbuem_gtest(test_control_char)
 add_qbuem_gtest(test_comments)

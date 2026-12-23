@@ -789,12 +789,24 @@ struct DocumentState {
   Stage1Index idx; // structural index reused across calls
   ::std::atomic<int> ref_count{0};
 
-  mutable size_t last_dump_size_ = 0;
+  // Size of the last dump() of the whole document, 0 if not known. Atomic because dump()
+  // counts as reading, which several threads may do at once.
+  struct RelaxedSize {
+    ::std::atomic<size_t> v{0};
+    operator size_t() const noexcept { return v.load(::std::memory_order_relaxed); }
+    void operator=(size_t n) noexcept { // no write if nothing changes: threads may share it
+      if (v.load(::std::memory_order_relaxed) != n) v.store(n, ::std::memory_order_relaxed);
+    }
+  };
+  mutable RelaxedSize last_dump_size_;
   // Set once any of the overlays below may be non-empty, so that reading an unedited
   // document tests one byte. Every write to them goes through edit_().
   bool edited_ = false;
+  // Set by share(): Values do not count references, and synthetic_docs_ is complete.
+  bool shared_ = false;
   DocumentState &edit_() noexcept {
     edited_ = true;
+    shared_ = false;
     return *this;
   }
   ::std::unordered_map<uint32_t, MutationEntry> mutations_;
@@ -812,6 +824,8 @@ struct DocumentState {
 
   mutable ::std::unordered_map<::std::string, ::std::shared_ptr<DocumentState>>
       synthetic_docs_;
+  // Lookups in an edited document fill synthetic_docs_; several threads may do that.
+  mutable ::std::mutex synthetic_mutex_;
 
   DocumentState() = default;
   explicit DocumentState(::std::string_view json) : source(json) {}
@@ -836,6 +850,17 @@ struct DocumentState {
       (void)ref_count.load(::std::memory_order_acquire);
       delete this;
     }
+  }
+
+  void share() {
+    (void)has_escapes_();
+    for (const auto &[at, members] : additions_)
+      for (const auto &m : members) (void)get_synthetic(m.second);
+    for (const auto &[at, elements] : array_insertions_)
+      for (const auto &e : elements) (void)get_synthetic(e.data);
+    for (const auto &[text, doc] : synthetic_docs_)
+      if (doc) doc->share();
+    shared_ = true;
   }
 
   // Forward declaration of get_synthetic for DocumentState
@@ -894,6 +919,13 @@ public:
       o.state_ = nullptr;
     }
     return *this;
+  }
+
+  /// Call this before several threads read the document at once. From then on Values
+  /// do not count references, which would make the threads wait for each other, so the
+  /// Document has to outlive every Value. Editing or parsing again ends it.
+  void share() {
+    if (state_) state_->share();
   }
 
   // Handle accessors
@@ -1273,53 +1305,34 @@ using std::int32_t; using std::int64_t;
    }
 #endif
 
-   QBUEM_INLINE uint64_t eight_digits(uint32_t v) noexcept;
-
-   // Five digits and more; apart from the short ones, so that those can be inlined.
-   template <class Buf>
-   QBUEM_NOINLINE Buf *put_long_(Buf *buf, uint64_t val) noexcept
-   {
-      if (val < 100000000) return to_chars_u64_len_5_8(buf, uint32_t(val));
-      if (val < 100000000ull * 100000000ull) { /* 9-16 digits */
-         const uint64_t hgh = val / 100000000;
-         buf = to_chars_u64_len_1_8(buf, uint32_t(hgh));
-         const uint64_t low = eight_digits(uint32_t(val - hgh * 100000000));
-         std::memcpy(buf, &low, 8);
-         return buf + 8;
-      }
-      /* 17-20 digits */
-      const uint64_t top = val / 10000000000000000ull;
-      const uint64_t rest = val - top * 10000000000000000ull;
-      const uint64_t hgh = rest / 100000000;
-      buf = to_chars_u64_len_1_8(buf, uint32_t(top));
-      const uint64_t a = eight_digits(uint32_t(hgh));
-      const uint64_t b = eight_digits(uint32_t(rest - hgh * 100000000));
-      std::memcpy(buf, &a, 8);
-      std::memcpy(buf + 8, &b, 8);
-      return buf + 16;
-   }
-
    template <class T>
       requires(std::same_as<std::remove_cvref_t<T>, uint64_t>)
-   QBUEM_INLINE auto* to_chars(auto* buf, T val) noexcept
+   auto* to_chars(auto* buf, T val) noexcept
    {
 #if defined(QBUEM_HAS_SIXTEEN_DIGITS) && defined(__APPLE__)
       if constexpr (std::is_same_v<decltype(buf), char*>) return put_u64_(buf, val);
 #endif
-      if (val < 10000) {
-         const uint32_t v = uint32_t(val);
-         if (v < 100) {
-            const uint32_t lz = v < 10;
-            std::memcpy(buf, char_table + v * 2 + lz, 2);
-            return buf + 2 - lz;
-         }
-         const uint32_t aa = (v * 5243) >> 19; /* (v / 100) */
-         const uint32_t lz = aa < 10;
-         std::memcpy(buf, char_table + aa * 2 + lz, 2);
-         std::memcpy(buf + 2 - lz, char_table + (v - aa * 100) * 2, 2);
-         return buf + 4 - lz;
+      if (val < 100000000) { /* 1-8 digits */
+         buf = to_chars_u64_len_1_8(buf, uint32_t(val));
+         return buf;
       }
-      return put_long_(buf, val);
+      else if (val < 100000000ull * 100000000ull) { /* 9-16 digits */
+         const uint64_t hgh = val / 100000000;
+         const auto low = uint32_t(val - hgh * 100000000); /* (val % 100000000) */
+         buf = to_chars_u64_len_1_8(buf, uint32_t(hgh));
+         buf = to_chars_u64_len_8(buf, low);
+         return buf;
+      }
+      else { /* 17-20 digits */
+         const uint64_t tmp = val / 100000000;
+         const auto low = uint32_t(val - tmp * 100000000); /* (val % 100000000) */
+         const auto hgh = uint32_t(tmp / 10000);
+         const auto mid = uint32_t(tmp - hgh * 10000); /* (tmp % 10000) */
+         buf = to_chars_u64_len_5_8(buf, hgh);
+         buf = to_chars_u64_len_4(buf, mid);
+         buf = to_chars_u64_len_8(buf, low);
+         return buf;
+      }
    }
 
    template <class T>
@@ -3639,7 +3652,7 @@ private:
   bool owns_ = false; // fills padding: sizeof(Value) stays 16
 
   void acquire_() noexcept {
-    if (doc_) {
+    if (doc_ && !doc_->shared_) {
       doc_->ref();
       owns_ = true;
     }
@@ -4662,7 +4675,7 @@ public:
     // last_dump_size_ cache — root-only (avoids cross-contamination
     // with subtree dump sizes which would undersize the buffer and overflow).
     const size_t target =
-        (doc_->last_dump_size_ > 0) ? doc_->last_dump_size_ : buf_cap;
+        [&] { const size_t n = doc_->last_dump_size_; return n > 0 ? n : buf_cap; }();
     out.resize(target);
     char *w = out.data();
     char *w0 = w;
@@ -8712,6 +8725,7 @@ inline Value parse_partial(DocumentView &handle, std::string_view json, size_t* 
   doc->source = json;
   doc->escapes_.store(0, ::std::memory_order_relaxed);
   doc->edited_ = false;
+  doc->shared_ = false;
   doc->mutations_.clear(); doc->deleted_.clear(); doc->additions_.clear(); doc->array_insertions_.clear();
   const size_t needed = json.size() + 64;
   if (!doc->tape.base || static_cast<size_t>(doc->tape.cap - doc->tape.base) < needed) doc->tape.reserve(needed); else doc->tape.reset();
@@ -9197,6 +9211,7 @@ inline void reset_document(DocumentState *doc, std::string_view json) {
   // These maps reference tape indices that are invalidated when the tape is
   // reset; stale entries would corrupt dump_changes_() on the next call.
   doc->edited_ = false;
+  doc->shared_ = false;
   doc->mutations_.clear();
   doc->deleted_.clear();
   doc->additions_.clear();
@@ -9647,6 +9662,11 @@ public:
 
 inline DocumentState *
 DocumentState::get_synthetic(const ::std::string &json_str) const {
+  if (shared_) { // complete, and nobody changes it: no lock
+    const auto it = synthetic_docs_.find(json_str);
+    return it != synthetic_docs_.end() ? it->second.get() : nullptr;
+  }
+  const std::lock_guard<std::mutex> lock(synthetic_mutex_);
   auto it = synthetic_docs_.find(json_str);
   if (it != synthetic_docs_.end())
     return it->second.get();
@@ -12344,7 +12364,8 @@ namespace rfc8259 = json::rfc8259;
 //   • Every Value/SafeValue from a Document ALIASES that Document's tape and the
 //     input buffer — they are lightweight handles, not copies.  After a read-only
 //     parse you MAY hand those handles to multiple threads that only READ
-//     concurrently (no data race: the tape is immutable once parsed).  As soon as
+//     concurrently, dump() included, also if it was edited before the threads
+//     started (tests/test_threads.cpp checks this with ThreadSanitizer).  As soon as
 //     ANY thread mutates (insert/erase/operator[]=/merge_patch) or re-parses the
 //     Document, all concurrent access must stop — mutation rewrites shared state.
 //   • Distinct Documents share nothing and are fully independent across threads.
