@@ -8,10 +8,18 @@ compilers slow. This page shows how slow, and what helps.
 One source file with two small structs and two functions, one that reads and one that writes them.
 [The program](https://github.com/qbuem/qbuem-json/blob/main/benchmarks/compile_time.py) runs in CI:
 
-<!-- compile-time table -->
+Seconds with GCC 14, for the whole file:
 
-RapidJSON wins, because it generates nothing: there you write the code that copies each member. The others are close to each other, and none of them is
-free. Per struct, the cost grows with the number of members.
+| | x86-64, `-O0` | x86-64, `-O2` | Arm64, `-O0` | Arm64, `-O2` |
+|:---|---:|---:|---:|---:|
+| the structs alone | 0.29 | 0.31 | 0.26 | 0.27 |
+| qbuem-json | 3.67 | 6.29 | 3.30 | 5.77 |
+| nlohmann/json | 3.51 | 5.12 | 3.34 | 5.06 |
+| Glaze | 4.12 | 5.30 | 3.71 | 4.58 |
+| RapidJSON | 1.25 | 1.87 | 1.13 | 1.73 |
+
+RapidJSON wins, because it generates nothing: there you write the code that copies each member. **qbuem-json is the slowest of the four libraries
+with `-O2`.** Without optimisation it is close to nlohmann/json. Per struct, the cost grows with the number of members.
 
 Your numbers will differ. To see where the time goes: `clang++ -ftime-trace` or `g++ -ftime-report`.
 

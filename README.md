@@ -81,33 +81,33 @@ RapidJSON or nlohmann/json today.
 **Something else is better, if**
 
 - you read a few fields of large documents on x86-64: use [simdjson](https://github.com/simdjson/simdjson) On-Demand, 2 to 3 times as fast there;
-- you walk through every value of documents of unknown shape: [yyjson](https://github.com/ibireme/yyjson) is 1.0 to 1.6 times as fast;
+- you walk through every value of documents of unknown shape: [yyjson](https://github.com/ibireme/yyjson) is 1.0 to 1.7 times as fast;
 - you need Windows (not supported), C, or a library with a large community. This one is young, has one main author and few users so far: test it with your own traffic before you depend on it.
 
 ## How fast, and why
 
 Measured in CI on pull requests against yyjson 0.13.0, simdjson 5.5.0, Glaze 9.1.0,
 nlohmann/json 3.12.0 and current RapidJSON. Every library gives the same results, checked
-by a checksum. The ranges span Apple M1, Neoverse-N2, Intel Xeon 6975P-C, AMD EPYC 9V45 and AMD EPYC 9V74.
+by a checksum. The ranges span Apple M1, Neoverse-N2, Intel Xeon 6975P-C and AMD EPYC 9V45.
 
 More than 1x means that qbuem-json is faster.
 
 | Task | Compared with | Speed of qbuem-json |
 |:---|:---|:---|
-| JSON into structs | Glaze | 1.1x to 1.9x |
-| JSON into structs | RapidJSON DOM, copied by hand | 3.3x to 13.5x |
-| Structs into JSON | Glaze | 1.5x to 2.2x |
-| Structs into JSON | RapidJSON Writer | 2.8x to 6.2x |
-| Reading Korean text | Glaze | 1.4x to 3.3x |
-| Writing long Korean texts | Glaze | **slower**: 0.29x to 0.70x |
+| JSON into structs | Glaze | 1.1x to 1.8x |
+| JSON into structs | RapidJSON DOM, copied by hand | 3.4x to 12.9x |
+| Structs into JSON | Glaze | 1.4x to 2.2x |
+| Structs into JSON | RapidJSON Writer | 2.8x to 6.4x |
+| Reading Korean text | Glaze | 1.4x to 3.4x |
+| Writing long Korean texts | Glaze | **slower**: 0.34x to 0.71x |
 | Writing integers of all lengths | Glaze | 0.63x to 1.8x |
-| Doubles with 17 digits, both ways | Glaze | 0.79x to 2.0x |
+| Doubles with 17 digits, both ways | Glaze | 0.81x to 1.9x |
 | Any JSON, parse | RapidJSON with the same checks | 3.9x to 9.8x |
 | Any JSON, parse | yyjson | 1.1x to 3.0x |
-| Any JSON, parse | simdjson DOM, x86-64 | 0.64x to 2.5x |
+| Any JSON, parse | simdjson DOM, x86-64 | 0.65x to 2.5x |
 | Any JSON, parse | simdjson DOM, Arm64 | 1.3x to 2.7x |
-| Any JSON, parse and visit every value | yyjson | 0.61x to 1.0x |
-| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.36x to 0.45x |
+| Any JSON, parse and visit every value | yyjson | 0.60x to 1.0x |
+| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.36x to 0.42x |
 
 **Why it wins with structs.** There is no intermediate document. Keys are compared in the
 order of the struct first, so a member costs one comparison. Text is checked for UTF-8,

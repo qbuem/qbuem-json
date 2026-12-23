@@ -40,8 +40,8 @@ std::string handle(std::string_view body) {
 }
 ```
 
-- `read<T>` is **1.1 to 1.9 times** as fast as Glaze and **3.3 to 13.5 times** as fast as a RapidJSON document copied by hand.
-  Writing is **1.5 to 2.2 times** as fast as Glaze.
+- `read<T>` is **1.1 to 1.8 times** as fast as Glaze and **3.4 to 12.9 times** as fast as a RapidJSON document copied by hand.
+  Writing is **1.4 to 2.2 times** as fast as Glaze.
 - `read_strict<T>` goes through the document parser, because it has to know what is missing. It is slower than `read<T>`.
   If every microsecond counts, use `read<T>` and check the values yourself.
 
@@ -85,18 +85,18 @@ auto root = qbuem::parse(doc, body);         // checks and indexes all of it
 auto first = root["statuses"][0]["id"] | 0;  // to read this
 ```
 
-simdjson On-Demand goes to the fields directly and does not check what it skips. On x86-64 we have **0.36 to 0.45 times**
+simdjson On-Demand goes to the fields directly and does not check what it skips. On x86-64 we have **0.36 to 0.42 times**
 its speed. If the document comes from someone you trust, or a fault in an unread part does not matter, use it.
 
 ## Bad: visit everything, shape unknown
 
-yyjson converts numbers while it parses; we do it when you ask. If you ask for all of them, we have **0.61 to 1.0 times** its speed.
+yyjson converts numbers while it parses; we do it when you ask. If you ask for all of them, we have **0.60 to 1.0 times** its speed.
 The same is true for many lookups in one document. With a struct the picture is the opposite one, so this is only about JSON
 that you cannot describe.
 
 ## Bad: long texts in Korean, Chinese, Emoji …
 
-Reading them is fast. Writing is not: **0.29 to 0.70 times** the speed of Glaze. We check that the text is valid UTF-8, Glaze
+Reading them is fast. Writing is not: **0.34 to 0.71 times** the speed of Glaze. We check that the text is valid UTF-8, Glaze
 copies it. The check is what keeps a broken string in your database from becoming broken JSON at your client.
 If you do not need it, you pay for nothing.
 

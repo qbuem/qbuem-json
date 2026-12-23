@@ -25,7 +25,7 @@ features:
   - title: Safe with other people's JSON
     details: "RFC 8259 is the default, UTF-8 included. A wrong type or a missing member is an error you can catch or a default you choose."
   - title: Fast where typed JSON is
-    details: "1.1 to 1.9 times as fast as Glaze reading structs, 1.5 to 2.2 times writing them, across five builds in CI. The benchmarks also show where other libraries win."
+    details: "1.1 to 1.8 times as fast as Glaze reading structs, 1.4 to 2.2 times writing them, across five builds in CI. The benchmarks also show where other libraries win."
   - title: A small DOM for the rest
     details: "Eight bytes per value, memory kept between documents. JSON Pointer, Patch, Merge Patch and JSONPath on top."
   - title: Numbers survive
@@ -41,20 +41,20 @@ features:
 
 <div class="qj-bars">
 <figure><figcaption>Read into structs, checked, nanoseconds</figcaption>
-<div class="qj-bar us" title="qbuem-json: 1,426 ns, 1.0x"><span>qbuem-json</span><i><b style="width:7.0%"></b></i><em>1,426</em></div>
-<div class="qj-bar" title="Glaze: 2,382 ns, 1.7x"><span>Glaze</span><i><b style="width:11.6%"></b></i><em>2,382</em></div>
-<div class="qj-bar" title="RapidJSON: 5,524 ns, 3.9x"><span>RapidJSON</span><i><b style="width:26.9%"></b></i><em>5,524</em></div>
-<div class="qj-bar" title="nlohmann/json: 20,504 ns, 14.4x"><span>nlohmann/json</span><i><b style="width:100.0%"></b></i><em>20,504</em></div>
+<div class="qj-bar us" title="qbuem-json: 1,310 ns, 1.0x"><span>qbuem-json</span><i><b style="width:6.8%"></b></i><em>1,310</em></div>
+<div class="qj-bar" title="Glaze: 2,385 ns, 1.8x"><span>Glaze</span><i><b style="width:12.4%"></b></i><em>2,385</em></div>
+<div class="qj-bar" title="RapidJSON: 5,130 ns, 3.9x"><span>RapidJSON</span><i><b style="width:26.6%"></b></i><em>5,130</em></div>
+<div class="qj-bar" title="nlohmann/json: 19,252 ns, 14.7x"><span>nlohmann/json</span><i><b style="width:100.0%"></b></i><em>19,252</em></div>
 </figure>
 <figure><figcaption>Write from structs, nanoseconds</figcaption>
-<div class="qj-bar us" title="qbuem-json: 573 ns, 1.0x"><span>qbuem-json</span><i><b style="width:4.6%"></b></i><em>573</em></div>
-<div class="qj-bar" title="Glaze: 944 ns, 1.6x"><span>Glaze</span><i><b style="width:7.6%"></b></i><em>944</em></div>
-<div class="qj-bar" title="RapidJSON: 1,608 ns, 2.8x"><span>RapidJSON</span><i><b style="width:12.9%"></b></i><em>1,608</em></div>
-<div class="qj-bar" title="nlohmann/json: 12,456 ns, 21.7x"><span>nlohmann/json</span><i><b style="width:100.0%"></b></i><em>12,456</em></div>
+<div class="qj-bar us" title="qbuem-json: 423 ns, 1.0x"><span>qbuem-json</span><i><b style="width:3.7%"></b></i><em>423</em></div>
+<div class="qj-bar" title="Glaze: 719 ns, 1.7x"><span>Glaze</span><i><b style="width:6.3%"></b></i><em>719</em></div>
+<div class="qj-bar" title="RapidJSON: 1,222 ns, 2.9x"><span>RapidJSON</span><i><b style="width:10.8%"></b></i><em>1,222</em></div>
+<div class="qj-bar" title="nlohmann/json: 11,344 ns, 26.8x"><span>nlohmann/json</span><i><b style="width:100.0%"></b></i><em>11,344</em></div>
 </figure>
 </div>
 
-Shorter is better. AMD EPYC 9V74, GCC 14, measured in CI. [All results](/guide/benchmarks), including the ones we lose.
+Shorter is better. Intel Xeon 6975P-C, GCC 14, measured in CI. [All results](/guide/benchmarks), including the ones we lose.
 
 ## Is it for you?
 
