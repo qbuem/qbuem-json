@@ -6,6 +6,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1646,9 +1647,10 @@ TEST(JsonPointerCT, Root) {
 // ── merge() / merge_patch() ───────────────────────────────────────────────────
 
 // Helper: dump() → store → re-parse (Document stores string_view, not string)
-static std::pair<std::string, qbuem::Value> reparse(qbuem::Document &r, qbuem::Value src) {
-  std::string json = src.dump();
-  auto val = parse(r, json);
+// The text is on the heap: moving a short std::string would move what the Value refers to.
+static std::pair<std::unique_ptr<std::string>, qbuem::Value> reparse(qbuem::Document &r, qbuem::Value src) {
+  auto json = std::make_unique<std::string>(src.dump());
+  auto val = parse(r, *json);
   return {std::move(json), val};
 }
 
@@ -1833,9 +1835,8 @@ TEST(AutoSerial, StringEscape) {
   EXPECT_NE(json.find("\\n"),  std::string::npos);
   EXPECT_NE(json.find("\\\""), std::string::npos);
   EXPECT_NE(json.find("\\\\"), std::string::npos);
-  // Note: qbuem-json uses zero-copy architecture — as<string>() returns raw source
-  // bytes without unescaping. Round-trip works for strings with no escapes:
-  EXPECT_EQ(qbuem::read<std::string>(R"("hello world")"), "hello world");
+  // The typed read decodes them again (as<string>() on a Value stays raw).
+  EXPECT_EQ(qbuem::read<std::string>(json), s);
 }
 
 TEST(AutoSerial, Nullptr) {
@@ -2200,4 +2201,160 @@ TEST(MacroFields, MapOfStructs) {
   std::string json = qbuem::write(m);
   auto r = qbuem::read<std::map<std::string, MacroPoint>>(json);
   EXPECT_EQ(r.at("end").x, 10);
+}
+
+// ── A Value taken from an iterator keeps the document alive ───────────────────
+//
+// Copy elision hands `*it` / the loop variable itself to the caller, so these must
+// own a reference: the Document is gone when the caller reads the result.
+
+namespace {
+const char *const kLifetimeJson =
+    R"({"a":["a string long enough to live on the heap",2]})";
+constexpr std::string_view kLifetimeText = "a string long enough to live on the heap";
+
+qbuem::Value element_by_return() {
+  qbuem::Document doc;
+  auto range = qbuem::parse(doc, kLifetimeJson)["a"].elements();
+  return *range.begin();
+}
+qbuem::Value element_by_local() {
+  qbuem::Document doc;
+  auto range = qbuem::parse(doc, kLifetimeJson)["a"].elements();
+  qbuem::Value v = *range.begin();
+  return v;
+}
+qbuem::Value element_by_loop() {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, kLifetimeJson);
+  for (auto v : root["a"].elements()) return v;
+  return {};
+}
+std::pair<std::string_view, qbuem::Value> item_by_loop() {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, kLifetimeJson);
+  for (auto kv : root.items()) return kv;
+  return {};
+}
+qbuem::Value member_by_values() {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, kLifetimeJson);
+  for (auto v : root.values()) return v;
+  return {};
+}
+std::vector<qbuem::Value> copies_of_borrowed() {
+  std::vector<qbuem::Value> out;
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, kLifetimeJson);
+  for (const auto &[k, v] : root.items()) out.push_back(v);
+  for (const auto &v : root["a"].elements()) out.push_back(v);
+  return out;
+}
+} // namespace
+
+TEST(IterationLifetime, ReturnedElementOutlivesDocument) {
+  EXPECT_EQ(element_by_return().as<std::string>(), kLifetimeText);
+  EXPECT_EQ(element_by_local().as<std::string>(), kLifetimeText);
+  EXPECT_EQ(element_by_loop().as<std::string>(), kLifetimeText);
+}
+
+TEST(IterationLifetime, ReturnedMemberOutlivesDocument) {
+  EXPECT_EQ(item_by_loop().second.size(), 2u);
+  EXPECT_EQ(member_by_values().size(), 2u);
+}
+
+TEST(IterationLifetime, CopyOfBorrowedElementOutlivesDocument) {
+  auto kept = copies_of_borrowed();
+  ASSERT_EQ(kept.size(), 3u);
+  EXPECT_EQ(kept[0].size(), 2u);
+  EXPECT_EQ(kept[1].as<std::string>(), kLifetimeText);
+  EXPECT_EQ(kept[2].as<int>(), 2);
+}
+
+TEST(IterationLifetime, ReferencesStayWithTheIterator) {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, R"({"a":[1,2,3],"b":[4]})");
+  auto range = root["a"].elements();
+  auto it = range.begin();
+  auto copy = it; // has a slot of its own
+  qbuem::Value kept = *it;
+  ++copy;
+  EXPECT_EQ((*it).as<int>(), 1);
+  EXPECT_EQ((*copy).as<int>(), 2);
+  EXPECT_EQ(copy->as<int>(), 2);
+  EXPECT_EQ((*it++).as<int>(), 1);
+  EXPECT_EQ((*it).as<int>(), 2);
+  EXPECT_EQ(kept.as<int>(), 1);
+  auto items = root.items();
+  auto member = items.begin();
+  EXPECT_EQ(member->first, "a");
+  EXPECT_EQ((++member)->second.size(), 1u);
+}
+
+TEST(IterationLifetime, MovedElementKeepsTheDocument) {
+  qbuem::Value kept;
+  {
+    qbuem::Document doc;
+    auto root = qbuem::parse(doc, kLifetimeJson);
+    for (auto &v : root["a"].elements())
+      if (v.is_string()) kept = std::move(v);
+  }
+  EXPECT_EQ(kept.as<std::string>(), kLifetimeText);
+}
+
+TEST(IterationLifetime, InsertedMembersIterateByReference) {
+  qbuem::Document doc;
+  auto root = qbuem::parse(doc, R"({"a":1})");
+  root.insert_json("b", "[2,3]");
+  root.insert_json("c", "4");
+  std::vector<qbuem::Value> kept;
+  std::string keys;
+  for (const auto &[k, v] : root.items()) keys += k, kept.push_back(v);
+  EXPECT_EQ(keys, "abc");
+  ASSERT_EQ(kept.size(), 3u);
+  EXPECT_EQ(kept[1][1].as<int>(), 3);
+  EXPECT_EQ(kept[2].as<int>(), 4);
+}
+
+TEST(ValueAccessors, DecodedIntoABuffer) {
+  qbuem::Document doc;
+  const std::string json = R"(["plain","a\nb\u00e9","",1])";
+  auto root = qbuem::parse(doc, json);
+  std::string buffer = "old";
+  const auto plain = root[0].decoded(buffer);
+  EXPECT_EQ(plain, "plain");
+  EXPECT_EQ(buffer, "old"); // not needed
+  EXPECT_EQ(root[1].decoded(buffer), "a\nb\xc3\xa9");
+  EXPECT_EQ(root[2].decoded(buffer), "");
+  EXPECT_THROW((void)root[3].decoded(buffer), std::runtime_error);
+}
+
+// ── Relaxed parser: a key without a value reads as null ───────────────────────
+
+TEST(RelaxedMissingValue, ReadsAsNullAndDumpsValidJson) {
+  const std::pair<const char *, const char *> cases[] = {
+      {R"({"a"})", R"({"a":null})"},
+      {R"({"a":})", R"({"a":null})"},
+      {R"({"a",})", R"({"a":null})"},
+      {R"({"n":1,"a"})", R"({"n":1,"a":null})"},
+      {R"([{"a"}])", R"([{"a":null}])"},
+      {R"({"a":{"b"},"c":1})", R"({"a":{"b":null},"c":1})"},
+      {R"({"a":{"b":[1,"x"],"c"},"d":true})", R"({"a":{"b":[1,"x"],"c":null},"d":true})"},
+  };
+  for (const auto &[in, want] : cases) {
+    qbuem::Document doc, again;
+    auto root = qbuem::parse_relaxed(doc, in);
+    EXPECT_EQ(root.dump(), want) << in;
+    const std::string out = root.dump();
+    EXPECT_NO_THROW((void)qbuem::parse_strict(again, out)) << in;
+  }
+  qbuem::Document doc;
+  auto root = qbuem::parse_relaxed(doc, R"({"a":{"b"},"c":1})");
+  size_t n = 0;
+  for (auto [k, v] : root["a"].items()) {
+    EXPECT_EQ(k, "b");
+    EXPECT_TRUE(v.is_null());
+    ++n;
+  }
+  EXPECT_EQ(n, 1u);
 }

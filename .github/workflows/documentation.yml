@@ -1,0 +1,76 @@
+name: Documentation check
+
+# The pages must say what the library does: compiles every C++ example, compares the messages and
+# drawings with what the library really gives, and builds the site.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'include/**'
+      - 'docs/**'
+      - 'README.md'
+      - 'tests/docs/**'
+      - 'benchmarks/compile_time.py'
+      - '.github/workflows/documentation.yml'
+  pull_request:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: documentation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  examples:
+    name: Examples (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86-64 GCC 14, os: ubuntu-24.04, cxx: g++-14 }
+          - { name: x86-64 Clang 18, os: ubuntu-24.04, cxx: clang++-18 }
+          - { name: Arm64 GCC 14, os: ubuntu-24.04-arm, cxx: g++-14 }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compile the examples
+        run: |
+          command -v ${{ matrix.cxx }} || { sudo apt-get update -qq; sudo apt-get install -y ${{ matrix.cxx }}; }
+          python3 tests/docs/examples.py --cxx ${{ matrix.cxx }}
+      - name: Compare messages and drawings with the library
+        if: startsWith(matrix.cxx, 'g++')
+        run: |
+          git clone -q --depth 1 --branch v3.12.0 https://github.com/nlohmann/json.git ../nlohmann
+          ${{ matrix.cxx }} -std=c++20 -O2 -Iinclude -I../nlohmann/include tests/docs/page_data.cpp -o page_data
+          ./page_data | diff docs/.vitepress/theme/data/library.json -
+
+  compile-time:
+    name: Compile time (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86-64 GCC 14, os: ubuntu-24.04, cxx: g++-14 }
+          - { name: Arm64 GCC 14, os: ubuntu-24.04-arm, cxx: g++-14 }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Measure
+        run: |
+          command -v ${{ matrix.cxx }} || { sudo apt-get update -qq; sudo apt-get install -y ${{ matrix.cxx }}; }
+          CXX=${{ matrix.cxx }} cmake -S benchmarks/compare -B build > /dev/null
+          python3 benchmarks/compile_time.py build/_deps ${{ matrix.cxx }} | tee -a "$GITHUB_STEP_SUMMARY"
+
+  site:
+    name: Site
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with: { node-version: 24 }
+      - run: npm ci && npm run docs:build
+        working-directory: docs

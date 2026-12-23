@@ -46,3 +46,25 @@ TEST(Serializer, DeepNesting) {
 
   EXPECT_EQ(out, json);
 }
+
+// ── Integers of every length ──────────────────────────────────────────────────
+
+TEST(IntegerText, EveryLengthMatchesToString) {
+  auto check = [](uint64_t v) {
+    ASSERT_EQ(qbuem::write(v), std::to_string(v));
+    const auto s = static_cast<int64_t>(v);
+    ASSERT_EQ(qbuem::write(s), std::to_string(s));
+    ASSERT_EQ(qbuem::write(static_cast<uint32_t>(v)),
+              std::to_string(static_cast<uint32_t>(v)));
+    ASSERT_EQ(qbuem::write(static_cast<int32_t>(v)),
+              std::to_string(static_cast<int32_t>(v)));
+  };
+  for (uint64_t v = 0; v < 20000; ++v) check(v);
+  for (uint64_t p = 1, n = 0; n < 20; ++n, p *= 10)
+    for (uint64_t d = 0; d < 5; ++d) check(p + d), check(p - d), check(p * 9 + d);
+  uint64_t x = 88172645463325252ULL;
+  for (int i = 0; i < 300000; ++i) {
+    x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+    check(x >> (i & 63));
+  }
+}

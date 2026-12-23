@@ -4,7 +4,7 @@
   "platforms": [
     {
       "arch": "x86_64",
-      "label": "x86_64 \u00b7 GCC 13 \u00b7 Ubuntu",
+      "label": "x86_64 · GCC 13 · Ubuntu",
       "general": [
         {
           "file": "twitter.json",
@@ -528,76 +528,11 @@
             }
           ]
         }
-      ],
-      "bindings": [
-        {
-          "file": "Go Bindings",
-          "results": [
-            {
-              "library": "qbuem-json (Go)",
-              "parse_us": 1.19,
-              "serialize_us": 0.55,
-              "alloc_kb": 0
-            },
-            {
-              "library": "encoding/json (Go)",
-              "parse_us": 8.59,
-              "serialize_us": 7.52,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Rust Bindings",
-          "results": [
-            {
-              "library": "qbuem-json (Rust)",
-              "parse_us": 0.82,
-              "serialize_us": 0.54,
-              "alloc_kb": 0
-            },
-            {
-              "library": "serde_json (Rust)",
-              "parse_us": 3.6,
-              "serialize_us": 0.95,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Python Bindings",
-          "results": [
-            {
-              "library": "Python stdlib",
-              "parse_us": 37.48,
-              "serialize_us": 57.35,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (ctypes)",
-              "parse_us": 57.95,
-              "serialize_us": 7.07,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (nanobind)",
-              "parse_us": 8.22,
-              "serialize_us": 6.01,
-              "alloc_kb": 0
-            },
-            {
-              "library": "orjson",
-              "parse_us": 14.11,
-              "serialize_us": 3.93,
-              "alloc_kb": 0
-            }
-          ]
-        }
       ]
     },
     {
       "arch": "apple-aarch64",
-      "label": "Apple Silicon \u00b7 Apple Clang \u00b7 macOS",
+      "label": "Apple Silicon · Apple Clang · macOS",
       "general": [
         {
           "file": "twitter.json",
@@ -1121,76 +1056,11 @@
             }
           ]
         }
-      ],
-      "bindings": [
-        {
-          "file": "Go Bindings",
-          "results": [
-            {
-              "library": "qbuem-json (Go)",
-              "parse_us": 1.25,
-              "serialize_us": 0.53,
-              "alloc_kb": 0
-            },
-            {
-              "library": "encoding/json (Go)",
-              "parse_us": 10.61,
-              "serialize_us": 7.66,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Rust Bindings",
-          "results": [
-            {
-              "library": "qbuem-json (Rust)",
-              "parse_us": 0.74,
-              "serialize_us": 0.37,
-              "alloc_kb": 0
-            },
-            {
-              "library": "serde_json (Rust)",
-              "parse_us": 3.54,
-              "serialize_us": 0.92,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Python Bindings",
-          "results": [
-            {
-              "library": "Python stdlib",
-              "parse_us": 40.17,
-              "serialize_us": 56.61,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (ctypes)",
-              "parse_us": 13.92,
-              "serialize_us": 5.54,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (nanobind)",
-              "parse_us": 6.75,
-              "serialize_us": 4.76,
-              "alloc_kb": 0
-            },
-            {
-              "library": "orjson",
-              "parse_us": 14.42,
-              "serialize_us": 5.68,
-              "alloc_kb": 0
-            }
-          ]
-        }
       ]
     },
     {
       "arch": "linux-aarch64",
-      "label": "Linux aarch64 \u00b7 GCC 14 \u00b7 Ubuntu",
+      "label": "Linux aarch64 · GCC 14 · Ubuntu",
       "general": [
         {
           "file": "twitter.json",
@@ -1710,71 +1580,6 @@
               "library": "rapidjson-struct",
               "parse_us": 1.49,
               "serialize_us": 1.79,
-              "alloc_kb": 0
-            }
-          ]
-        }
-      ],
-      "bindings": [
-        {
-          "file": "Go Bindings",
-          "results": [
-            {
-              "library": "qbuem-json (Go)",
-              "parse_us": 1.39,
-              "serialize_us": 0.65,
-              "alloc_kb": 0
-            },
-            {
-              "library": "encoding/json (Go)",
-              "parse_us": 11.49,
-              "serialize_us": 10.28,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Rust Bindings",
-          "results": [
-            {
-              "library": "qbuem-json (Rust)",
-              "parse_us": 0.76,
-              "serialize_us": 0.41,
-              "alloc_kb": 0
-            },
-            {
-              "library": "serde_json (Rust)",
-              "parse_us": 4.32,
-              "serialize_us": 1.03,
-              "alloc_kb": 0
-            }
-          ]
-        },
-        {
-          "file": "Python Bindings",
-          "results": [
-            {
-              "library": "Python stdlib",
-              "parse_us": 50.78,
-              "serialize_us": 68.92,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (ctypes)",
-              "parse_us": 114.3,
-              "serialize_us": 6.54,
-              "alloc_kb": 0
-            },
-            {
-              "library": "qbuem-json (nanobind)",
-              "parse_us": 7.64,
-              "serialize_us": 4.74,
-              "alloc_kb": 0
-            },
-            {
-              "library": "orjson",
-              "parse_us": 15.74,
-              "serialize_us": 5.53,
               "alloc_kb": 0
             }
           ]

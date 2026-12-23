@@ -8,10 +8,14 @@ input buffer must outlive every `Value`. To turn the classic dangling-view bug i
 *compile* error, the rvalue-`std::string` overloads of `parse` / `parse_reuse` are
 deleted:
 
+<!-- example-fails: deleted -->
 ```cpp
-auto root = qbuem::parse(doc, build_json());   // ❌ won't compile: temporary std::string
-std::string body = build_json();
-auto root = qbuem::parse(doc, body);           // ✅ body outlives root
+auto root = qbuem::parse(doc, std::string("[1]"));   // ❌ won't compile: temporary std::string
+```
+
+```cpp
+std::string body = "[1]";
+auto root = qbuem::parse(doc, body);                 // ✅ body outlives root
 ```
 
 The value-returning, copying APIs `qbuem::read<T>()` / `qbuem::fuse<T>()` take a
@@ -56,15 +60,15 @@ A parse failure throws **`qbuem::parse_error`**. It derives from
 `std::runtime_error` — so existing `catch (const std::runtime_error&)` /
 `catch (const std::exception&)` blocks keep working — and exposes the full
 failure location: **`offset()`** (0-based byte position), plus **`line()`** and
-**`column()`** (1-based). `what()` reads `"<reason> at line L column C (byte
-offset N)"`.
+**`column()`** (1-based). `what()` reads `"RFC 8259 violation at line L column C (byte
+offset N): <reason>"`.
 
 ```cpp
 try {
     qbuem::Document doc;
     auto root = qbuem::parse(doc, "[1, 2,"); // truncated → throws
 } catch (const qbuem::parse_error& e) {
-    std::cerr << e.what() << '\n';        // "Invalid JSON at line 1 column 7 (byte offset 6)"
+    std::cerr << e.what() << '\n';        // "RFC 8259 violation at line 1 column 7 (byte offset 6): unexpected end of input"
     e.line();    // 1
     e.column();  // 7
     e.offset();  // 6
@@ -72,9 +76,9 @@ try {
 ```
 
 `parse_error` is thrown by every parsing entry point — `parse`, `parse_reuse`,
-`parse_strict`, and the owning `read<T>()` / `fuse<T>()`. On the relaxed scalar
-path `offset()` is the exact failure cursor; on the AVX-512 staged path it is the
-offset just past the last fully consumed value. Line/column are computed only on
+`parse_strict`, `parse_relaxed`, and the owning `read<T>()` / `fuse<T>()`. `offset()`
+is the byte where the text stops being JSON; `parse_relaxed` may point a
+little behind it. Line/column are computed only on
 the cold error path (a single pass over the prefix), so the happy path pays
 nothing; for binary inputs (CBOR) `line()`/`column()` are `0`.
 
@@ -84,6 +88,7 @@ For human-facing output, **`qbuem::format_error(e, source)`** renders the failin
 line with a caret under the column (the same buffer you parsed must still be
 alive). It falls back to `e.what()` when no location is available.
 
+<!-- example: struct Config { std::string name; double score = 0; bool ok = false; }; -->
 ```cpp
 std::string json = R"({
   "name": "hero",
@@ -98,7 +103,7 @@ try {
 ```
 
 ```text
-Invalid JSON at line 3 column 15 (byte offset 34)
+RFC 8259 violation at line 3 column 15 (byte offset 34): expected '}'
     "score": 3.5.7,
                 ^
 ```
@@ -154,7 +159,7 @@ int port = root.get("server").get("port") | 8080; // 8080 if missing
 size_t n = root.get("items")->size();
 
 // ✅ Returns 0 safely — never throws
-size_t n = root.get("items").size();
+size_t count = root.get("items").size();
 bool   b = root.get("items").empty();
 ```
 
@@ -172,7 +177,7 @@ auto v = root["user_count"];
 if (!v.is_valid()) {
     log_error("'user_count' key is missing from JSON");
 } else if (v.is_int()) {
-    process_count(v.as<int>());
+    process(v.as<int>());
 } else {
     log_error("'user_count' expected int, got: " + std::string(v.type_name()));
 }
@@ -181,6 +186,7 @@ if (!v.is_valid()) {
 #### Full list of boolean checkers:
 
 ```cpp
+auto v = root["user_count"];
 v.is_valid();    // key exists
 v.is_null();     // null
 v.is_bool();     // true / false
@@ -191,14 +197,14 @@ v.is_string();   // "text"
 v.is_array();    // [...]
 v.is_object();   // {...}
 
-v.type_name();   // "null", "bool", "int", "double", "string", "array", "object"
+v.type_name();   // "null", "bool", "int", "double", "string", "array", "object", "invalid"
 ```
 
 ---
 
 ## 🔐 Strategy 4: RFC 8259 Strict Validation
 
-Use `qbuem::parse_strict()` or `qbuem::rfc8259::validate()` when you need to enforce strict JSON compliance (e.g., for security-sensitive input processing). Strict failures also throw `qbuem::parse_error` with full line/column/offset, and `what()` includes a human-readable reason.
+Every parser enforces RFC 8259 by default. `qbuem::rfc8259::validate()` checks without building anything, and `qbuem::parse_strict()` stays strict even when `QBUEM_JSON_RELAXED` is defined. Failures throw `qbuem::parse_error` with full line/column/offset, and `what()` includes a human-readable reason.
 
 ```cpp
 #include <qbuem_json/qbuem_json.hpp>
@@ -207,8 +213,8 @@ Use `qbuem::parse_strict()` or `qbuem::rfc8259::validate()` when you need to enf
 try {
     qbuem::rfc8259::validate("[1, 2,]");  // trailing comma → throws
 } catch (const qbuem::parse_error& e) {
-    std::cerr << e.what()        // "RFC 8259 violation at line 1 column 7 (byte offset 6): trailing comma in array"
-              << " @ " << e.offset(); // 6
+    std::cerr << e.what()        // "RFC 8259 violation at line 1 column 6 (byte offset 5): trailing comma in array"
+              << " @ " << e.offset(); // 5
 }
 
 // Validate and parse in one step
@@ -227,10 +233,9 @@ Beyond JSON *syntax*, strict mode also enforces RFC 8259 §8.1: the input must b
 **well-formed UTF-8**. It rejects malformed byte sequences in string content —
 overlong encodings (e.g. `C0 AF`, a classic filter-bypass form of `/`), UTF-8
 -encoded surrogates (`ED A0 80`), code points beyond U+10FFFF, lone continuation
-bytes, and truncated sequences. The **relaxed** parser (`parse` / `parse_reuse`)
-stays byte-transparent so `as<std::string_view>()` can return a zero-copy slice;
-use strict mode, or [`decoded()`](/guide/parsing#decoded-vs-raw-strings), when
-you need a UTF-8 guarantee.
+bytes, and truncated sequences. Only `parse_relaxed` passes such bytes through; use
+[`decoded()`](/guide/parsing#decoded-vs-raw-strings) there when you need a UTF-8
+guarantee.
 
 **Inputs rejected by strict mode:**
 

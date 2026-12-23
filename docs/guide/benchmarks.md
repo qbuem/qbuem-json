@@ -7,248 +7,126 @@
   <img src="https://img.shields.io/badge/platforms-x86__64%20%7C%20aarch64%20%7C%20Apple%20Silicon-lightgrey" alt="Platforms" />
 </div>
 
-All benchmark data is generated automatically on every push to `main` that touches `include/` or `benchmarks/`.
-Runs in parallel on three native GitHub-hosted runners (x86\_64 / Apple Silicon / Linux AArch64).
+The comparison is one [program](https://github.com/qbuem/qbuem-json/tree/main/benchmarks/compare)
+with pinned versions of every library. CI runs it on each pull request that touches the
+header, and you can run it in a few minutes. Before it times anything, it checks that all libraries
+read the same values.
 
-> **All benchmark data is open.**  The raw JSON results file is committed to the repository at
-> [`docs/public/benchmark-results.json`](https://github.com/qbuem/qbuem-json/blob/main/docs/public/benchmark-results.json)
-> and the [workflow that produces it](https://github.com/qbuem/qbuem-json/actions/workflows/benchmark.yml)
-> is fully public.  You can run the exact same suite yourself — see
-> [Reproducing our benchmarks](#reproducing-our-benchmarks) below.
+## Summary
 
-| Runner | Architecture | Compiler |
+yyjson 0.13.0, simdjson 5.5.0, Glaze 9.1.0, nlohmann/json 3.12.0, RapidJSON master of 2025.
+Machines: Apple M1, Neoverse-N2, Intel Xeon 6975P-C and AMD EPYC 9V45.
+The range covers all of them and all inputs of the task; more than 1x means that qbuem-json is faster.
+
+| Task | Compared with | Speed of qbuem-json |
 |:---|:---|:---|
-| `ubuntu-latest` | x86_64 | GCC 13, Release |
-| `ubuntu-24.04-arm` | Linux aarch64 | GCC 14, Release |
-| `macos-latest` | Apple Silicon | Apple Clang, Release |
+| JSON into structs | Glaze | 1.1x to 1.8x |
+| JSON into structs | RapidJSON DOM, copied by hand | 3.4x to 12.9x |
+| Structs into JSON | Glaze | 1.4x to 2.2x |
+| Structs into JSON | RapidJSON Writer | 2.8x to 6.4x |
+| Reading Korean text | Glaze | 1.4x to 3.4x |
+| Writing long Korean texts | Glaze | **slower**: 0.34x to 0.71x |
+| Writing integers of all lengths | Glaze | 0.63x to 1.8x |
+| Doubles with 17 digits, both ways | Glaze | 0.81x to 1.9x |
+| Any JSON, parse | RapidJSON with the same checks | 3.9x to 9.8x |
+| Any JSON, parse | yyjson | 1.1x to 3.0x |
+| Any JSON, parse | simdjson DOM, x86-64 | 0.65x to 2.5x |
+| Any JSON, parse | simdjson DOM, Arm64 | 1.3x to 2.7x |
+| Any JSON, parse and visit every value | yyjson | 0.60x to 1.0x |
+| A few fields of a large document | simdjson On-Demand, x86-64 | **slower**: 0.36x to 0.42x |
 
-<BenchmarkCi />
+The full tables of a run are in its [job summary](https://github.com/qbuem/qbuem-json/actions/workflows/compare.yml).
 
----
+## What the numbers say
 
-## 🎯 Where qbuem-json fits — an honest competitive read
+### Where qbuem-json is the faster choice
 
-qbuem-json is built to be the **JSON/CBOR serialization layer for a
-high-performance C++ backend**: parsing request bodies into typed DTOs,
-serializing responses, and exchanging compact binary with a web client. The
-honest position against the field (exact current numbers are on the live
-dashboard above — these are *directions*, not cherry-picked records):
+**JSON to structs and back.** There is no document in between: the reader fills the struct while it
+checks the grammar. Members usually arrive in the order of the struct, so it compares the next key
+with the next member first, and only then looks it up. Numbers and short strings are written straight
+into the output, with one capacity check for each member.
 
-| Axis | Position | Notes |
-|:---|:---|:---|
-| **Struct decode** (known-schema DTO → C++) | **We lead** | The zero-tape `fuse<T>` engine streams bytes straight into fields; this is the request-handling hot path and our strongest axis. |
-| **Serialization** (C++ → JSON) | **We lead / parity** | Schubfach `double`→decimal + `yy-itoa`; ahead of `snprintf`/`to_chars`-based libraries, competitive with the fastest. |
-| **CBOR codec** | **We lead vs DOM libs** | ~20–28× a nlohmann `to_cbor`/`from_cbor`; at the hand-written TinyCBOR/QCBOR ceiling, but *bounds-checked* and from one field list. Few competitors ship a standard binary codec at all. |
-| **Schemaless parse throughput** (huge arbitrary doc) | **simdjson/yyjson can lead** | simdjson's lazy two-pass defers validation and wins pure streaming throughput; our one-pass tape pays a little for O(1) random access. We lead on *total* parse+access+serialize for typical request sizes. |
-| **All-in-one breadth, single header** | **Unique** | CBOR + JSONPath(+filters) + canonical + diff/patch + NDJSON + SAX + WASM + **macro-free reflection** in one zero-dep header. No single competitor matches the breadth at this speed. |
-| **Ergonomics** | **Now competitive** | Macro-free aggregate reflection (v1.14.0) closes the gap vs Glaze / reflect-cpp for plain DTOs. |
+**Text that is not ASCII.** Text is checked and copied in blocks of 16 to 64 bytes, whatever the script.
+The check is the one by Keiser and Lemire that simdjson uses, too.
 
-**Honest non-goals:** we are **not** the absolute fastest at raw schemaless
-parsing of giant documents (reach for simdjson On-Demand there), and **Windows /
-MSVC is unsupported by design** (the target is a Linux C++ backend). If your
-workload is "parse a 1 GB log and touch three fields," simdjson is the better
-tool; if it is "(de)serialize typed API DTOs, fast and safely, with a binary path
-to a JS client," that is exactly what qbuem-json optimizes for.
+**Number-heavy documents, parse only.** The DOM checks a number but stores only where it is. That is why
+`canada.json` parses 2 to 3 times as fast as with yyjson, and also why the lead is gone once you read
+all the numbers.
 
----
+**Coming from RapidJSON or nlohmann/json.** Both build a tree with a node for each value, and RapidJSON
+reads byte by byte unless told otherwise. See [Coming from RapidJSON](./from-rapidjson).
 
-## 📦 CBOR Binary Codec {#cbor-binary-codec}
+**Many threads.** Every function works on objects of its own without locks. One document may be read by
+many threads, see [Threads](./threads) for the numbers and for `share()`.
 
-The [CBOR codec](./cbor) reuses the same `QBUEM_JSON_FIELDS` registration as the JSON
-engine. These numbers are a focused micro-benchmark (Apple Silicon M-series,
-single core, `-O3 -march=native`, reused output buffer — the hot-loop pattern),
-separate from the live CI dashboard above. They measure two representative
-backend payloads: a list/batch delta and a nested entity record.
+### Where it is not
 
-**CBOR vs JSON** — same struct, same data:
+**Looking up members of a document: yyjson and simdjson DOM.** They compare keys faster and have
+converted the numbers already. With structs there is nothing to look up.
 
-| Payload | format | encode | decode | wire size |
-|:---|:---|---:|---:|---:|
-| List delta (16 items × 7 ints) | **CBOR** | **515 ns** | **570 ns** | **590 B** |
-| List delta (16 items × 7 ints) | JSON | 550 ns | 4309 ns | 1018 B |
-| Entity batch (8 records, nested/str/opt/vec) | **CBOR** | **409 ns** | **827 ns** | **880 B** |
-| Entity batch (8 records, nested/str/opt/vec) | JSON | 728 ns | 4557 ns | 1172 B |
+**A few fields of a large document on x86-64: simdjson On-Demand, 2 to 3 times as fast.** It finds
+the structure of the text 64 bytes at a time with AVX-512 or AVX2 and then goes to the fields you
+ask for. It does not check what it skips. We check and index the whole document.
 
-On the all-scalar hot path, CBOR **decode is ~7.5× faster than JSON** and the wire
-is **~42 % smaller**.
+**Parsing text-heavy documents on x86-64: simdjson DOM,** for the same reason. On Arm64, with its
+narrower vectors, our single pass is the faster one.
 
-**vs other CBOR codecs** — same payload (the list delta), same map-keyed wire format:
+**Visiting every value: yyjson, 1.0 to 1.7 times as fast.** Its nodes hold converted numbers and
+decoded strings; ours refer to the text, and each `as<double>()` converts. The nodes are half the size,
+but the work comes later.
 
-| Codec | encode | decode | notes |
-|:---|---:|---:|:---|
-| **qbuem-json** (reflection) | **515 ns** | **570 ns** | register fields once; bounds-checked |
-| hand-written (no reflection) | ~tuned-equal | 341 ns | the TinyCBOR/QCBOR-class ceiling; unsafe, every field by hand |
-| nlohmann/json (DOM) | 10175 ns | 15880 ns | the popular C++ choice |
+**Writing non-ASCII text: Glaze, up to 4 times as fast for long text.** It copies the bytes. We check them, so that the output is
+always valid JSON; malformed UTF-8 comes out as U+FFFD. With Glaze it goes to your client.
 
-Against the most common C++ CBOR path (nlohmann's DOM-based `to_cbor`/`from_cbor`),
-qbuem-json is **~20× faster to encode and ~28× faster to decode**. Against a
-hand-written, reflection-free codec — the absolute ceiling, which gives up both
-safety and the convenience of struct registration — qbuem-json decode runs at
-~60 % of that speed while remaining bounds-checked and schema-driven. See
-[CBOR theory](../theory/cbor#decode-the-positional-fast-path) for how the
-positional fast path closes most of that gap.
+**Writing integers of mixed lengths: Glaze, up to 1.6 times as fast on x86-64.** It has a 40 KB table of digits. In a
+benchmark that table is always in the cache; we use 200 bytes instead and accept the difference.
 
-> The CBOR micro-benchmark source is `cbor` payloads built from `QBUEM_JSON_FIELDS`
-> structs; wire bytes are byte-identical across versions (a FastWriter
-> byte-identity regression test guards this). Numbers are single-machine and
-> carry the usual ±2 % build-to-build noise; the comparison binaries were run
-> interleaved to cancel it.
+## CBOR
 
----
+1270 bytes as CBOR, 1703 as JSON. Apple M1:
 
-## 🧬 Generic Types — Zero Overhead {#generic-types-zero-overhead}
+| Library | Read | Write |
+|:---|---:|---:|
+| qbuem-json | 1685 ns | 700 ns |
+| Glaze | 1890 ns | 807 ns |
+| nlohmann/json | 23425 ns | 12279 ns |
+| qbuem-json, JSON instead of CBOR | 1763 ns | 665 ns |
 
-[`QBUEM_JSON_FIELDS_TPL`](./mapping#generic-template-types) registers a class
-template once for every instantiation. Because it emits the codecs as function
-templates that the compiler instantiates to the **same machine code** as a
-concrete `QBUEM_JSON_FIELDS` registration, it carries **no runtime cost**.
+Mostly it saves bytes; the gain in time is small.
 
-Measured on two structurally-identical 7-field entities (16 per message) — one
-concrete, one a template instantiated at the same types, same payload (Apple
-Silicon, `-O3 -march=native`, interleaved):
+The structs are the ones of the JSON tables (an order with 16 items). `cbor::decode` checks every
+length and type, and is fuzzed.
 
-| Registration | CBOR enc | CBOR dec | JSON write | JSON read | `fuse` | wire bytes |
-|:---|---:|---:|---:|---:|---:|:---:|
-| `QBUEM_JSON_FIELDS` (concrete) | 515 ns | 570 ns | 543 ns | 4330 ns | 1862 ns | — |
-| `QBUEM_JSON_FIELDS_TPL` (template) | 515 ns | 570 ns | 543 ns | 4322 ns | 1868 ns | identical |
-| ratio (template / concrete) | 100.0 % | 100.1 % | 100.0 % | 99.9 % | 100.3 % | byte-for-byte |
+## How it is measured
 
-Every column matches within measurement noise (≤0.5 %), and the emitted CBOR and
-JSON bytes are byte-for-byte identical. Generic registration is therefore a pure
-compile-time convenience — reach for it whenever you have a `Box<T>` /
-`Message<T>` style type, with no performance trade-off.
+- Best of 60 rounds in which the libraries take turns, about one millisecond each.
+- `-O3`, and `-march=native` except for the run called "baseline". GCC 14, Clang 20, LLVM on Apple silicon.
+- Every parser keeps its memory between calls if its API allows that. The output buffers are reused.
+- Default settings. RapidJSON is measured with its checks for UTF-8 and exact doubles, which the
+  others have built in, and once without them for `twitter.json`.
+- CI machines are shared and differ between runs. Compare within one table, not across tables. We have seen the
+  same ratio move by 10 % and more between runs.
 
----
-
-## 🔗 Language Bindings Performance
-
-`qbuem-json` provides high-performance bindings for **Python**, **Go**, and **Rust**. The automated benchmark dashboard above includes a dedicated section for these bindings, comparing them against the native JSON libraries in each language.
-
----
-
-## 🔗 Object Mapping (Nexus Fusion)
-
-Unlike DOM-based parsing, **Nexus Fusion** maps JSON directly to C++ structs. These benchmarks measure the latency of full deserialization into complex STL types.
-
-> [!TIP]
-> Use the "Dataset" selector above to switch between Standard DOM (twitter.json, etc.) and Object Mapping (Simple Object, Extreme Harsh STL) results.
-
----
-
-## ⚙️ Architecture-Specific Optimizations
-
-| Architecture | Technique | Benefit |
-|:---|:---|:---|
-| **x86_64** | AVX-512 64B/iter Stage 1 scan | Extracts structural tokens in a single pass, ahead of parsing |
-| **x86_64** | BMI2 `PEXT`/`PDEP` | Bit-manipulation for separator extraction without branches |
-| **Apple Silicon** | NEON 16B vectorized bitmasks | Branchless character detection tuned for 128-byte M-series cache lines |
-| **All** | SWAR (SIMD Within A Register) | 8 bytes/cycle string scan using 64-bit GPR — no SIMD required for short strings |
-| **All** | KeyLenCache | O(1) key lookup for repeated object schemas (e.g., JSON arrays of same-shape objects) |
-| **All** | Schubfach dtoa (R. Giulietti / yyjson port) | Shortest round-trip double→decimal — 2–3× faster than `std::to_chars(double)`, no trailing zeros |
-| **All** | yy-itoa (Y. Yuan / yyjson port) | Integer→decimal via 2-digit table + multiply-shift — zero division instructions |
-| **All** | Russ Cox Fast Unrounded Scaling ([Cox 2026](https://research.swtch.com/fp)) | Stage-2 parser: ceiling of table high word (`ph_ceil = ph + (pl≠0)`) makes sticky bit always decisive — resolves the ~1.2 % of cases Eisel-Lemire cannot, without `strtod` |
-
-
----
-
-## Reproducing our benchmarks
-
-The benchmark suite is open source and you can run it on your own hardware in
-under 10 minutes.
-
-### Prerequisites
-
-| Requirement | Notes |
-|:---|:---|
-| Linux x86_64 or macOS Apple Silicon | Windows is not yet supported for benchmarks |
-| GCC 13+ or Clang 18+ | Must support C++20 and `-march=native` |
-| CMake 3.21+ | For FetchContent and presets support |
-| ~500 MB disk | Benchmark datasets (downloaded automatically) |
-
-### Step-by-step
+What it does not measure: [compile time](./compile-time), binary size, memory under load, latency percentiles, and
+your data. If performance decides, put your own message into `compare.cpp`.
 
 ```bash
-# 1. Clone
-git clone https://github.com/qbuem/qbuem-json.git
-cd qbuem-json
-
-# 2. Download the standard benchmark datasets from simdjson-data
-mkdir -p bench_data
-for file in twitter.json canada.json citm_catalog.json gsoc-2018.json; do
-  curl -fsSL \
-    "https://raw.githubusercontent.com/simdjson/simdjson-data/master/jsonexamples/${file}" \
-    -o "bench_data/${file}"
-done
-
-# 3. Configure — point CMake at the pre-downloaded data directory
-cmake -B build_bench \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DQBUEM_JSON_BUILD_TESTS=OFF \
-  -DQBUEM_JSON_BUILD_BENCHMARKS=ON \
-  -DCMAKE_CXX_FLAGS="-march=native" \
-  -DBENCHMARK_DATA_PREDOWNLOAD_DIR="$(pwd)/bench_data"
-
-# 4. Build
-cmake --build build_bench -j$(nproc)
-
-# 5. Copy data files next to the binaries (bench_all re-invokes itself per library)
-cp bench_data/*.json build_bench/benchmarks/
-
-# 6. Run
-cd build_bench/benchmarks
-./bench_all --all       # DOM parsing + serialisation
-./bench_structs --all   # Struct-mapping (Nexus Fusion)
+git clone https://github.com/qbuem/qbuem-json.git && cd qbuem-json
+cmake -S benchmarks/compare -B build-compare -DCMAKE_BUILD_TYPE=Release   # GCC 14, Clang 20 or newer
+cmake --build build-compare --parallel
+./build-compare/compare > result.md
+python3 benchmarks/compare/summary.py result.md
 ```
 
-### Benchmark methodology
+Glaze needs C++23 and a recent compiler, which is why the comparison does; the library itself is C++20.
 
-| Parameter | Value |
-|:---|:---|
-| Measurement | Wall-clock time, `std::chrono::steady_clock`, nanosecond resolution |
-| Warmup | 5 dry runs before timing |
-| Iterations | 100 timed iterations per dataset/library pair |
-| Reported value | **Median** of 100 runs (robust against transient OS jitter) |
-| CPU affinity | `taskset -c 0` pins to a single core; turbo boost left as-is |
-| Allocator | System allocator (`malloc`); no jemalloc or tcmalloc |
-| Compiler flags | `-O3 -march=native -DNDEBUG` (same for all libraries) |
-| Memory | Allocation measured with a `std::pmr::monotonic_buffer_resource` wrapper |
+---
 
-### Competing library versions tested
+## Trend on `main`
 
-| Library | Pinned version | Source |
-|:---|:---|:---|
-| simdjson | v3.10.1 | FetchContent from GitHub |
-| yyjson | 0.10.0 | FetchContent from GitHub |
-| RapidJSON | master HEAD | FetchContent from GitHub |
-| Glaze | latest (C++23, optional) | FetchContent from GitHub |
-| nlohmann/json | v3.11.3 | FetchContent tarball |
+An older suite runs on every push to `main`. Its
+[raw results](https://github.com/qbuem/qbuem-json/blob/main/docs/public/benchmark-results.json) are in
+the repository. Use it to see changes over time; for a comparison of libraries use the
+tables above.
 
-All libraries are compiled from source with the same `-O3 -march=native` flags.
-The one exception: `yyjson` also receives `-march=native` explicitly via
-`target_compile_options` to ensure it can use AVX2/AVX-512 on x86_64 — the
-same hardware advantage qbuem-json uses.  This makes the comparison fair.
-
-### Frequently asked questions
-
-**Why is simdjson sometimes faster on twitter.json parse?**
-
-simdjson uses a two-pass architecture that defers validation to a lazy step,
-allowing Stage 1 to run without any structural bookkeeping.  qbuem-json's DOM
-engine produces a fully indexed tape in one pass, which pays a small overhead
-for the generality of O(1) random access.  On streaming/iterator workloads that
-don't need random access, simdjson's deferred model wins on parse throughput.
-qbuem-json leads on total parse+access+serialise latency for typical use cases.
-
-**Why is the harsh.json serialize time higher for some libraries?**
-
-`harsh.json` is a synthetically generated worst-case dataset with extremely deep
-nesting, long strings with many escape sequences, and a high proportion of
-floating-point values.  Serialiser throughput on this dataset is limited by
-`double`→decimal conversion speed; libraries using `snprintf` or `std::to_chars`
-fall significantly behind Schubfach.
-
-**Can I add my own library to the comparison?**
-
-Yes.  The benchmark harness in `benchmarks/` uses a plugin interface.  Open a
-pull request with an adapter in `benchmarks/adapters/` following the existing
-pattern.
+<BenchmarkCi />

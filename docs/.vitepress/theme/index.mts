@@ -1,11 +1,10 @@
 import DefaultTheme from 'vitepress/theme'
 import './custom.css'
 import TapeFlowDiagram from './components/TapeFlowDiagram.vue'
-import LazyLifecycle from './components/LazyLifecycle.vue'
-import SimdPipeline from './components/SimdPipeline.vue'
 import TreeVsTape from './components/TreeVsTape.vue'
 import TapeInspector from './components/TapeInspector.vue'
 import ParseErrorMap from './components/ParseErrorMap.vue'
+import StructReader from './components/StructReader.vue'
 import BenchmarkCi from './components/BenchmarkCi.vue'
 import type { Theme } from 'vitepress'
 
@@ -13,12 +12,11 @@ export default {
   extends: DefaultTheme,
   enhanceApp({ app, router }) {
     app.component('TapeFlowDiagram', TapeFlowDiagram)
-    app.component('LazyLifecycle', LazyLifecycle)
-    app.component('SimdPipeline', SimdPipeline)
     app.component('TreeVsTape', TreeVsTape)
     app.component('TapeInspector', TapeInspector)
     app.component('ParseErrorMap', ParseErrorMap)
     app.component('BenchmarkCi', BenchmarkCi)
+    app.component('StructReader', StructReader)
 
     // Doxygen pages are static HTML served outside VitePress's route system.
     // Using a capture-phase click listener (fires before Vue's handlers) so

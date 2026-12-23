@@ -50,16 +50,19 @@ jobs:
 
     - name: Install Clang 18 (Linux)
       if: matrix.install_clang
-      run: wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s 18
+      run: sudo apt-get update -qq && sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
 
     - name: Configure
-      run: >
-        cmake -B build
-        -DCMAKE_BUILD_TYPE=Debug
-        -DQBUEM_JSON_BUILD_TESTS=ON
-        -DQBUEM_JSON_BUILD_BENCHMARKS=OFF
-        -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
-        -DCMAKE_CXX_FLAGS="${{ matrix.flags }}"
+      run: | # again if a download fails
+        configure() {
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DQBUEM_JSON_BUILD_TESTS=ON \
+            -DQBUEM_JSON_BUILD_BENCHMARKS=OFF \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DCMAKE_CXX_FLAGS="${{ matrix.flags }}"
+        }
+        configure || { sleep 20; configure; } || { sleep 60; configure; }
 
     - name: Build
       run: cmake --build build -j3

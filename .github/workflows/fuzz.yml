@@ -4,12 +4,7 @@ name: Fuzz
 # target builds with ASan+UBSan+libFuzzer and runs for a bounded time seeded
 # from the in-repo corpus.  This guards the memory-safety / data-integrity bug
 # classes (buffer overflows, OOB reads, output blow-ups) that unit tests miss.
-#
-# Only the memory-safety targets run here.  The differential/semantic targets
-# (fuzz_diff vs nlohmann, fuzz_roundtrip) intentionally surface KNOWN, documented
-# behavioural differences — chiefly that as<string>() returns the raw (still
-# escaped) slice rather than decoding \uXXXX — so they are excluded from the
-# blocking gate; run them locally when working on string-decoding semantics.
+# fuzz_diff compares acceptance and values with an independent parser.
 
 on:
   push:
@@ -40,7 +35,7 @@ jobs:
 
     - name: Install Clang 18 + libFuzzer runtime
       run: |
-        wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s 18
+        sudo apt-get update -qq && sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
         sudo apt-get install -y libclang-rt-18-dev
 
     - name: Configure (fuzz targets)
@@ -63,7 +58,9 @@ jobs:
         status=0
         for t in fuzz_parse fuzz_dom fuzz_nexus fuzz_direct fuzz_pmr \
                  fuzz_patch fuzz_api_stress fuzz_rfc8259 fuzz_float fuzz_cbor \
-                 fuzz_ndjson fuzz_jsonpath fuzz_sax fuzz_apply_patch fuzz_reflect; do
+                 fuzz_ndjson fuzz_jsonpath fuzz_sax fuzz_apply_patch fuzz_reflect \
+                 fuzz_typed_strings fuzz_strict fuzz_direct_reader \
+                 fuzz_diff fuzz_edit fuzz_roundtrip; do
           echo "::group::$t (${SECS}s)"
           if ! ./build-fuzz/fuzz/$t fuzz/corpus -dict=fuzz/json.dict \
                  -max_len=65536 -rss_limit_mb=4096 -max_total_time=$SECS \

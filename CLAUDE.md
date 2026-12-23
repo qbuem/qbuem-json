@@ -15,7 +15,7 @@ Existing Korean comments in legacy files should be translated to English when to
 
 ## Project Overview
 
-**qbuem-json v1.1.0** — Single-header C++20 JSON library.
+**qbuem-json** — Single-header C++20 JSON library.
 RFC 8259 compliant, IEEE 754 round-trip, zero external dependencies.
 
 - **Single header**: `include/qbuem_json/qbuem_json.hpp` — ALL logic lives here
@@ -111,17 +111,13 @@ QBUEM_JSON_FIELDS(Child, id, name, birth_date)
 // 2. Serialize → JSON string
 std::string json = qbuem::write(child);
 
-// 3. Deserialize ← JSON string (returns Result<T>)
-auto result = qbuem::read<Child>(json_str);
-if (!result) {
-    // result.error() contains parse error info
-}
-Child c = *result;
+// 3. Deserialize ← JSON string (throws qbuem::parse_error unless it is valid RFC 8259)
+Child c = qbuem::read<Child>(json_str);
 
 // 4. Parse a byte-span body
 auto body_sv = std::string_view{
     reinterpret_cast<const char*>(body.data()), body.size()};
-auto child_r = qbuem::read<Child>(body_sv);
+Child from_body = qbuem::read<Child>(body_sv);
 
 // 5. CBOR binary (RFC 8949) — same field list, no extra registration
 std::string bytes = qbuem::cbor::encode(child);          // → compact binary

@@ -6,12 +6,9 @@
  *
  * Uses qbuem::write() / qbuem::read<T>() exclusively (public API).
  *
- * NOTE: qbuem::read<std::string>(json) returns the RAW JSON string byte content
- * without converting escape sequences. So "hello\\nworld" parsed as a string
- * gives back the string with a literal backslash-n, not a newline character.
- * String round-trips through write/read only preserve strings that don't
- * contain characters requiring JSON escape sequences (quotes, backslashes,
- * control chars). Tests are designed to reflect this real behavior.
+ * NOTE: the typed mapping (read / fuse) decodes JSON escape sequences, so every
+ * std::string round-trips through write/read. Only the DOM accessors
+ * as<std::string>() / as<std::string_view>() return the raw source bytes.
  */
 
 #include <qbuem_json/qbuem_json.hpp>
@@ -483,11 +480,8 @@ TEST(NumericEdge, UInt32Max) {
 }
 
 // ─── String: serialization-level checks (qbuem::write escaping)
-// ─────────────── Note: qbuem-json stores strings verbatim in parse tape.
-// qbuem::write(s) escapes s→JSON. qbuem::read<string>(json) re-parses the JSON
-// string but stores the raw un-decoded bytes from the JSON source.
-// Thus roundtrip of strings with special chars returns the JSON-escaped form,
-// not the original string. These tests verify the ESCAPING behavior.
+// ─────────────── These tests verify the ESCAPING behavior of write(); decoding
+// on the way back in is covered by StringDecode below.
 
 TEST(StringEdge, EmptyStringSerializes) {
   EXPECT_EQ(qbuem::write(std::string("")), "\"\"");
@@ -572,6 +566,57 @@ TEST(StringEdge, AllPrintableASCII) {
   EXPECT_EQ(roundtrip(s), s);
 }
 
+// ─── String: read / fuse decode what write escapes ───────────────────────────
+
+struct DecodeRec {
+  std::string text;
+  std::optional<std::string> opt;
+  std::vector<std::string> list;
+  std::map<std::string, std::string> map;
+  int after = 0;
+};
+QBUEM_JSON_FIELDS(DecodeRec, text, opt, list, map, after)
+
+struct DecodePlain { // no macro: reflection path
+  std::string text;
+  int after = 0;
+};
+
+TEST(StringDecode, EveryByteRoundtrips) {
+  std::string s;
+  for (int c = 0; c < 0x80; ++c) s += static_cast<char>(c);
+  s += "\xEC\x95\x88\xF0\x9F\x9A\x80";
+  EXPECT_EQ(roundtrip(s), s);
+  const DecodeRec in{s, s, {s, "plain", ""}, {{s, s}}, 7};
+  const std::string json = qbuem::write(in);
+  for (const DecodeRec &out : {qbuem::read<DecodeRec>(json), qbuem::fuse<DecodeRec>(json),
+                               qbuem::fuse_strict<DecodeRec>(json)}) {
+    EXPECT_EQ(out.text, s);
+    EXPECT_EQ(out.opt, s);
+    EXPECT_EQ(out.list, in.list);
+    EXPECT_EQ(out.map, in.map);
+    EXPECT_EQ(out.after, 7);
+    EXPECT_EQ(qbuem::write(out), json); // stable: no escape growth per cycle
+  }
+}
+
+TEST(StringDecode, UnicodeEscapes) {
+  const char *json = R"({"text":"\uc548\ub155 \ud83d\ude80 \ud800 a\/b","after":3})";
+  const std::string want = "\xEC\x95\x88\xEB\x85\x95 \xF0\x9F\x9A\x80 \xEF\xBF\xBD a/b";
+  for (const DecodePlain &out : {qbuem::read<DecodePlain>(json), qbuem::fuse<DecodePlain>(json),
+                                 qbuem::read_strict<DecodePlain>(json)}) {
+    EXPECT_EQ(out.text, want);
+    EXPECT_EQ(out.after, 3);
+  }
+}
+
+TEST(StringDecode, DomAccessorsStayRaw) {
+  Document doc;
+  auto v = parse(doc, R"({"k":"a\nb"})");
+  EXPECT_EQ(v["k"].as<std::string>(), "a\nb");
+  EXPECT_EQ(v["k"].decoded(), "a\nb");
+}
+
 // ─── Structural Mutation
 // ──────────────────────────────────────────────────────
 
@@ -625,10 +670,9 @@ TEST(StructuralMutation2, ArrayInsertJsonInDump) {
   Document doc;
   auto root = parse(doc, "[10,20,30]");
   root.insert_json(static_cast<size_t>(1), "15");
-  // Original tape subscripts unchanged
   EXPECT_EQ(root[0].as<int>(), 10);
-  EXPECT_EQ(root[1].as<int>(), 20); // original idx 1 still points to 20
-  // But dump() shows the inserted value
+  EXPECT_EQ(root[1].as<int>(), 15); // until 2.0: 20, unlike in dump()
+  EXPECT_EQ(root[2].as<int>(), 20);
   EXPECT_EQ(root.dump(), "[10,15,20,30]");
 }
 
@@ -675,7 +719,7 @@ TEST(IteratorCorrectness, ItemsSkipsErased) {
 
 // NOTE: elements() iterates the original parsed tape only.
 // push_back() results appear in dump() but NOT in elements().
-TEST(IteratorCorrectness, ElementsReflectsOriginalAfterErase) {
+TEST(IteratorCorrectness, ElementsAfterPushAndErase) {
   Document doc;
   auto root = parse(doc, "[1,2,3]");
   root.push_back(4);
@@ -684,14 +728,15 @@ TEST(IteratorCorrectness, ElementsReflectsOriginalAfterErase) {
   // dump() reflects all mutations
   EXPECT_EQ(root.dump(), "[2,3,4]");
 
-  // elements() only covers original tape (index 0 erased → [2,3] remain)
+  // so does elements(), which left out the 4 until 2.0
   std::vector<int> got;
   for (auto v : root.elements())
     got.push_back(v.as<int>());
 
-  ASSERT_EQ(got.size(), 2u); // indices 1&2 from original tape
+  ASSERT_EQ(got.size(), 3u);
   EXPECT_EQ(got[0], 2);
   EXPECT_EQ(got[1], 3);
+  EXPECT_EQ(got[2], 4);
 }
 
 TEST(IteratorCorrectness, ItemsAfterInsert) {
@@ -930,4 +975,313 @@ TEST(LargeStructADL, MissingFieldsKeepDefaults) {
   EXPECT_EQ(e.side,      0);
   EXPECT_FALSE(e.is_snapshot);
   EXPECT_EQ(e.trader_id, "");
+}
+
+// ── Fast paths of the typed mapping ──────────────────────────────────────────
+struct FastPath {
+  int64_t id = 0;
+  std::string name;
+  double price = 0;
+  std::vector<std::string> tags;
+  std::optional<int> opt;
+};
+QBUEM_JSON_FIELDS(FastPath, id, name, price, tags, opt)
+
+static void expect_fast_path(const FastPath &v, const std::string &json) {
+  EXPECT_EQ(v.id, 7) << json;
+  EXPECT_EQ(v.name, "n") << json;
+  EXPECT_EQ(v.price, 1.25) << json;
+  EXPECT_EQ(v.tags, (std::vector<std::string>{"a", "b"})) << json;
+  EXPECT_EQ(v.opt, std::optional<int>(3)) << json;
+}
+
+TEST(FieldOrder, EveryPermutationSpacingAndUnknownKey) {
+  std::vector<std::string> f = {R"("id":7)", R"("name":"n")", R"("opt":3)",
+                                R"("price":1.25)", R"("tags":["a","b"])"};
+  std::sort(f.begin(), f.end());
+  do {
+    for (const char *sep : {",", ", ", ",\n  ", R"(,"x":{"id":[1,"}"]},)"}) {
+      std::string json = "{";
+      for (size_t i = 0; i < f.size(); ++i) json += (i ? sep : "") + f[i];
+      json += "}";
+      expect_fast_path(qbuem::fuse<FastPath>(json), json);
+      expect_fast_path(qbuem::read<FastPath>(json), json);
+    }
+  } while (std::next_permutation(f.begin(), f.end()));
+}
+
+TEST(FieldOrder, MissingAndDuplicateFields) {
+  const std::string missing = R"({"id":7,"price":1.25})";
+  for (const FastPath &v : {qbuem::fuse<FastPath>(missing), qbuem::read<FastPath>(missing)}) {
+    EXPECT_EQ(v.id, 7);
+    EXPECT_EQ(v.price, 1.25);
+    EXPECT_TRUE(v.name.empty() && v.tags.empty() && !v.opt);
+  }
+  // Documented: the DOM keeps the first duplicate, fuse the last one.
+  const std::string dup = R"({"id":1,"name":"a","id":2,"name":"b"})";
+  EXPECT_EQ(qbuem::read<FastPath>(dup).id, 1);
+  EXPECT_EQ(qbuem::read<FastPath>(dup).name, "a");
+  EXPECT_EQ(qbuem::fuse<FastPath>(dup).id, 2);
+  EXPECT_EQ(qbuem::fuse<FastPath>(dup).name, "b");
+}
+
+TEST(StringWrite, EveryLengthAndSpecialPosition) {
+  // Short strings are copied and checked in overlapping blocks; compare each one
+  // with the reference escaping, across the 1024-byte writer buffer boundary.
+  for (size_t len = 0; len <= 70; ++len) {
+    for (size_t at = 0; at <= len; ++at) {
+      for (const char special : {'"', '\\', '\n', '\x01', '\x1f'}) {
+        std::string s(len, 'x'), want(len, 'x');
+        if (at < len) {
+          s[at] = special;
+          const std::string esc = special == '"'    ? "\\\""
+                                  : special == '\\' ? "\\\\"
+                                  : special == '\n' ? "\\n"
+                                  : special == 1    ? "\\u0001"
+                                                    : "\\u001f";
+          want.replace(at, 1, esc);
+        }
+        const FastPath v{7, s, 1.25, {std::string(900 + len, 'p'), s}, 3};
+        const std::string json = qbuem::write(v);
+        ASSERT_NE(json.find("\"name\":\"" + want + "\""), std::string::npos) << json;
+        ASSERT_NE(json.find(",\"" + want + "\"]"), std::string::npos) << json;
+        ASSERT_EQ(qbuem::fuse<FastPath>(json).name, s);
+      }
+    }
+  }
+}
+
+// read<T> reuses a per-thread document; nested reads and escaping Values must not
+// disturb each other.
+struct Nested {
+  int64_t inner = 0;
+  qbuem::Value kept;
+};
+inline void from_qbuem_json(const qbuem::Value &v, Nested &out) {
+  const std::string text = R"({"id":7,"name":"n","price":1.25,"tags":["a","b"],"opt":3})";
+  expect_fast_path(qbuem::read<FastPath>(text), text); // nested read
+  out.inner = v["n"].as<int64_t>();
+  out.kept = v["list"];
+}
+TEST(ReadDocument, NestedReadsAndEscapingValues) {
+  const std::string json = R"({"n":42,"list":[1,2,3]})";
+  const Nested a = qbuem::read<Nested>(json);
+  const std::string other = R"({"n":43,"list":[9]})";
+  const Nested b = qbuem::read<Nested>(other);
+  EXPECT_EQ(a.inner, 42);
+  EXPECT_EQ(b.inner, 43);
+  EXPECT_EQ(a.kept.dump(), "[1,2,3]");
+  EXPECT_EQ(b.kept.dump(), "[9]");
+}
+
+TEST(ReadDocument, UsableAfterAnException) {
+  EXPECT_THROW((void)qbuem::read<FastPath>("{\"id\":"), std::exception);
+  EXPECT_THROW((void)qbuem::read<FastPath>("{\"id\":\"str\"}"), std::exception);
+  EXPECT_EQ(qbuem::read<FastPath>("{\"id\":5}").id, 5);
+}
+
+TEST(BorrowedValues, StoredElementsKeepTheDocumentAlive) {
+  const std::string json = R"({"a":[10,20,30],"b":{"k":"v"}})";
+  std::vector<qbuem::Value> kept;
+  qbuem::Value assigned;
+  std::map<std::string, qbuem::Value> members;
+  {
+    qbuem::Document doc;
+    const qbuem::Value root = qbuem::parse(doc, json);
+    for (auto x : root["a"].elements()) kept.push_back(x);            // copy
+    for (auto x : root["a"].elements()) kept.push_back(std::move(x)); // move
+    for (const auto &x : root["a"].elements()) assigned = x;          // assign
+    for (auto [k, v] : root.items()) members.emplace(k, v);
+  }
+  ASSERT_EQ(kept.size(), 6u);
+  EXPECT_EQ(kept[1].as<int>(), 20);
+  EXPECT_EQ(kept[5].as<int>(), 30);
+  EXPECT_EQ(assigned.as<int>(), 30);
+  EXPECT_EQ(members["b"]["k"].as<std::string>(), "v");
+}
+
+// ── DirectReader: strict, tape-free read / fuse / fuse_strict ────────────────
+struct DirectAll {
+  int64_t id = -1;
+  uint8_t small = 9;
+  std::string name = "init";
+  double d = 0;
+  bool flag = false;
+  std::optional<int> opt;
+  std::vector<DirectAll> kids;
+  std::map<std::string, int> map;
+  std::set<int> set;
+  std::array<int, 3> arr{};
+  std::tuple<int, std::string> tup;
+};
+QBUEM_JSON_FIELDS(DirectAll, id, small, name, d, flag, opt, kids, map, set, arr, tup)
+
+static const std::string kDirectDoc =
+    R"({"id":-7,"small":255,"name":"a\n\u00e9\ud83d\ude00 한","d":-1.5e2,"flag":true,)"
+    R"("opt":null,"kids":[{"id":1,"kids":[]},{"opt":4}],"map":{"x":1,"y\t":2},)"
+    R"("set":[3,1,3],"arr":[1,2,3],"tup":[5,"t"],"zz":{"q":[true,false,null,1e5,"\\"]}})";
+
+template <typename T> static bool strict_accepts(const std::string &json, T &out) {
+  try {
+    out = qbuem::fuse_strict<T>(json);
+    return true;
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+static bool is_valid_json(const std::string &json) {
+  try {
+    qbuem::rfc8259::validate(json);
+    return true;
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+
+TEST(DirectReader, ReadsEveryKind) {
+  static_assert(qbuem::json::detail::direct_ok_<DirectAll>());
+  for (const std::string &json : {kDirectDoc, qbuem::write(qbuem::read<DirectAll>(kDirectDoc), 3)}) {
+    for (const DirectAll &v : {qbuem::read<DirectAll>(json), qbuem::fuse<DirectAll>(json),
+                               qbuem::fuse_strict<DirectAll>(json)}) {
+      EXPECT_EQ(v.id, -7);
+      EXPECT_EQ(v.small, 255);
+      EXPECT_EQ(v.name, "a\n\xC3\xA9\xF0\x9F\x98\x80 \xED\x95\x9C");
+      EXPECT_EQ(v.d, -150.0);
+      EXPECT_TRUE(v.flag);
+      EXPECT_FALSE(v.opt);
+      ASSERT_EQ(v.kids.size(), 2u);
+      EXPECT_EQ(v.kids[0].id, 1);
+      EXPECT_EQ(v.kids[1].opt, 4);
+      EXPECT_EQ(v.map, (std::map<std::string, int>{{"x", 1}, {"y\t", 2}}));
+      EXPECT_EQ(v.set, (std::set<int>{1, 3}));
+      EXPECT_EQ(v.arr, (std::array<int, 3>{1, 2, 3}));
+      EXPECT_EQ(v.tup, (std::tuple<int, std::string>{5, "t"}));
+    }
+  }
+}
+
+TEST(DirectReader, StrictNeverAcceptsDamagedInput) {
+  DirectAll out;
+  for (size_t n = 0; n < kDirectDoc.size(); ++n)
+    EXPECT_FALSE(strict_accepts(kDirectDoc.substr(0, n), out)) << n;
+  // Every single-byte change: accepted only if it is still valid JSON, and then
+  // read() agrees with the DOM.
+  for (size_t i = 0; i < kDirectDoc.size(); ++i)
+    for (const char c : {'"', '\\', '{', '}', '[', ']', ',', ':', '0', '1', '-', '.', 'e',
+                         ' ', 'n', 'u', '\x01', '\xff', '\xc3'}) {
+      std::string json = kDirectDoc;
+      json[i] = c;
+      if (strict_accepts(json, out)) {
+        ASSERT_TRUE(is_valid_json(json)) << json;
+      }
+      if (!is_valid_json(json)) continue;
+      DirectAll direct;
+      if (!qbuem::json::detail::DirectReader<qbuem::json::detail::DirectMode::Read>().run(
+              json, direct))
+        continue;
+      qbuem::Document doc;
+      const qbuem::Value root = qbuem::parse_strict(doc, json);
+      bool escaped = false; // the DOM does not decode keys
+      for (auto [k, v] : root.items()) escaped |= k.find('\\') != std::string_view::npos;
+      if (escaped) continue;
+      DirectAll dom;
+      qbuem::json::detail::from_json(root, dom);
+      ASSERT_EQ(qbuem::write(dom), qbuem::write(direct)) << json;
+    }
+}
+
+TEST(DirectReader, StrictRejectsValuesThatDoNotFit) {
+  DirectAll out;
+  for (const char *bad :
+       {R"({"small":256})", R"({"small":-1})", R"({"small":1.5})", R"({"small":1e1})",
+        R"({"id":9223372036854775808})", R"({"id":-9223372036854775809})", R"({"id":null})",
+        R"({"id":"1"})", R"({"id":true})", R"({"flag":1})", R"({"flag":null})", R"({"name":5})",
+        R"({"d":"1"})", R"({"arr":{}})", R"({"set":{}})", R"({"map":[]})", R"({"kids":[1]})",
+        R"({"id":01})", R"({"d":1.})", R"({"d":.5})", R"({"d":1.e5})", R"({"d":1e})",
+        R"({"d":-})", R"({"d":+1})", R"({"id":1,})", R"({"id":1 "d":2})", R"({"id" 1})",
+        R"({"zz":[1,]})", R"({"zz":[1})", R"({"name":"\q"})", R"({"name":"\u12G4"})"})
+    EXPECT_FALSE(strict_accepts(std::string(bad), out)) << bad;
+  ASSERT_TRUE(strict_accepts(std::string(R"({"id":-9223372036854775808,"small":255})"), out));
+  EXPECT_EQ(out.id, std::numeric_limits<int64_t>::min());
+  ASSERT_TRUE(strict_accepts(std::string(R"({"id":9223372036854775807,"d":0.5})"), out));
+  EXPECT_EQ(out.id, std::numeric_limits<int64_t>::max());
+}
+
+TEST(DirectReader, KeysWrittenWithEscapes) { // RFC 8259 section 8.3
+  const std::string json = R"({"\u0069d":4,"n\u0061me":"x"})";
+  for (const DirectAll &v : {qbuem::read<DirectAll>(json), qbuem::fuse<DirectAll>(json),
+                             qbuem::fuse_strict<DirectAll>(json)}) {
+    EXPECT_EQ(v.id, 4);
+    EXPECT_EQ(v.name, "x");
+  }
+}
+
+TEST(DirectReader, RelaxedCallsStayRelaxed) {
+  // Input the engine rejects behaves as before: fuse skips mismatches, null
+  // keeps the default, the DOM keeps the first duplicate and fuse the last.
+  EXPECT_EQ(qbuem::fuse<DirectAll>(R"({"id":"no","small":3})").small, 3);
+  EXPECT_EQ(qbuem::fuse<DirectAll>(R"({"id":null})").id, -1);
+  EXPECT_EQ(qbuem::read<DirectAll>(R"({"id":null})").id, -1);
+  EXPECT_EQ(qbuem::read<DirectAll>(R"({"id":1,"name":"","id":2})").id, 1);
+  EXPECT_EQ(qbuem::fuse<DirectAll>(R"({"id":1,"name":"","id":2})").id, 2);
+  // Sets and arrays were silently skipped by the relaxed scanner.
+  const DirectAll v = qbuem::fuse<DirectAll>(R"({"id":"no","set":[2,1],"arr":[4,5]})");
+  EXPECT_EQ(v.set, (std::set<int>{1, 2}));
+  EXPECT_EQ(v.arr, (std::array<int, 3>{4, 5, 0}));
+}
+
+struct DirectOuter {
+  DirectAll inner;
+};
+QBUEM_JSON_FIELDS(DirectOuter, inner)
+TEST(DirectReader, NullForNestedStruct) {
+  const std::string json = R"({"inner":null})";
+  EXPECT_EQ(qbuem::read<DirectOuter>(json).inner.id, -1);
+  EXPECT_THROW((void)qbuem::fuse<DirectOuter>(json), std::runtime_error);
+  EXPECT_THROW((void)qbuem::fuse_strict<DirectOuter>(json), std::runtime_error);
+}
+
+TEST(DirectReader, NestingIsBounded) {
+  for (const size_t depth : {size_t(500), size_t(5000), size_t(200000)}) {
+    std::string typed, other;
+    for (size_t i = 0; i < depth; ++i) typed += R"({"kids":[)";
+    typed += "{}";
+    for (size_t i = 0; i < depth; ++i) typed += "]}";
+    other = R"({"zz":)" + std::string(depth, '[') + std::string(depth, ']') + "}";
+    DirectAll out;
+    EXPECT_EQ(strict_accepts(typed, out), depth == 500);
+    EXPECT_EQ(strict_accepts(other, out), depth == 500);
+  }
+}
+
+// Every length across the block and decode-buffer boundaries.
+TEST(DirectReader, StringsOfEveryLength) {
+  for (size_t n = 0; n < 1100; n += n < 70 ? 1 : 37)
+    for (const std::string esc : {"", "\n", "\"", "\xEA\xB0\x80", "\xF0\x9F\x98\x80", "\x01"})
+      for (const size_t at : {size_t(0), n / 2, n}) {
+        DirectAll in;
+        in.name = std::string(n, 'a').insert(at, esc);
+        const std::string json = qbuem::write(in);
+        DirectAll out;
+        ASSERT_TRUE(strict_accepts(json, out)) << json;
+        ASSERT_EQ(out.name, in.name);
+      }
+}
+
+TEST(OverlayFlag, EditsStayVisibleAndClearOnReparse) {
+  qbuem::Document doc;
+  const std::string json = R"({"a":1,"b":[1,2,3],"c":"x"})";
+  qbuem::Value root = qbuem::parse(doc, json);
+  root["b"][1] = 9;
+  EXPECT_EQ(root["b"][1].as<int>(), 9);
+  int sum = 0;
+  for (auto x : root["b"].elements()) sum += x.as<int>();
+  EXPECT_EQ(sum, 13);
+  root.erase("a");
+  size_t members = 0;
+  for (auto [k, v] : root.items()) members += !k.empty();
+  EXPECT_EQ(members, 2u);
+  root = qbuem::parse(doc, json);
+  EXPECT_EQ(root["a"].as<int>(), 1);
+  EXPECT_EQ(root["b"][1].as<int>(), 2);
 }

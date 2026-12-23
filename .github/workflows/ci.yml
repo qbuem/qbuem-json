@@ -121,7 +121,7 @@ jobs:
     - name: Install Clang 18 (Ubuntu x86_64)
       if: runner.os == 'Linux' && matrix.compiler == 'clang' && matrix.arch == 'x86_64'
       run: |
-        wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s 18
+        sudo apt-get update -qq && sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
 
     - name: Install GCC 14 (Ubuntu aarch64)
       if: runner.os == 'Linux' && matrix.compiler == 'gcc' && matrix.arch == 'aarch64'
@@ -132,7 +132,7 @@ jobs:
     - name: Install Clang 18 (Ubuntu aarch64)
       if: runner.os == 'Linux' && matrix.compiler == 'clang' && matrix.arch == 'aarch64'
       run: |
-        wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s 18
+        sudo apt-get update -qq && sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
 
     # ── Build cache (ccache) ─────────────────────────────────────────────────
 
@@ -148,13 +148,16 @@ jobs:
       env:
         CC: ${{ matrix.cc }}
         CXX: ${{ matrix.cxx }}
-      run: >
-        cmake -B build
-        -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-        -DQBUEM_JSON_BUILD_TESTS=ON
-        -DQBUEM_JSON_BUILD_BENCHMARKS=OFF
-        -DCMAKE_C_COMPILER_LAUNCHER=ccache
-        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      run: | # again if a download fails
+        configure() {
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DQBUEM_JSON_BUILD_TESTS=ON \
+            -DQBUEM_JSON_BUILD_BENCHMARKS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        }
+        configure || { sleep 20; configure; } || { sleep 60; configure; }
 
     # ── Build ────────────────────────────────────────────────────────────────
 
@@ -186,7 +189,7 @@ jobs:
     - uses: actions/checkout@v7
 
     - name: Install Clang 18
-      run: wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s 18
+      run: sudo apt-get update -qq && sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
 
     - name: Fetch conformance suites (pinned)
       run: |
@@ -204,12 +207,15 @@ jobs:
       env:
         CC: clang-18
         CXX: clang++-18
-      run: >
-        cmake -B build-conformance
-        -DCMAKE_BUILD_TYPE=Debug
-        -DQBUEM_JSON_BUILD_TESTS=ON
-        -DQBUEM_JSON_BUILD_BENCHMARKS=OFF
-        -DQBUEM_JSON_SANITIZE=ON
+      run: | # again if a download fails
+        configure() {
+          cmake -B build-conformance \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DQBUEM_JSON_BUILD_TESTS=ON \
+            -DQBUEM_JSON_BUILD_BENCHMARKS=OFF \
+            -DQBUEM_JSON_SANITIZE=ON
+        }
+        configure || { sleep 20; configure; } || { sleep 60; configure; }
 
     - name: Build conformance tests
       run: cmake --build build-conformance --target test_jsontestsuite test_rfc_conformance -j2

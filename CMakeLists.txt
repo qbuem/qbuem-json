@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14)
-project(qbuem_json VERSION 1.16.0 LANGUAGES CXX)
+project(qbuem_json VERSION 2.0.0 LANGUAGES CXX)
 
 # Library Target
 add_library(qbuem_json INTERFACE)
@@ -39,7 +39,7 @@ include(FetchContent)
 if(QBUEM_JSON_BUILD_TESTS OR QBUEM_JSON_BUILD_BENCHMARKS OR QBUEM_JSON_BUILD_FUZZ)
     FetchContent_Declare(
         nlohmann_json
-        URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+        URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
     )
     FetchContent_MakeAvailable(nlohmann_json)
 endif()
@@ -81,10 +81,4 @@ endif()
 option(QBUEM_JSON_BUILD_FUZZ "Build libFuzzer fuzz targets (requires Clang)" OFF)
 if(QBUEM_JSON_BUILD_FUZZ)
     add_subdirectory(fuzz)
-endif()
-
-# Language bindings (Optional)
-option(QBUEM_JSON_BUILD_BINDINGS "Build C shared library + language bindings" OFF)
-if(QBUEM_JSON_BUILD_BINDINGS)
-    add_subdirectory(bindings)
 endif()

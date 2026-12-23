@@ -1,75 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" width="960" height="280">
-  <defs>
-    <!-- Hex tile pattern (same as brand image background) -->
-    <pattern id="hexTile" x="0" y="0" width="72" height="83" patternUnits="userSpaceOnUse">
-      <polygon points="36,3 66,20 66,54 36,71 6,54 6,20"
-               fill="none" stroke="#1a2744" stroke-width="0.8" opacity="0.10"/>
-    </pattern>
-    <!-- Left fade for pattern -->
-    <linearGradient id="fadeRight" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%"   style="stop-color:#f5f0e5;stop-opacity:1"/>
-      <stop offset="55%"  style="stop-color:#f5f0e5;stop-opacity:0.85"/>
-      <stop offset="100%" style="stop-color:#f5f0e5;stop-opacity:0.40"/>
-    </linearGradient>
-    <linearGradient id="fadeLeft" x1="100%" y1="0%" x2="0%" y2="0%">
-      <stop offset="0%"   style="stop-color:#f5f0e5;stop-opacity:1"/>
-      <stop offset="50%"  style="stop-color:#f5f0e5;stop-opacity:0.5"/>
-      <stop offset="100%" style="stop-color:#f5f0e5;stop-opacity:0"/>
-    </linearGradient>
-  </defs>
-
-  <!-- ── Background ── -->
-  <rect width="960" height="280" fill="#f5f0e5"/>
-  <!-- Hex pattern covering full area -->
-  <rect width="960" height="280" fill="url(#hexTile)"/>
-  <!-- Vignette: edges fade the pattern -->
-  <rect width="260" height="280" fill="url(#fadeRight)"/>
-  <rect x="700" width="260" height="280" fill="url(#fadeLeft)"/>
-
-  <!-- ══ LEFT SECTION — Logo block ══════════════════════════════════ -->
-
-  <!-- Hexagon icon -->
-  <path d="M58 30 L106 57 L106 111 L58 138 L10 111 L10 57 Z" fill="#1a2744"/>
-  <!-- inner subtle ring -->
-  <path d="M58 37 L99 61 L99 107 L58 131 L17 107 L17 61 Z"
-        fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="1.5"/>
-
-  <!-- Q circle (white) -->
-  <ellipse cx="47" cy="87" rx="14" ry="15.5" fill="none"
-           stroke="#ffffff" stroke-width="5.5" stroke-linecap="round"/>
-  <!-- Q tail in gold -->
-  <line x1="54" y1="97" x2="63" y2="107"
-        stroke="#c4a052" stroke-width="5.5" stroke-linecap="round"/>
-  <!-- } in gold -->
-  <text x="67" y="98" font-family="Georgia, 'Times New Roman', serif"
-        font-size="26" font-weight="bold" fill="#c4a052"
-        dominant-baseline="middle">}</text>
-
-  <!-- qbuem-json wordmark (italic bold, dark navy) -->
-  <text x="126" y="95" font-family="Georgia, 'Palatino Linotype', 'Book Antiqua', serif"
-        font-size="46" font-weight="bold" font-style="italic"
-        fill="#1a2744" dominant-baseline="middle"
-        letter-spacing="-1">qbuem-json</text>
-
-  <!-- Tagline "small changes, big future" in gold -->
-  <text x="130" y="130" font-family="Georgia, 'Palatino Linotype', serif"
-        font-size="17" font-style="italic" font-weight="normal"
-        fill="#c4a052" dominant-baseline="middle"
-        letter-spacing="0.3">small changes, big future</text>
-
-  <!-- ══ DIVIDER ══════════════════════════════════════════════════== -->
-  <line x1="490" y1="55" x2="490" y2="225"
-        stroke="rgba(26, 39, 68, 0.12)" stroke-width="1.5"/>
-
-  <!-- ══ RIGHT SECTION — Slogan ════════════════════════════════════ -->
-  <text x="520" y="108"
-        font-family="'Arial Black', 'Helvetica Neue', Arial, sans-serif"
-        font-size="42" font-weight="900" font-style="normal"
-        fill="#1a2744" dominant-baseline="middle"
-        letter-spacing="0.5">FEEL THE POWER OF</text>
-  <text x="520" y="166"
-        font-family="'Arial Black', 'Helvetica Neue', Arial, sans-serif"
-        font-size="42" font-weight="900" font-style="normal"
-        fill="#1a2744" dominant-baseline="middle"
-        letter-spacing="0.5">ULTIMATE JSON SPEED</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630"><defs><linearGradient id="bl" x1="0" y1="60" x2="0" y2="452" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#35a8e0"/><stop offset="1" stop-color="#3f74e6"/></linearGradient>
+<linearGradient id="br" x1="0" y1="60" x2="0" y2="452" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#3ee6d6"/><stop offset="1" stop-color="#35a8e0"/></linearGradient>
+<linearGradient id="bo" x1="160" y1="330" x2="330" y2="150" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4f86f0"/><stop offset=".55" stop-color="#35a8e0"/><stop offset="1" stop-color="#3ee6d6"/></linearGradient>
+<linearGradient id="bs" x1="0" y1="128" x2="0" y2="412" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#3ee6d6"/><stop offset=".42" stop-color="#35a8e0"/><stop offset="1" stop-color="#4f86f0"/></linearGradient>
+<linearGradient id="bf" x1="272" y1="0" x2="308" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0b1f55" stop-opacity="0"/><stop offset="1" stop-color="#0b1f55" stop-opacity=".45"/></linearGradient>
+<clipPath id="bc"><path clip-rule="evenodd" d="M244 128a106 106 0 1 0 .1 0zM244 182a52 52 0 1 1-.1 0z"/></clipPath><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a1330"/><stop offset="1" stop-color="#0d2a4a"/></linearGradient></defs>
+<rect width="1200" height="630" fill="url(#bg)"/><g transform="translate(70 145) scale(.66)"><g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<path d="M118 62C78 62 74 90 74 124V194C74 232 62 250 32 256C62 262 74 280 74 318V388C74 422 78 450 118 450" stroke="url(#bl)" stroke-width="44"/>
+<path d="M394 62C434 62 438 90 438 124V194C438 232 450 250 480 256C450 262 438 280 438 318V388C438 422 434 450 394 450" stroke="url(#br)" stroke-width="44"/>
+<circle cx="244" cy="234" r="79" stroke="url(#bo)" stroke-width="54"/>
+<path d="M262 120H312V348H262Z" fill="url(#bf)" clip-path="url(#bc)"/>
+<path d="M324 155V385" stroke="url(#bs)" stroke-width="54"/></g></g>
+<text x="470" y="270" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="92" font-weight="700" fill="#fff">qbuem-json</text>
+<text x="474" y="336" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="34" fill="#b9d3ea">Strict JSON, straight into your structs</text>
+<text x="474" y="420" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="27" fill="#3ee6d6">C++20 · single header · RFC 8259 · Apache 2.0</text>
+<text x="474" y="478" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="24" fill="#7f9bb8">small changes, big future</text></svg>

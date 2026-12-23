@@ -2,10 +2,6 @@
 # Build Artifacts
 .agent/
 .agent
-# Trailing slash: ignore CMake build directories (build/, build-asan/, build_bench/)
-# WITHOUT swallowing source files like bindings/rust/build.rs (the cxx-bridge build
-# script). The bare `build*` previously gitignored build.rs, so it was never
-# committed and the Rust bench failed to link in CI (no shim → undefined symbols).
 build*/
 .*cache
 _deps/
@@ -20,38 +16,18 @@ compile_commands.json
 .DS_Store
 
 
-# Programming Languages Artifacts
 # Python
-bindings/python/build/
 **/__pycache__/
 *.so
 *.dylib
-*.pyd
 venv/
 .venv/
-.pytest_cache/
-
-
-# Rust
-bindings/rust/target/
-**/Cargo.lock
-# ...but commit the binding crate's lock so CI resolves the cxx / cxx-build
-# family to a single, internally-consistent version. Without it, cargo re-resolves
-# them to drifting 1.0.x patches and the cxxbridge mangling numbers mismatch
-# (undefined `qbuem$rust$cxxbridge1$NNN$*` symbols → bench fails to link).
-!bindings/rust/Cargo.lock
 
 # Node.js
 **/node_modules/
 dist/
 out/
- 
- # Go
- bindings/go/bin/
- bindings/go/vendor/
- *.test
- *.exe
- *.out
+*.out
 
 
 # IDEs
@@ -62,6 +38,7 @@ out/
 # Keep config JSONs, ignore test data
 *.json
 !package.json
+!docs/.vitepress/theme/data/library.json
 !**/package.json
 !package-lock.json
 !**/package-lock.json
@@ -86,9 +63,7 @@ docs/api/reference/
 # *.py - Keep benchmarks and utility scripts
 # __pycache__/ - Covered above
 # **/node_modules - Covered above
-bindings/python/build/
-bindings/rust/target/
-bindings/go/qbuem_json.test
+*.egg-info/
 
 # Fuzzing
 fuzz/*.profraw

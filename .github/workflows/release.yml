@@ -23,13 +23,16 @@ jobs:
         run: |
           mkdir -p dist
           sha256sum include/qbuem_json/qbuem_json.hpp > dist/SHA256SUMS.txt
+          # The notes are the part of the changelog about this version.
+          awk -v v="[${GITHUB_REF_NAME#v}]" '/^## /{on = index($0, v) > 0; next} on' CHANGELOG.md > dist/notes.md
+          test -s dist/notes.md
 
       - name: Create GitHub Release
         id: create_release
         uses: softprops/action-gh-release@v3
         with:
-          name: "qbuem-json ${{ github.ref_name }}: The Ultimate High-Performance C++20 JSON Parser"
-          generate_release_notes: true
+          name: "qbuem-json ${{ github.ref_name }}"
+          body_path: dist/notes.md
           files: |
             include/qbuem_json/qbuem_json.hpp
             dist/SHA256SUMS.txt

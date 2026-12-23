@@ -1,6 +1,6 @@
 # Serialization
 
-qbuem-json's serializer is built for **extreme throughput**. It uses a Stream-Push model that writes directly to an output buffer — no intermediate allocations, no `sprintf`, no `std::to_string`.
+`write` turns a C++ object into JSON, `dump` a parsed document. Both write straight into the output, without a tree in between.
 
 ---
 
@@ -48,7 +48,7 @@ std::string pretty = qbuem::write(o, 2);    // 2-space indented
 ```
 
 > [!TIP]
-> `qbuem::write` is universal. It works perfectly for structs whether you parse them via the **DOM Engine** (`qbuem::read`) or the **Nexus Engine** (`qbuem::fuse`).
+> A plain struct needs no `QBUEM_JSON_FIELDS`. See [Object Mapping](./mapping).
 
 **When to use `qbuem::write()`:**
 - Serializing application structs / STL containers to send over a network or write to disk.
@@ -64,17 +64,17 @@ std::string pretty = root.dump(2);   // 2-space pretty-print of a parsed Value
 
 ### Want to Re-Serialize to a Reusable Buffer?
 
+<!-- example: std::vector<int> my_struct; -->
 ```cpp
 std::string buf;
 buf.reserve(4096);
 
 // From a parsed document (mutations reflected):
-root.dump(buf);        // appends into buf — reuse across loop iterations
-buf.clear();
+root.dump(buf);                    // replaces what is in buf
 
 // From a C++ object:
-qbuem::write_to(buf, my_struct);
 buf.clear();
+qbuem::write_to(buf, my_struct);   // appends to buf
 ```
 
 ---
@@ -83,11 +83,12 @@ buf.clear();
 
 [NDJSON](https://jsonlines.org/) (newline-delimited JSON — one value per line) is
 the standard for logs, ML datasets, and streamed LLM output. `read_lines<T>`
-decodes **one record at a time, reusing a single document**, so a multi-GB file
-is processed in bounded memory:
+decodes **one record at a time, reusing a single document**, so the memory
+needed is that of the text and the longest record:
 
+<!-- example: struct LogEntry { int level = 0; std::string msg; }; void index(const LogEntry &); std::string buf; -->
 ```cpp
-// Streaming callback — constant memory regardless of file size
+// One record at a time
 qbuem::read_lines<LogEntry>(text, [](LogEntry&& e) {
     index(e);
 });
@@ -127,13 +128,9 @@ forms, minimal string escaping, and `-0` normalized to `0`. Input is
 **strict-parsed** (a canonical form is only meaningful for valid input), so
 malformed JSON throws `qbuem::parse_error`.
 
-> [!NOTE] Scope vs byte-exact RFC 8785
-> Two intentional simplifications: keys are ordered by Unicode code point (UTF-8
-> byte order) rather than UTF-16 — identical except for keys with
-> supplementary-plane characters — and numbers use the library's shortest
-> round-trip form, which matches RFC 8785 across the common range but may differ
-> in exponential notation for extreme magnitudes (`1E21` vs `1e+21`). For
-> in-toolchain hashing/dedup this is fully deterministic.
+> [!NOTE]
+> The output is that of RFC 8785: the vectors of its author come out byte for byte, with keys in UTF-16 order and numbers as in
+> JavaScript (`1e+21`).
 >
 > **CBOR is canonical by construction:** a `QBUEM_JSON_FIELDS` struct always emits
 > a definite-length map with fields in declaration order and shortest integers —
@@ -146,16 +143,11 @@ malformed JSON throws `qbuem::parse_error`.
 ```cpp
 #include <qbuem_json/qbuem_json.hpp>
 
-// Serialize any type with a single call
-std::string json = qbuem::write(42);           // "42"
-std::string json = qbuem::write(true);         // "true"
-std::string json = qbuem::write("hello");      // "\"hello\""
-
 std::vector<int> v = {1, 2, 3};
-std::string json = qbuem::write(v);            // "[1,2,3]"
+std::string list = qbuem::write(v);            // [1,2,3]
 
 std::map<std::string, int> m = {{"a", 1}};
-std::string json = qbuem::write(m);            // "{\"a\":1}"
+std::string object = qbuem::write(m);          // {"a":1}
 ```
 
 ---
@@ -216,6 +208,7 @@ std::string pretty4 = qbuem::write(cfg, 4);
 
 The highest-performance option. Appends to an existing `std::string` buffer to avoid repeated allocations in hot loops.
 
+<!-- example: std::vector<int> event_stream; -->
 ```cpp
 std::string buffer;
 buffer.reserve(4096); // warm up once
@@ -223,7 +216,7 @@ buffer.reserve(4096); // warm up once
 for (auto& event : event_stream) {
     buffer.clear();
     qbuem::write_to(buffer, event); // no malloc after buffer is warmed up!
-    send_to_kafka(buffer);
+    send(buffer);
 }
 ```
 
@@ -279,108 +272,15 @@ send(buf);
 
 ## 📦 Large Structs (> 32 Fields)
 
-`QBUEM_JSON_FIELDS` is a variadic macro that supports up to **32 fields** per struct. If your struct has more, you have two options:
-
-### Option A: Manual ADL Hooks (flat JSON layout preserved)
-
-Define `from_qbuem_json`, `to_qbuem_json`, and `append_qbuem_json` free functions yourself in the same namespace. These are exactly what the macro generates internally — you are just writing them by hand.
+A struct can have up to 32 members, with or without the macro. If you have more, nest them, which makes the JSON nested, too:
 
 ```cpp
-struct BigData {
-    // 33 fields — one too many for QBUEM_JSON_FIELDS
-    int f1, f2, f3, f4, f5, f6, f7, f8, f9, f10;
-    int f11, f12, f13, f14, f15, f16, f17, f18, f19, f20;
-    int f21, f22, f23, f24, f25, f26, f27, f28, f29, f30;
-    int f31, f32, f33;
-};
-
-// In the same namespace (or global if the struct is global):
-inline void from_qbuem_json(const qbuem::json::Value& v, BigData& o) {
-    qbuem::json::detail::from_json_field(v, "f1",  o.f1);
-    qbuem::json::detail::from_json_field(v, "f2",  o.f2);
-    // ... repeat for all 33 fields
-    qbuem::json::detail::from_json_field(v, "f33", o.f33);
-}
-
-inline void to_qbuem_json(qbuem::json::Value& v, const BigData& o) {
-    qbuem::json::detail::to_json_field(v, "f1",  o.f1);
-    // ... repeat for all 33 fields
-    qbuem::json::detail::to_json_field(v, "f33", o.f33);
-}
+struct Header { int64_t seq = 0; std::string source; };
+struct Prices { double bid = 0, ask = 0; };
+struct Event  { Header header; Prices prices; };   // {"header":{…},"prices":{…}}
 ```
 
-See the [API Reference — Large Structs](/api/#large-structs-32-fields) for the complete `append_qbuem_json` signature used by `qbuem::write()` and `qbuem::write_to()`.
-
-### Option B: Split into Sub-Structs (recommended if JSON shape is flexible)
-
-Decompose the large struct into smaller nested structs, each with ≤ 32 fields, and use `QBUEM_JSON_FIELDS` on all of them:
-
-```cpp
-struct EventHeader {
-    int64_t seq; int64_t ts; std::string symbol;
-    std::string venue; std::string feed; std::string session;
-};
-struct EventPrices {
-    double price; double qty; double bid; double ask;
-    double bid_qty; double ask_qty; int side; int type;
-};
-struct EventFlags {
-    bool is_snapshot; bool is_last; std::string trader_id;
-};
-struct BigEvent {
-    EventHeader header;
-    EventPrices prices;
-    EventFlags  flags;
-};
-
-QBUEM_JSON_FIELDS(EventHeader, seq, ts, symbol, venue, feed, session)
-QBUEM_JSON_FIELDS(EventPrices, price, qty, bid, ask, bid_qty, ask_qty, side, type)
-QBUEM_JSON_FIELDS(EventFlags,  is_snapshot, is_last, trader_id)
-QBUEM_JSON_FIELDS(BigEvent,    header, prices, flags)
-```
-
-> **Trade-off:** The JSON layout becomes nested (`"header": {...}, "prices": {...}`). If you need a flat JSON object with all fields at the top level, use Option A instead.
-
----
-
-## ⚡ Performance Tips
-
-### Tip 1: Reserve Your Buffer
-
-```cpp
-// Pre-estimate the output size to avoid reallocations
-std::string buf;
-buf.reserve(estimated_json_size);
-qbuem::write_to(buf, my_data);
-```
-
-### Tip 2: Reuse Buffers in Loops
-
-```cpp
-CompetitorData competitor;
-std::string output;
-output.reserve(512);
-
-for (const auto& match : live_matches) {
-    fill(competitor, match);
-    output.clear();
-    qbuem::write_to(output, competitor); // zero-alloc after warmup
-    publish(output);
-}
-```
-
-### Tip 3: Use `string_view` for Read-Only Strings
-
-When adding strings to your struct, use `std::string_view` where the source buffer is guaranteed to outlive the serialization call. This avoids a heap copy.
-
-```cpp
-struct LogEntry {
-    std::string_view level;   // pointer to a static string — zero copy
-    std::string message;       // owned string
-    int64_t timestamp;
-};
-QBUEM_JSON_FIELDS(LogEntry, level, message, timestamp)
-```
+If the JSON has to stay flat, [write the functions yourself](/api/#large-structs-32-fields).
 
 ---
 
@@ -391,19 +291,17 @@ qbuem-json uses **two purpose-built algorithms** instead of `std::to_chars` or `
 ### Integers — yy-itoa (Y. Yuan / yyjson, MIT)
 
 Integer-to-decimal conversion via a 2-digit ASCII lookup table and multiply-shift
-arithmetic — **zero division instructions** in the hot path. Dispatches to separate
-32-bit and 64-bit code paths for maximum throughput.
+arithmetic, without a division.
 
 ```cpp
-qbuem::write(9731);   // "9731"  — 3 multiplies, 2 table lookups, no div
+qbuem::write(9731);   // "9731"
 qbuem::write(-42LL);  // "-42"
 ```
 
-### Floats — Schubfach dtoa (R. Giulietti 2020, via yyjson, MIT)
+### Floats
 
-The Schubfach algorithm produces the **shortest decimal string that round-trips
-exactly** through any IEEE 754-conformant parser. Implemented with a 128-bit pow10
-table (1,336 precomputed constants) — no floating-point arithmetic, no fallback path.
+Doubles are written as the **shortest decimal text that reads back as the same value**, with one exact
+multiplication for the usual magnitudes and Schubfach for the rest.
 
 - **Bit-accurate round-tripping**: Parsing the output gives back the exact same `double`.
 - **Shortest representation**: Trailing zeros trimmed automatically.
@@ -420,7 +318,5 @@ qbuem::write(std::numeric_limits<double>::infinity()); // "null"
 ```
 
 > [!NOTE]
-> **Russ Cox + Eisel-Lemire** are used for number **parsing** (input → `double`).
-> **Schubfach + yy-itoa** are used for number **serialization** (number → string).
-> See [Numeric Serialization Theory](/theory/numeric-serialization) for a deep-dive
-> with diagrams, and [Acknowledgments](/guide/acknowledgments) for full attribution.
+> How it works: [Writing Numbers](/theory/numeric-serialization) and
+> [Reading Numbers](/theory/reading-numbers). Sources: [Acknowledgments](/guide/acknowledgments) for full attribution.

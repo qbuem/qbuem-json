@@ -1,0 +1,259 @@
+{
+  "value_bytes": 16,
+  "node_bytes": 8,
+  "samples": [
+    {
+      "label": "Object",
+      "json": "{ \"id\": 42, \"ok\": true }",
+      "nodes": [
+        {
+          "type": "ObjectStart",
+          "tag": 9,
+          "meta": 2415919110,
+          "offset": 0,
+          "length": 6,
+          "separator": 0
+        },
+        {
+          "type": "StringRaw",
+          "tag": 5,
+          "meta": 1342177282,
+          "offset": 3,
+          "length": 2,
+          "separator": 0
+        },
+        {
+          "type": "Integer",
+          "tag": 3,
+          "meta": 939524098,
+          "offset": 8,
+          "length": 2,
+          "separator": 2
+        },
+        {
+          "type": "StringRaw",
+          "tag": 5,
+          "meta": 1409286146,
+          "offset": 13,
+          "length": 2,
+          "separator": 1
+        },
+        {
+          "type": "BooleanTrue",
+          "tag": 1,
+          "meta": 402653188,
+          "offset": 18,
+          "length": 4,
+          "separator": 2
+        },
+        {
+          "type": "ObjectEnd",
+          "tag": 10,
+          "meta": 2684354560,
+          "offset": 23,
+          "length": 0,
+          "separator": 0
+        }
+      ]
+    },
+    {
+      "label": "Array",
+      "json": "{ \"a\": [1, 2, 3], \"b\": true }",
+      "nodes": [
+        {
+          "type": "ObjectStart",
+          "tag": 9,
+          "meta": 2415919114,
+          "offset": 0,
+          "length": 10,
+          "separator": 0
+        },
+        {
+          "type": "StringRaw",
+          "tag": 5,
+          "meta": 1342177281,
+          "offset": 3,
+          "length": 1,
+          "separator": 0
+        },
+        {
+          "type": "ArrayStart",
+          "tag": 7,
+          "meta": 2013265925,
+          "offset": 7,
+          "length": 5,
+          "separator": 2
+        },
+        {
+          "type": "Integer",
+          "tag": 3,
+          "meta": 805306369,
+          "offset": 8,
+          "length": 1,
+          "separator": 0
+        },
+        {
+          "type": "Integer",
+          "tag": 3,
+          "meta": 872415233,
+          "offset": 11,
+          "length": 1,
+          "separator": 1
+        },
+        {
+          "type": "Integer",
+          "tag": 3,
+          "meta": 872415233,
+          "offset": 14,
+          "length": 1,
+          "separator": 1
+        },
+        {
+          "type": "ArrayEnd",
+          "tag": 8,
+          "meta": 2147483648,
+          "offset": 15,
+          "length": 0,
+          "separator": 0
+        },
+        {
+          "type": "StringRaw",
+          "tag": 5,
+          "meta": 1409286145,
+          "offset": 19,
+          "length": 1,
+          "separator": 1
+        },
+        {
+          "type": "BooleanTrue",
+          "tag": 1,
+          "meta": 402653188,
+          "offset": 23,
+          "length": 4,
+          "separator": 2
+        },
+        {
+          "type": "ObjectEnd",
+          "tag": 10,
+          "meta": 2684354560,
+          "offset": 28,
+          "length": 0,
+          "separator": 0
+        }
+      ]
+    },
+    {
+      "label": "Text",
+      "json": "{ \"name\": \"Al\\u0069ce\" }",
+      "nodes": [
+        {
+          "type": "ObjectStart",
+          "tag": 9,
+          "meta": 2415919108,
+          "offset": 0,
+          "length": 4,
+          "separator": 0
+        },
+        {
+          "type": "StringRaw",
+          "tag": 5,
+          "meta": 1342177284,
+          "offset": 3,
+          "length": 4,
+          "separator": 0
+        },
+        {
+          "type": "StringRaw",
+          "tag": 5,
+          "meta": 1476395018,
+          "offset": 11,
+          "length": 10,
+          "separator": 2
+        },
+        {
+          "type": "ObjectEnd",
+          "tag": 10,
+          "meta": 2684354560,
+          "offset": 23,
+          "length": 0,
+          "separator": 0
+        }
+      ]
+    },
+    {
+      "label": "Number",
+      "json": "{ \"ratio\": 3.14, \"none\": null }",
+      "nodes": [
+        {
+          "type": "ObjectStart",
+          "tag": 9,
+          "meta": 2415919110,
+          "offset": 0,
+          "length": 6,
+          "separator": 0
+        },
+        {
+          "type": "StringRaw",
+          "tag": 5,
+          "meta": 1342177285,
+          "offset": 3,
+          "length": 5,
+          "separator": 0
+        },
+        {
+          "type": "NumberRaw",
+          "tag": 6,
+          "meta": 1744830468,
+          "offset": 11,
+          "length": 4,
+          "separator": 2
+        },
+        {
+          "type": "StringRaw",
+          "tag": 5,
+          "meta": 1409286148,
+          "offset": 18,
+          "length": 4,
+          "separator": 1
+        },
+        {
+          "type": "Null",
+          "tag": 0,
+          "meta": 134217732,
+          "offset": 25,
+          "length": 4,
+          "separator": 2
+        },
+        {
+          "type": "ObjectEnd",
+          "tag": 10,
+          "meta": 2684354560,
+          "offset": 30,
+          "length": 0,
+          "separator": 0
+        }
+      ]
+    }
+  ],
+  "errors": {
+    "assign": "qbuem::Value::set: there is no value here to change; add a member with set(key, value), an element with push_back(value)",
+    "escape": "RFC 8259 violation at line 1 column 15 (byte offset 14): invalid escape character",
+    "fuse_strict": "Nexus: expected number, got string at byte offset 16",
+    "missing": "qbuem::Value::as: value is missing, invalid, or deleted",
+    "missing-brace": "RFC 8259 violation at line 1 column 18 (byte offset 17): expected '}'",
+    "overflow": "qbuem::Value::as<integral>: malformed or out-of-range value",
+    "read": "qbuem::Value::as<integral>: not an integer (found string at line 1, column 17)",
+    "trailing-comma": "RFC 8259 violation at line 1 column 18 (byte offset 17): trailing comma in object",
+    "type": "qbuem::Value::as<integral>: not an integer (found string at line 1, column 11)",
+    "unterminated": "RFC 8259 violation at line 1 column 19 (byte offset 18): unterminated string",
+    "utf8": "RFC 8259 violation at line 1 column 16 (byte offset 15): invalid UTF-8 continuation byte in string"
+  },
+  "order": {
+    "bytes": 848,
+    "tree": 123,
+    "document": 2,
+    "document_again": 0,
+    "structs": 20,
+    "structs_again": 20
+  }
+}

@@ -36,10 +36,11 @@ arbitrary third-party CBOR is out of scope — decode into a known type.
 CBOR is a standardized, self-describing binary format — think "binary JSON" with an IETF spec. qbuem-json chose it over a hand-rolled custom binary format for three reasons:
 
 - **Cross-language by design.** The bytes carry their own type tags, so any RFC 8949 decoder reads them without a shared schema file. A C++ server can emit a frame that a TypeScript browser client decodes with `cbor-x` — no IDL, no codegen, no version drift between two hand-written codecs.
-- **Smaller and faster than JSON.** No quotes, no field-name repetition bloat beyond the keys themselves, integers and floats stored in their native binary width. Typical payloads are **~40% smaller** and decode **several times faster** than the equivalent JSON (see [Benchmarks](./benchmarks#cbor-binary-codec)).
+- **Smaller than JSON.** No quotes and separators, and numbers in binary: about a quarter smaller for an order with many strings, more if it is mostly numbers. It is not much faster than our JSON. See [Benchmarks](./benchmarks#cbor) for sizes and times.
 - **Zero new maintenance surface.** It reuses the existing field reflection and the same concept-based type dispatch as the JSON path. Registering a field once gets you JSON *and* CBOR; there is no second list to keep in sync.
 
-> **Rule of thumb.** Use **JSON** for config files, logs, debugging, and human-facing or REST surfaces. Use **CBOR** for hot-path machine-to-machine traffic — real-time WebSocket frames, game state deltas, bandwidth-constrained mobile links, and on-device binary persistence.
+> **Rule of thumb.** JSON, unless bytes matter and both ends are yours: mobile links, many small frames, files with
+> many numbers. You give up that you can read it.
 
 ---
 
@@ -47,6 +48,7 @@ CBOR is a standardized, self-describing binary format — think "binary JSON" wi
 
 All CBOR entry points live in `namespace qbuem::cbor`. Bytes are carried in a `std::string` used as a byte container.
 
+<!-- example-skip: a list of declarations -->
 ```cpp
 // ── Encode ──────────────────────────────────────────────────────────────────
 std::string  qbuem::cbor::encode(const T& obj);            // → new byte string
@@ -60,16 +62,18 @@ void         qbuem::cbor::decode_into<T>(std::string_view bytes, T& obj);  // fi
 
 - `decode<T>` throws [`qbuem::parse_error`](./errors) (with `.offset()`) on truncated, malformed, or type-mismatched input — it **never reads out of bounds**, so it is safe on untrusted network bytes.
 - Trailing bytes after the top-level item are ignored, which is convenient for length-framed messages (decode the item, advance by the frame length).
-- `encode_to` and `decode_into` reuse an existing buffer / object so a hot loop pays no per-message heap allocation.
+- `encode_to` appends to a string that you can use again, and `decode_into` fills an object that exists.
+- Strings are not checked to be valid UTF-8.
 
 ### Hot-loop pattern
 
+<!-- example: struct Delta { int id = 0; }; std::vector<Delta> outgoing; -->
 ```cpp
 std::string scratch;                 // reused across frames — keeps its capacity
 for (const auto& delta : outgoing) {
     scratch.clear();
     qbuem::cbor::encode_to(scratch, delta);
-    socket.send_binary(scratch);     // one encode, zero re-allocation
+    send(scratch);                   // no allocation once scratch is large enough
 }
 ```
 
@@ -95,6 +99,7 @@ CBOR decode/encode covers the **same type set as the JSON engine** — register 
 
 **Generic types.** A class template can be registered once for all instantiations with [`QBUEM_JSON_FIELDS_TPL`](./mapping#generic-template-types) — handy for a generic envelope like `Message<T>`:
 
+<!-- example: struct PlayerState { int hp = 0; } state; -->
 ```cpp
 template <typename T> struct Message { int64_t seq; T body; };
 QBUEM_JSON_FIELDS_TPL((typename T), (Message<T>), seq, body)
@@ -114,7 +119,7 @@ struct Tick { int64_t t; double px; int64_t qty; };
 QBUEM_JSON_FIELDS(Tick, t, px, qty)
 
 std::string frame = qbuem::cbor::encode(Tick{ 1718, 101.25, 500 });
-ws.send_binary(frame);
+send(frame);
 ```
 
 ```ts
@@ -138,11 +143,12 @@ The decoder is built for bytes coming off a socket:
 - **Recursion is depth-bounded** (1024) so a maliciously deep nesting can't exhaust the native stack.
 - It is exercised by a dedicated **libFuzzer target** (`fuzz_cbor`) under ASan/UBSan in CI, in addition to the unit suite.
 
+<!-- example: struct Msg { int id = 0; }; -->
 ```cpp
 auto safe_decode(std::string_view frame) -> std::optional<Msg> {
     try { return qbuem::cbor::decode<Msg>(frame); }
     catch (const qbuem::parse_error& e) {
-        log_warn("bad CBOR frame at offset {}", e.offset());
+        log_error("bad CBOR frame", e.offset());
         return std::nullopt;
     }
 }
@@ -152,6 +158,6 @@ auto safe_decode(std::string_view frame) -> std::optional<Msg> {
 
 ## See also
 
-- [CBOR Binary Codec (theory)](../theory/cbor) — the RFC 8949 data model, the definite-length map choice, and the positional decode fast path.
-- [Benchmarks → CBOR](./benchmarks#cbor-binary-codec) — measured encode/decode latency vs JSON and other CBOR libraries.
+- [How the CBOR codec works](../theory/cbor)
+- [Benchmarks → CBOR](./benchmarks#cbor): sizes and times, compared with JSON and other libraries.
 - [Object Mapping (Macros)](./mapping) — the `QBUEM_JSON_FIELDS` registration shared by both engines.

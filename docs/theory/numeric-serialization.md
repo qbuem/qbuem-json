@@ -1,27 +1,11 @@
-# Numeric Serialization: Schubfach + yy-itoa
+# Writing Numbers
 
-qbuem-json uses two state-of-the-art algorithms for converting numbers to their ASCII
-representations: **yy-itoa** for integers and **Schubfach** for floating-point.
-Together they are 2–3× faster than `std::to_chars` on GCC/Clang and completely
-eliminate `printf`/`snprintf`.
+Turning a number into text looks trivial and is one of the slowest parts of writing JSON. The naive way
+divides by ten once per digit, and for a `double` it is not even obvious which digits to print.
 
-Both algorithms originate from the open-source **[yyjson](https://github.com/ibireme/yyjson)**
-library (MIT License) by ibireme / Y. Yuan, with the floating-point core tracing back to
-**Raffaello Giulietti's** original Schubfach paper (2020).
-
----
-
-## Why `std::to_chars` Is Not Enough
-
-`std::to_chars` is excellent — but it has inherent costs:
-
-| Factor | `std::to_chars` | qbuem-json qj_nc |
-|:---|:---|:---|
-| **Integer** | Generic; handles all widths uniformly | Width-specialized dispatch — 32 vs 64-bit separate paths |
-| **Float** | Implementation-defined; libstdc++ uses Ryu or Dragon4 | Always Schubfach (consistent, tuned) |
-| **Division** | One `div`/`mod` per 1–2 digits | **Zero division** — multiply-shift trick |
-| **Apple Clang** | `std::to_chars(double)` unsupported before macOS 13 | Always available — pure C++20 |
-| **Trailing zeros** | Preserved (default) | Trimmed automatically (shortest decimal) |
+qbuem-json writes integers with **yy-itoa** from [yyjson](https://github.com/ibireme/yyjson), and doubles with
+**one exact multiplication**, with **Schubfach** for the unusual magnitudes. The result is always the shortest
+text that reads back as the same value.
 
 ---
 
@@ -29,6 +13,7 @@ library (MIT License) by ibireme / Y. Yuan, with the floating-point core tracing
 
 Converting an integer to decimal typically looks like this:
 
+<!-- example: unsigned n = 0; char *p = nullptr; -->
 ```cpp
 // Naive — one division per digit
 while (n > 0) {
@@ -37,8 +22,8 @@ while (n > 0) {
 }
 ```
 
-Each `%` and `/` is a hardware division instruction (~20–40 cycles on modern x86). For a
-6-digit number, that's 12 division operations.
+Compilers replace the division by a multiplication, but the loop still needs one step per digit, each
+waiting for the one before, and a branch whose end depends on the number.
 
 ### The 2-Digit Lookup Table
 
@@ -154,158 +139,61 @@ as low as 3–5 for values under 10,000.
 
 ---
 
-## Part 2 — Schubfach: Floating-Point Serialization
+## Part 2: Doubles
 
-Converting `3.141592653589793` (a `double`) to its string representation is a
-non-trivial numerical problem. The requirement is:
+The double nearest to 3.14 is really
 
-> **Shortest round-trip:** produce the shortest decimal string $d$ such that
-> parsing $d$ with any conformant parser gives back the **exact same `double`**.
-
-### Historical Context
-
-| Algorithm | Year | Notes |
-|:---|:---|:---|
-| **Dragon4** | 1990 | Steele & White — correct but slow (bignum arithmetic) |
-| **Grisu2** | 2010 | Loitsch — fast but sometimes produces non-shortest output |
-| **Grisu3** | 2010 | Loitsch — shortest but needs Dragon4 fallback for ~0.5% of values |
-| **Ryu** | 2018 | Mori — shortest, no fallback, 128-bit pow10 tables |
-| **Schubfach** | 2020 | Giulietti — shortest, no fallback, simpler branching than Ryu |
-
-qbuem-json uses **Schubfach** via the yyjson port, which adds optimizations for
-the common case (numbers with few significant digits, no exponent).
-
-### Core Idea: The Schubfach Interval
-
-Every `double` $v$ has a "acceptance interval" $[v^-, v^+]$ of decimal values that
-all round back to $v$ under IEEE 754. Schubfach finds the shortest decimal inside
-this interval.
-
-<div class="bd-diagram">
-  <div class="bd-col">
-    <div class="bd-group" style="width:100%;max-width:600px;">
-      <div class="bd-group__title">Finding the shortest decimal for a double</div>
-      <div class="bd-group__body">
-        <div class="bd-steps">
-          <div class="bd-step">
-            <div class="bd-step__num">1</div>
-            <div class="bd-step__body">
-              <div class="bd-step__title">Extract IEEE 754 components</div>
-              <div class="bd-step__desc">
-                Bit-cast <code>double</code> → <code>uint64_t</code> → separate <code>sig</code> (52-bit mantissa) and <code>exp</code> (11-bit exponent).<br>
-                No floating-point arithmetic needed after this step.
-              </div>
-            </div>
-          </div>
-          <div class="bd-step">
-            <div class="bd-step__num">2</div>
-            <div class="bd-step__body">
-              <div class="bd-step__title">Compute decimal exponent k</div>
-              <div class="bd-step__desc">
-                <code>k = ceil(exp × log₁₀(2))</code> — determines how many digits are needed.<br>
-                Pre-computed as an integer via: <code>k = (exp × 1233 + 1023) >> 12</code>
-              </div>
-            </div>
-          </div>
-          <div class="bd-step">
-            <div class="bd-step__num">3</div>
-            <div class="bd-step__body">
-              <div class="bd-step__title">128-bit pow10 table lookup</div>
-              <div class="bd-step__desc">
-                Look up precomputed <code>10^k</code> as a 128-bit fixed-point integer (1336 entries, 16 KB).<br>
-                Multiply <code>sig × pow10[k]</code> → 128-bit product → extract decimal significand.
-              </div>
-            </div>
-          </div>
-          <div class="bd-step">
-            <div class="bd-step__num">4</div>
-            <div class="bd-step__body">
-              <div class="bd-step__title">Trim trailing zeros</div>
-              <div class="bd-step__desc">
-                Remove trailing zeros from the decimal significand while the value still round-trips.<br>
-                Result: <em>shortest</em> decimal string. <code>3.0</code> prints as <code>"3"</code>, not <code>"3.00000000000000"</code>.
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
-### The 128-bit Multiplication (No Hardware Support Needed)
-
-The key computation is `sig × pow10[k]` — a 64×64→128 bit multiplication.
-
-<div class="bd-diagram">
-  <div class="bd-col">
-    <div class="bd-group" style="width:100%;max-width:600px;">
-      <div class="bd-group__title">128-bit integer multiply: platform dispatch</div>
-      <div class="bd-group__body">
-        <div class="bd-row" style="gap:1rem;align-items:stretch;">
-          <div class="bd-group" style="flex:1;margin:0;">
-            <div class="bd-group__title" style="font-size:0.7rem;">GCC / Clang</div>
-            <div class="bd-group__body">
-              <div class="bd-box bd-box--teal" style="font-size:0.78rem;">
-                <code>__uint128_t</code><br>
-                <small>Compiler emits <code>MUL</code>+<code>MULH</code> pair</small>
-              </div>
-            </div>
-          </div>
-          <div class="bd-group" style="flex:1;margin:0;">
-            <div class="bd-group__title" style="font-size:0.7rem;">ARM64 (GCC / Clang)</div>
-            <div class="bd-group__body">
-              <div class="bd-box bd-box--purple" style="font-size:0.78rem;">
-                <code>__uint128_t</code><br>
-                <small>lowers to <code>MUL</code> + <code>UMULH</code></small>
-              </div>
-            </div>
-          </div>
-          <div class="bd-group" style="flex:1;margin:0;">
-            <div class="bd-group__title" style="font-size:0.7rem;">32-bit / Generic</div>
-            <div class="bd-group__body">
-              <div class="bd-box" style="font-size:0.78rem;">
-                4 × 32-bit mul<br>
-                <small>Scalar long multiply</small>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
-### Concrete Example: `3.14`
-
-```
-double 3.14 → IEEE 754 bits:
-  sign=0, exp=1024 (biased), sig=0x91EB851EB851F (52 bits)
-
-Step 1: Extract
-  sig_bin = 0xC8F5C28F5C28F  (normalized: prepend implicit 1-bit)
-  exp_bin = 1 (actual exponent: 2^1 × 0.c8f5c...)
-
-Step 2: k = ceil(1 × log10(2)) = 1
-  → use pow10 table entry for k=1
-
-Step 3: sig × pow10[1] → 128-bit product → sig_dec = 314
-  exp_dec = -2  (means 314 × 10^-2 = 3.14)
-
-Step 4: Trim trailing zeros
-  314 has no trailing zeros → output "3.14"
+```text
+3.140000000000000124344978758017532527446746826171875
 ```
 
-Compare: `printf("%.17g", 3.14)` → `"3.1400000000000001"` (17 significant digits).
-Schubfach produces `"3.14"` — 14 fewer bytes, same information.
+Printing all of it is correct and useless. Printing 17 digits gives `3.1400000000000001`. What you want is
+the **shortest** text that still reads back as this exact double: `3.14`.
+
+Every double owns a small interval: all decimals nearer to it than to its neighbours. The task is to find the
+shortest decimal inside. The work is split by how common the numbers are.
+
+### Integers and up to four decimals
+
+Prices, percentages and measurements usually have few decimals. The value is multiplied by 10,000, rounded, and
+divided again. If that gives back the same double, those digits are the answer: two different decimals
+with at most 15 digits never share a double, so there can be no shorter one.
+
+### One exact multiplication
+
+A double is $m \times 2^{-n}$. For values between about 0.00006 and 4.5 × 10¹⁵, $n$ is between 1 and 66, and
+the power of ten that brings 15 or 16 digits in front of the decimal point is at most 10¹⁹. That fits into 64 bits, so
+
+$$m \times 10^e \times 2^{-n}$$
+
+is **one** 64 × 64-bit multiplication with an exact 128-bit result. No approximation, no error analysis. The
+product splits into a whole part and a fraction, and the interval around it is just as exact:
+
+1. If an integer lies inside the interval, it is the shortest text. Trailing zeros are dropped.
+2. If not, one more digit is needed: the fraction times ten, rounded.
+
+Which case it is cannot be predicted, so both are computed and one is selected without a branch. The sixteen
+digits are written with SIMD at once. The idea to split off the last digit like this comes from
+[zmij](https://github.com/vitaut/zmij).
+
+### Schubfach for the rest
+
+Very large and very small numbers need powers of ten that do not fit into 64 bits. They go through
+**Schubfach** (Raffaello Giulietti, 2020), ported from yyjson, with 128-bit powers from a table. It needs no fallback
+either.
+
+### Checked against the standard library
+
+The writer was compared with `std::to_chars` on 40 million doubles, on Arm64 and x86-64, with GCC and Clang:
+the same digits every time.
 
 ### Special Value Handling
 
 qbuem-json's `qj_nc::to_chars(double)` maps non-finite values to JSON-safe strings:
 
 ```cpp
-if (std::isinf(v) || std::isnan(v))  →  writes "null"
--0.0                                  →  writes "0"   (positive zero form)
+qbuem::write(std::numeric_limits<double>::infinity());   // null, and so is NaN
+qbuem::write(-0.0);                                      // -0: the sign is kept
 ```
 
 This is intentional — JSON has no syntax for infinity or NaN, and `null` is the
@@ -349,7 +237,7 @@ writes directly into the spare bytes via raw pointer:
               <div class="bd-step__title">Field writes: raw memcpy</div>
               <div class="bd-step__desc">
                 Key bytes, separator <code>:</code>, value bytes all written via <code>memcpy</code> to <code>write_ptr</code>.<br>
-                <strong>Zero reallocation. Zero bounds checks.</strong>
+                The room was reserved before, so these writes need no check.
               </div>
             </div>
           </div>
@@ -407,7 +295,7 @@ Putting it all together, here is what happens when you call `qbuem::write(my_str
             <div class="bd-group__title" style="font-size:0.7rem;">Float values</div>
             <div class="bd-group__body">
               <div class="bd-box bd-box--purple" style="font-size:0.78rem;">
-                <strong>Schubfach</strong><br>128-bit mul<br>trailing trim
+                <strong>one exact</strong><br>multiplication,<br>else Schubfach
               </div>
             </div>
           </div>
@@ -431,7 +319,7 @@ Putting it all together, here is what happens when you call `qbuem::write(my_str
 
 ## Attribution
 
-The `qj_nc` namespace in `qbuem_json.hpp` is a clean-room port and adaptation of
+The `qj_nc` namespace in `qbuem_json.hpp` is a port and adaptation of
 algorithms from two sources:
 
 ### yyjson (MIT License)
@@ -464,5 +352,5 @@ digit is placed into its "drawer" by the 128-bit computation.
 ## See Also
 
 - [Acknowledgments & References](/guide/acknowledgments) — full attribution list
-- [SIMD Acceleration](/theory/simd) — how parsing is accelerated
+- [Reading Numbers](/theory/reading-numbers) — the way back
 - [Nexus Fusion](/theory/nexus-fusion) — zero-tape struct mapping
