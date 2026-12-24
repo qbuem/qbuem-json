@@ -363,11 +363,20 @@ jobs:
       run: |
         git config user.name  "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
-        git add docs/public/benchmark-results.json
-        if git diff --cached --quiet; then
-          echo "Benchmark results unchanged — nothing to commit."
-        else
+        # A rerun starts from an old commit, and main may have moved on. The file is made anew each time, so
+        # it goes on top of whatever main is now: there is nothing to merge.
+        cp docs/public/benchmark-results.json "$RUNNER_TEMP/results.json"
+        for attempt in 1 2 3 4 5; do
+          git fetch origin main
+          git checkout --force -B publish FETCH_HEAD
+          cp "$RUNNER_TEMP/results.json" docs/public/benchmark-results.json
+          git add docs/public/benchmark-results.json
+          if git diff --cached --quiet; then
+            echo "Benchmark results unchanged — nothing to commit."
+            exit 0
+          fi
           git commit -m "chore: update CI benchmark results"
-          git pull --rebase origin main
-          git push origin HEAD:main
-        fi
+          if git push origin HEAD:main; then exit 0; fi
+          sleep $((attempt * 3))
+        done
+        exit 1
