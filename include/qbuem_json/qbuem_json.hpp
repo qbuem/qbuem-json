@@ -1,6 +1,6 @@
 /**
- * @brief qbuem-json v2.0.0 - strict JSON and CBOR, straight into C++20 structs
- * @version 2.0.0
+ * @brief qbuem-json v2.0.1 - strict JSON and CBOR, straight into C++20 structs
+ * @version 2.0.1
  *
  * v2.0.0: RFC 8259 is the default for parse, read<T> and fuse<T>; what 1.x accepted
  *         needs parse_relaxed() or QBUEM_JSON_RELAXED. Escapes in std::string members
@@ -100,7 +100,7 @@
 #ifndef QBUEM_JSON_HPP
 #define QBUEM_JSON_HPP
 
-#define QBUEM_JSON_VERSION 20000 // major * 10000 + minor * 100 + patch
+#define QBUEM_JSON_VERSION 20001 // major * 10000 + minor * 100 + patch
 
 #include <algorithm>
 #include <array>

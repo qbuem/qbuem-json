@@ -12,7 +12,7 @@ No CMake required — just copy the header.
 
 ```bash
 # Grab the header directly
-wget https://raw.githubusercontent.com/qbuem/qbuem-json/v2.0.0/include/qbuem_json/qbuem_json.hpp
+wget https://raw.githubusercontent.com/qbuem/qbuem-json/v2.0.1/include/qbuem_json/qbuem_json.hpp
 # or: cp include/qbuem_json/qbuem_json.hpp /your/project/include/
 ```
 
@@ -40,7 +40,7 @@ include(FetchContent)
 FetchContent_Declare(
     qbuem_json
     GIT_REPOSITORY https://github.com/qbuem/qbuem-json
-    GIT_TAG        v2.0.0
+    GIT_TAG        v2.0.1
 )
 FetchContent_MakeAvailable(qbuem_json)
 
@@ -78,7 +78,7 @@ target_link_libraries(your_target PRIVATE qbuem_json::qbuem_json)
 
 ```bash
 conan create . -s compiler.cppstd=20      # build & test the package locally
-# in your conanfile: requires = "qbuem-json/2.0.0"
+# in your conanfile: requires = "qbuem-json/2.0.1"
 ```
 
 **vcpkg** — an overlay port ships under `ports/qbuem-json/`:

@@ -57,6 +57,35 @@ jobs:
           cmake --build build
           ./build/app
 
+  fetch-content:
+    name: Part of another project
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Nothing but the library is built
+        run: |
+          mkdir consumer && cd consumer
+          cat > CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.14)
+          project(consumer CXX)
+          include(FetchContent)
+          FetchContent_Declare(qbuem_json SOURCE_DIR "$ENV{GITHUB_WORKSPACE}")
+          FetchContent_MakeAvailable(qbuem_json)
+          foreach(_other nlohmann_json gtest simdjson yyjson bench_all)
+            if(TARGET ${_other})
+              message(FATAL_ERROR "${_other} has come along")
+            endif()
+          endforeach()
+          add_executable(app main.cpp)
+          target_link_libraries(app PRIVATE qbuem_json::qbuem_json)
+          EOF
+          cat > main.cpp <<'EOF'
+          #include <qbuem_json/qbuem_json.hpp>
+          struct P { int x = 0; };
+          int main() { return qbuem::read<P>("{\"x\":7}").x == 7 ? 0 : 1; }
+          EOF
+          cmake -B build && cmake --build build && ./build/app
+
   conan:
     name: Conan create
     runs-on: ubuntu-latest
