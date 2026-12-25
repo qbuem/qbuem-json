@@ -1,7 +1,7 @@
 # Doxyfile 1.9.1
 
 PROJECT_NAME           = "qbuem-json"
-PROJECT_NUMBER         = "2.0.0"
+PROJECT_NUMBER         = "2.0.1"
 PROJECT_BRIEF          = "Single-header C++20 JSON + CBOR library — dual-engine SIMD DOM and zero-tape struct mapping. Zero dependencies."
 
 OUTPUT_DIRECTORY       = docs/api/

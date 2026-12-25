@@ -179,10 +179,10 @@ export default withMermaid(
                         applicationCategory: 'DeveloperApplication',
                         applicationSubCategory: 'C++ Library',
                         operatingSystem: 'Linux, macOS',
-                        version: '2.0.0',
-                        softwareVersion: '2.0.0',
-                        releaseNotes: 'https://github.com/qbuem/qbuem-json/releases/tag/v2.0.0',
-                        downloadUrl: 'https://github.com/qbuem/qbuem-json/releases/tag/v2.0.0',
+                        version: '2.0.1',
+                        softwareVersion: '2.0.1',
+                        releaseNotes: 'https://github.com/qbuem/qbuem-json/releases/tag/v2.0.1',
+                        downloadUrl: 'https://github.com/qbuem/qbuem-json/releases/tag/v2.0.1',
                         installUrl: 'https://qbuem.com/qbuem-json/guide/getting-started',
                         license: 'https://www.apache.org/licenses/LICENSE-2.0',
                         keywords: 'C++ JSON library, C++20 JSON, strict JSON parser, SIMD JSON, AVX-512 JSON, zero-allocation JSON, high-performance JSON, C++ backend JSON, API DTO serialization, microservice JSON, JSON serializer, single header JSON, header-only JSON, CBOR C++, RFC 8949 CBOR, binary serialization C++, nlohmann alternative, simdjson alternative, RapidJSON alternative',
@@ -241,7 +241,7 @@ export default withMermaid(
                         },
                         runtimePlatform: 'C++20',
                         targetProduct: { '@id': 'https://qbuem.com/qbuem-json/#application' },
-                        version: '2.0.0',
+                        version: '2.0.1',
                         license: 'https://www.apache.org/licenses/LICENSE-2.0',
                         keywords: 'C++, JSON, SIMD, AVX-512, CBOR, RFC 8259, parser, serializer, struct mapping',
                         author: { '@id': 'https://qbuem.com/#organization' }
@@ -264,7 +264,7 @@ export default withMermaid(
                                 '@type': 'HowToStep',
                                 position: 1,
                                 name: 'Download the header',
-                                text: 'Copy qbuem_json.hpp into your project: wget https://raw.githubusercontent.com/qbuem/qbuem-json/v2.0.0/include/qbuem_json/qbuem_json.hpp',
+                                text: 'Copy qbuem_json.hpp into your project: wget https://raw.githubusercontent.com/qbuem/qbuem-json/v2.0.1/include/qbuem_json/qbuem_json.hpp',
                                 url: 'https://qbuem.com/qbuem-json/guide/getting-started#option-a-single-header-drop-in'
                             },
                             {
@@ -317,7 +317,7 @@ export default withMermaid(
                                 name: 'How do I install qbuem-json?',
                                 acceptedAnswer: {
                                     '@type': 'Answer',
-                                    text: 'Option A (recommended): copy qbuem_json.hpp into your project with: wget https://raw.githubusercontent.com/qbuem/qbuem-json/v2.0.0/include/qbuem_json/qbuem_json.hpp. Option B: use CMake FetchContent. Option C: clone the repository and build with cmake. All options require a C++20 compiler (GCC 13+, Clang 18+, or Apple Clang).'
+                                    text: 'Option A (recommended): copy qbuem_json.hpp into your project with: wget https://raw.githubusercontent.com/qbuem/qbuem-json/v2.0.1/include/qbuem_json/qbuem_json.hpp. Option B: use CMake FetchContent. Option C: clone the repository and build with cmake. All options require a C++20 compiler (GCC 13+, Clang 18+, or Apple Clang).'
                                 }
                             },
                             {
@@ -397,9 +397,9 @@ export default withMermaid(
                     ]
                 },
                 {
-                    text: 'v2.0.0',
+                    text: 'v2.0.1',
                     items: [
-                        { text: 'Release Notes', link: 'https://github.com/qbuem/qbuem-json/releases/tag/v2.0.0' },
+                        { text: 'Release Notes', link: 'https://github.com/qbuem/qbuem-json/releases/tag/v2.0.1' },
                         { text: 'All Releases', link: 'https://github.com/qbuem/qbuem-json/releases' }
                     ]
                 }

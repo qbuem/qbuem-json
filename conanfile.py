@@ -6,7 +6,7 @@ from conan.tools.build import check_min_cppstd
 
 class QbuemJsonConan(ConanFile):
     name = "qbuem-json"
-    version = "2.0.0"
+    version = "2.0.1"
     license = "Apache-2.0"
     url = "https://github.com/qbuem/qbuem-json"
     homepage = "https://qbuem.com/qbuem-json/"

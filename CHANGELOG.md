@@ -10,6 +10,13 @@ Windows/MSVC is intentionally unsupported by design.
 
 ## [Unreleased]
 
+## [2.0.1] — 2026-12-26
+
+### Fixed
+- **Tests and benchmarks were built inside projects that take this library with `FetchContent` or `add_subdirectory()`.** With them came
+  four other JSON libraries, and the first run of CMake failed. They are built only if this is the project itself now, or with
+  `-DQBUEM_JSON_BUILD_TESTS=ON` and `-DQBUEM_JSON_BUILD_BENCHMARKS=ON`. The header is the same but for its version.
+
 ## [2.0.0] — 2026-12-23
 
 Strict by default, a new engine for structs, and public measurements against other libraries.

@@ -106,7 +106,7 @@ Map to structs whenever you can: it is faster, shorter, and the compiler checks 
 include(FetchContent)
 FetchContent_Declare(qbuem_json
     GIT_REPOSITORY https://github.com/qbuem/qbuem-json.git
-    GIT_TAG        v2.0.0
+    GIT_TAG        v2.0.1
 )
 FetchContent_MakeAvailable(qbuem_json)
 target_link_libraries(my_target PRIVATE qbuem_json::qbuem_json)
@@ -139,7 +139,7 @@ g++ -std=c++20 -O3 my_app.cpp -o my_app
   <a href="https://github.com/qbuem/qbuem-json/actions/workflows/ci.yml"><img src="https://github.com/qbuem/qbuem-json/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml"><img src="https://github.com/qbuem/qbuem-json/actions/workflows/sanitizers.yml/badge.svg" alt="Sanitizers" /></a>
   <a href="https://github.com/qbuem/qbuem-json/actions/workflows/fuzz.yml"><img src="https://github.com/qbuem/qbuem-json/actions/workflows/fuzz.yml/badge.svg" alt="Fuzz" /></a>
-  <a href="https://github.com/qbuem/qbuem-json/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/version-v2.0.0-blue" alt="v2.0.0" /></a>
+  <a href="https://github.com/qbuem/qbuem-json/releases/tag/v2.0.1"><img src="https://img.shields.io/badge/version-v2.0.1-blue" alt="v2.0.1" /></a>
   <a href="https://github.com/qbuem/qbuem-json/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0" /></a>
 </p>
 

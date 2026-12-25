@@ -1,5 +1,15 @@
 cmake_minimum_required(VERSION 3.14)
-project(qbuem_json VERSION 2.0.0 LANGUAGES CXX)
+project(qbuem_json VERSION 2.0.1 LANGUAGES CXX)
+
+# On only if this is the project itself, not a part of another one.
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(QBUEM_JSON_TOP_LEVEL ON)
+else()
+    set(QBUEM_JSON_TOP_LEVEL OFF)
+endif()
+option(QBUEM_JSON_BUILD_TESTS      "Build tests" ${QBUEM_JSON_TOP_LEVEL})
+option(QBUEM_JSON_BUILD_BENCHMARKS "Build benchmarks" ${QBUEM_JSON_TOP_LEVEL})
+option(QBUEM_JSON_BUILD_FUZZ       "Build libFuzzer fuzz targets (requires Clang)" OFF)
 
 # Library Target
 add_library(qbuem_json INTERFACE)
@@ -65,20 +75,17 @@ install(FILES
 )
 
 # Tests (Optional)
-option(QBUEM_JSON_BUILD_TESTS "Build tests" ON)
 if(QBUEM_JSON_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
 
 # Benchmarks (Optional)
-option(QBUEM_JSON_BUILD_BENCHMARKS "Build benchmarks" ON)
 if(QBUEM_JSON_BUILD_BENCHMARKS)
     add_subdirectory(benchmarks)
 endif()
 
 # Fuzz targets (Optional – requires Clang + libclang-rt-dev)
-option(QBUEM_JSON_BUILD_FUZZ "Build libFuzzer fuzz targets (requires Clang)" OFF)
 if(QBUEM_JSON_BUILD_FUZZ)
     add_subdirectory(fuzz)
 endif()

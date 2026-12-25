@@ -41,7 +41,7 @@
 
   <!-- Distribution -->
   <p>
-    <a href="https://github.com/qbuem/qbuem-json/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/version-v2.0.0-blue" alt="v2.0.0"></a>
+    <a href="https://github.com/qbuem/qbuem-json/releases/tag/v2.0.1"><img src="https://img.shields.io/badge/version-v2.0.1-blue" alt="v2.0.1"></a>
     <a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0"></a>
     <a href="https://github.com/qbuem/qbuem-json/blob/main/include/qbuem_json/qbuem_json.hpp"><img src="https://img.shields.io/badge/header--only-single%20file-lightgrey" alt="header-only"></a>
     <img src="https://img.shields.io/badge/dependencies-zero-brightgreen" alt="zero dependencies">
@@ -197,7 +197,7 @@ Copy [`qbuem_json.hpp`](include/qbuem_json/qbuem_json.hpp) into your project, or
 ```cmake
 include(FetchContent)
 FetchContent_Declare(qbuem_json GIT_REPOSITORY https://github.com/qbuem/qbuem-json.git
-                     GIT_TAG v2.0.0)
+                     GIT_TAG v2.0.1)
 FetchContent_MakeAvailable(qbuem_json)
 target_link_libraries(your_target PRIVATE qbuem_json::qbuem_json)
 ```
