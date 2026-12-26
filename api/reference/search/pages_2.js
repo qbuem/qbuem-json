@@ -1,0 +1,4 @@
+var searchData=
+[
+  ['context_20guide_0',['🤖 AI &amp;amp; Developer Context Guide',['../index.html#autotoc_md1',1,'']]]
+];

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="qbuem-json">
+<defs><linearGradient id="al" x1="0" y1="60" x2="0" y2="452" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1f7fb8"/><stop offset="1" stop-color="#16348a"/></linearGradient>
+<linearGradient id="ar" x1="0" y1="60" x2="0" y2="452" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#22d3c5"/><stop offset="1" stop-color="#1f7fb8"/></linearGradient>
+<linearGradient id="ao" x1="160" y1="330" x2="330" y2="150" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1b3f9c"/><stop offset=".55" stop-color="#1f7fb8"/><stop offset="1" stop-color="#22d3c5"/></linearGradient>
+<linearGradient id="as" x1="0" y1="128" x2="0" y2="412" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#22d3c5"/><stop offset=".42" stop-color="#1f7fb8"/><stop offset="1" stop-color="#1b3f9c"/></linearGradient>
+<linearGradient id="af" x1="272" y1="0" x2="308" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0b1f55" stop-opacity="0"/><stop offset="1" stop-color="#0b1f55" stop-opacity=".45"/></linearGradient>
+<clipPath id="ac"><path clip-rule="evenodd" d="M244 128a106 106 0 1 0 .1 0zM244 182a52 52 0 1 1-.1 0z"/></clipPath></defs>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<path d="M118 62C78 62 74 90 74 124V194C74 232 62 250 32 256C62 262 74 280 74 318V388C74 422 78 450 118 450" stroke="url(#al)" stroke-width="44"/>
+<path d="M394 62C434 62 438 90 438 124V194C438 232 450 250 480 256C450 262 438 280 438 318V388C438 422 434 450 394 450" stroke="url(#ar)" stroke-width="44"/>
+<circle cx="244" cy="234" r="79" stroke="url(#ao)" stroke-width="54"/>
+<path d="M262 120H312V348H262Z" fill="url(#af)" clip-path="url(#ac)"/>
+<path d="M324 155V385" stroke="url(#as)" stroke-width="54"/></g>
+</svg>
