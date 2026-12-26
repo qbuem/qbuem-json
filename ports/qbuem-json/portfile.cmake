@@ -8,7 +8,7 @@ vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO qbuem/qbuem-json
     REF "v${VERSION}"
-    SHA512 af754b5b8438a7146f656d012c94ec098029e623954c2bdbf8fca128b37dc56fa947a60c3f0d7bb65f6eab4e86a196ab7c2b8c27c20b62ddcd742da041db0b42
+    SHA512 4cb2eb01d63f034c01d233a6d9cbe6f07ba1f0fe034a6af7d6340f58923ea445b9cfff2f52383c7fe333df5b8d06dda689e422ca09fdd7a9ed115b8e22794446
     HEAD_REF main
 )
 
