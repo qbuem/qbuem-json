@@ -21,6 +21,9 @@ What a small input could do to a program that takes patches or paths from strang
   macOS gives. Filters may be nested 64 deep now.
 - **JSONPath**: `$..*..*..*..*` selected 63 million values of a document of 400 bytes. A query may look at 10 million values and 100 for
   each one in the document now; beyond that it throws `std::runtime_error`.
+- `diff()` ran over a stack of 512 KB with two documents nested 1 000 deep, which the parser allows (Linux, up to 750 KB). `diff()`, comparing,
+  `canonicalize()` and `merge_patch()` need less now: at most 430 KB for 1 000 levels, optimized, with GCC 14, Clang 18 and Apple clang. A thread
+  with a smaller stack (musl gives 128 KB), or a build without optimization, still needs more than that for such documents.
 - `merge_patch()` with a key whose text looks like an escape, such as `"a\\\\u0062"`, changed the member `"a\\u0062"` (that is `ab`).
 - `diff()`, and the comparison in the operation `test`, took the square of the number of members or elements: 0.7 s for two objects with
   20 000 members. Now 11 ms.

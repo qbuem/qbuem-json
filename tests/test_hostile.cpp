@@ -110,6 +110,18 @@ TEST(Hostile, WhatIsParsedIsNotTooDeepForTheRest) {
     EXPECT_EQ(qbuem::canonicalize(text('1')), text('1'));
     v.merge_patch(text('2'));
     EXPECT_EQ(v.dump(), text('2'));
+    const std::string array = rep("[", 1000) + "1" + rep("]", 1000), other = rep("[", 1000) + "2" + rep("]", 1000);
+    EXPECT_EQ(qbuem::apply_patch(array, qbuem::diff(array, other)), other);
+    EXPECT_EQ(qbuem::canonicalize(array), array);
+    // With many members each level is done in another way.
+    const std::string members = list(40, [](size_t i) { return "\"k" + std::to_string(i) + "\":1"; });
+    const auto wide = [&](char c) { return rep("{\"a\":", 1000) + c + rep("," + members + "}", 1000); };
+    v.merge_patch(wide('3'));
+    EXPECT_EQ(v.dump(), wide('3'));
+    EXPECT_EQ(qbuem::apply_patch(wide('3'), qbuem::diff(wide('3'), wide('4'))), wide('4'));
+    auto fresh = qbuem::parse(d, "{}");
+    fresh.merge_patch(wide('3'));
+    EXPECT_EQ(fresh.dump(), wide('3'));
   });
 }
 
