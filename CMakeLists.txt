@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14)
-project(qbuem_json VERSION 2.0.1 LANGUAGES CXX)
+project(qbuem_json VERSION 2.0.2 LANGUAGES CXX)
 
 # On only if this is the project itself, not a part of another one.
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
