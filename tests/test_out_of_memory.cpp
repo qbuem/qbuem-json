@@ -101,3 +101,41 @@ TEST(OutOfMemory, ReachesTheCallerFromEveryFunction) {
     ASSERT_NO_THROW(call()) << name;
   }
 }
+
+// SafeValue::size() and empty() are noexcept: an allocation in there could end the program. What set() puts in is opened by
+// set() itself, and stays so.
+TEST(OutOfMemory, SizeOfASafeValueNeedsNone) {
+  const auto look = [](const qbuem::SafeValue &v, size_t expected, const char *when) {
+    g_hit = false;
+    g_left = 0;
+    const size_t size = v.size();
+    const bool empty = v.empty();
+    g_left = -1;
+    EXPECT_FALSE(g_hit) << when;
+    EXPECT_EQ(size, expected) << when;
+    EXPECT_EQ(empty, expected == 0) << when;
+  };
+  qbuem::Document d;
+  auto x = qbuem::parse(d, R"({"a":"text","b":{"c":[1,2]},"n":1})");
+  const auto all = [&](const char *when, size_t c) {
+    look(x.get("a"), 3, when);
+    look(x.get("n"), 1, when);
+    look(x.get("n").get("deep"), 2, when);
+    look(x.get("b").get("c"), c, when);
+    look(x.get("nothing"), 0, when);
+  };
+  x["a"].set(std::vector<int>{1, 2, 3});
+  x["n"].set_json(R"({"deep":[1,2]})");
+  all("after set()", 2);
+  x["b"]["c"].set(std::vector<int>{});
+  all("after set() to nothing", 0);
+  x["b"].set_json(R"({"c":[1,2,3,4]})");
+  x["b"]["c"].set(std::vector<int>{1, 2, 3, 4, 5});
+  all("set() within what was set()", 5);
+  EXPECT_FALSE(x.patch(R"([{"op":"replace","path":"/a","value":[9]},{"op":"add","path":"/b/c/0","value":[1]},{"op":"test","path":"/n","value":7}])"));
+  all("after a patch that was undone", 5);
+  x.merge_patch(R"({"b":{"c":[7]}})");
+  all("after a merge patch", 1);
+  d.share();
+  all("after share()", 1);
+}

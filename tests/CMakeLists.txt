@@ -89,6 +89,7 @@ add_qbuem_gtest(test_canonical)
 add_qbuem_gtest(test_jsonpath)
 add_qbuem_gtest(test_sax)
 add_qbuem_gtest(test_diff)
+add_qbuem_gtest(test_hostile)
 add_qbuem_gtest(test_reflect)
 # RFC conformance against official external suites (JSONPath CTS, JCS vectors).
 # Skips unless QBUEM_JSONPATH_CTS / QBUEM_JCS_DIR point at fetched copies (CI job).

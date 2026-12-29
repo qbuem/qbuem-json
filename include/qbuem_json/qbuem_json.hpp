@@ -3826,6 +3826,11 @@ private:
     return {};
   }
 
+public:
+  // Internal: how large the document was when it was parsed.
+  size_t document_nodes_() const noexcept { return doc_ ? doc_->tape.size() : 0; }
+
+private:
   // ── What was edited ───────────────────────────────────────────────────────
 
   // What set() put in place of this value, or null.
@@ -5360,6 +5365,11 @@ public:
   // Applies a JSON Patch array of operations to this value: add, remove, replace,
   // move, copy, test. Returns false if one of them fails; then nothing has changed.
   //
+  // A patch may come from a stranger: 40 operations that copy a value into itself would ask
+  // for a terabyte. So what is copied may have 64 MiB and 8 times the size of the document in
+  // all, what is moved 1 GiB more, and the result may not be nested deeper than what can be
+  // parsed. Beyond that it fails.
+  //
   // Usage:
   //   root.patch(R"([{"op":"add", "path":"/a/b", "value":1}])");
   bool patch(std::string_view patch_json);
@@ -5397,31 +5407,116 @@ private:
   }
 
   // One operation of a JSON Patch.
-  bool patch_step_(const Value &op) const;
+  struct PatchWork { // that is left, in bytes
+    size_t copies;
+    size_t moves;
+    static bool take(size_t &left, size_t n) noexcept { return n <= left && ((left -= n), true); }
+  };
+  bool patch_step_(const Value &op, PatchWork &work) const;
+  static bool patch_fits_(std::string_view path, std::string_view json) noexcept;
   bool patch_add_(std::string_view path, std::string json) const;
   bool patch_remove_(std::string_view path) const;
 
-  void merge_patch_(const Value &patch) const {
+  void merge_patch_(const Value &patch) const { // without anything of its own on the stack
+    switch (merge_begin_(patch)) {
+    case MergeBy::Nothing: return;
+    case MergeBy::Each: return merge_each_(patch);
+    case MergeBy::Places: return merge_members_(patch);
+    }
+  }
+  enum class MergeBy { Nothing, Each, Places };
+  QBUEM_NOINLINE MergeBy merge_begin_(const Value &patch) const {
     if (!patch.is_object()) {
       if (can_change_()) set_text_(patch.dump());
-      return;
+      return MergeBy::Nothing;
     }
     if (!is_object()) {
-      if (!can_change_()) return;
+      if (!can_change_()) return MergeBy::Nothing;
       set_text_("{}");
     }
-    for (const auto &[raw, v] : patch.items()) {
-      const std::string key = detail::json_unescape(raw);
-      if (v.is_null()) {
-        Value self = *this;
-        while (self.erase(key)) {}
-      } else if (const Value member = (*this)[key]; member.doc_ && v.is_object()) {
-        member.merge_patch_(v);
-      } else {
-        set_member_(std::string(raw), v.is_object() ? "{}" : v.dump());
-        if (v.is_object()) (*this)[key].merge_patch_(v); // leaves out what is null
-      }
+    // With a backslash in the text of a key, operator[] would take the spelling "\\u0061" for it, too.
+    size_t n = 0;
+    for (const auto &[raw, v] : patch.items())
+      if (++n > 16 || raw.find("\\\\") != raw.npos || raw.find("\\u") != raw.npos) return MergeBy::Places;
+    return MergeBy::Each;
+  }
+  QBUEM_NOINLINE void merge_each_(const Value &patch) const {
+    for (const auto &[raw, v] : patch.items())
+      if (const Value member = merge_member_(raw, v); member.doc_) member.merge_patch_(v);
+  }
+  // Not within the loop, which needs a place on the stack for each level. Gives what is left to do.
+  QBUEM_NOINLINE Value merge_member_(std::string_view raw, const Value &v) const {
+    const std::string key = detail::json_unescape(raw);
+    if (v.is_null()) {
+      Value self = *this;
+      while (self.erase(key)) {}
+      return {};
     }
+    const Value member = (*this)[key];
+    if (member.doc_ && v.is_object()) return member;
+    set_member_(std::string(raw), v.is_object() ? "{}" : v.dump());
+    return v.is_object() ? (*this)[key] : Value{}; // leaves out what is null
+  }
+
+  // The same as the loop above for many members, which would take the square of their number: here
+  // the keys are looked up in a sorted list. (Not in a hash table: whoever sends the keys could
+  // choose some that all fall on the same place.)
+  struct Places {
+    std::vector<size_t> at;
+    bool is_ordered = false; // the first one is the one that find_child_() would give
+  };
+  using PlacesByKey = std::map<std::string, Places, std::less<>>;
+  QBUEM_NOINLINE void merge_members_(const Value &patch) const {
+    const Value c = container_();
+    if (!c.doc_) return;
+    PlacesByKey places;
+    c.find_places_(places);
+    for (const auto &[raw, v] : patch.items())
+      if (const Value member = c.merge_member_(places, raw, v); member.doc_) member.merge_patch_(v);
+  }
+  QBUEM_NOINLINE void find_places_(PlacesByKey &places) const {
+    auto &all = edit_children_();
+    all.close_gaps();
+    for (size_t i = 0; i < all.list.size(); ++i)
+      if (!all.list[i].gone())
+        places[detail::json_unescape(child_key_(doc_, all.list[i]))].at.push_back(i);
+  }
+  // Of a container. Gives what is left to do, as the other merge_member_().
+  QBUEM_NOINLINE Value merge_member_(PlacesByKey &places, std::string_view raw, const Value &v) const {
+    auto &all = edit_children_();
+    const std::string key = detail::json_unescape(raw);
+    Places &here = places[key];
+    if (!here.is_ordered) {
+      const auto exact = std::find_if(here.at.begin(), here.at.end(), [&](size_t i) {
+        return child_key_(doc_, all.list[i]) == key; // rather than one with escapes
+      });
+      if (exact != here.at.end()) std::rotate(here.at.begin(), exact, exact + 1);
+      here.is_ordered = true;
+    }
+    if (v.is_null()) {
+      for (const size_t i : here.at) erase_child_(all, i);
+      here.at.clear();
+      return {};
+    }
+    if (!here.at.empty() && v.is_object())
+      if (const Value member = child_value_(doc_, all.list[here.at[0]]); member.doc_) return member;
+    auto fresh = new_child_(std::string(raw), v.is_object() ? "{}" : v.dump());
+    size_t pos = all.list.size();
+    if (here.at.empty()) {
+      all.list.push_back(std::move(fresh));
+    } else {
+      pos = here.at[0];
+      for (const size_t i : here.at) erase_child_(all, i);
+      // Kept once more: a loop over the members may still be looking at it.
+      if (auto &old = all.list[pos].inserted) {
+        old->before.reset();
+        fresh.inserted->before = std::move(old);
+      }
+      all.list[pos] = std::move(fresh);
+      --all.gaps;
+    }
+    here.at.assign(1, pos);
+    return v.is_object() ? child_value_(doc_, all.list[pos]) : Value{}; // leaves out what is null
   }
 
   // Serialize a scalar to its JSON representation.
@@ -8287,10 +8382,12 @@ inline bool Value::patch(std::string_view patch_json) {
 inline bool Value::patch(const Value &patch_array) {
   if (!doc_ || !patch_array.is_array())
     return false;
+  const size_t several = 8 * doc_->source.size();
+  PatchWork work{(size_t{64} << 20) + several, (size_t{1} << 30) + several};
   detail::EditsBackup backup(doc_);
   try {
     for (const Value &op : patch_array.elements())
-      if (!patch_step_(op)) {
+      if (!patch_step_(op, work)) {
         backup.restore();
         return false;
       }
@@ -8301,7 +8398,27 @@ inline bool Value::patch(const Value &patch_array) {
   return true;
 }
 
-inline bool Value::patch_step_(const Value &op) const {
+// Whether |json| at |path| is within the depth that a parser takes.
+inline bool Value::patch_fits_(std::string_view path, std::string_view json) noexcept {
+  constexpr size_t kMost = 1024;
+  size_t depth = static_cast<size_t>(std::count(path.begin(), path.end(), '/'));
+  if (depth + json.size() / 2 <= kMost) return true;
+  if (depth > kMost) return false;
+  for (size_t i = 0; i < json.size(); ++i) {
+    const char c = json[i];
+    if (c == '"') {
+      while (++i < json.size() && json[i] != '"')
+        if (json[i] == '\\') ++i;
+    } else if (c == '{' || c == '[') {
+      if (++depth > kMost) return false;
+    } else if (c == '}' || c == ']') {
+      --depth;
+    }
+  }
+  return true;
+}
+
+inline bool Value::patch_step_(const Value &op, PatchWork &work) const {
   const auto name = op["op"].try_as<std::string>();
   const Value path_member = op["path"], from_member = op["from"], value = op["value"];
   if (!name || !path_member.is_string()) return false;
@@ -8311,7 +8428,9 @@ inline bool Value::patch_step_(const Value &op) const {
   if (*name == "replace") {
     const Value target = at(path);
     if (!value.doc_ || !target.doc_) return false;
-    target.set_text_(value.dump());
+    std::string json = value.dump();
+    if (!patch_fits_(path, json)) return false;
+    target.set_text_(std::move(json));
     return true;
   }
   if (*name == "test") {
@@ -8323,6 +8442,7 @@ inline bool Value::patch_step_(const Value &op) const {
   const Value source = at(from);
   if (!source.doc_) return false;
   std::string json = source.dump();
+  if (!PatchWork::take(*name == "copy" ? work.copies : work.moves, json.size())) return false;
   if (*name == "move") {
     if (path == from) return true;
     if (path.size() > from.size() && path.starts_with(from) && path[from.size()] == '/')
@@ -8333,6 +8453,7 @@ inline bool Value::patch_step_(const Value &op) const {
 }
 
 inline bool Value::patch_add_(std::string_view path, std::string json) const {
+  if (!patch_fits_(path, json)) return false;
   if (path.empty()) {
     set_text_(std::move(json));
     return true;
@@ -12878,25 +12999,47 @@ inline ::std::string canon_number_(double d) {
   return out;
 }
 
+// Decoded and sorted, as RFC 8785 wants it: by UTF-16 units.
+using CanonMembers = ::std::vector<::std::pair<::std::u16string, ::std::pair<::std::string, json::Value>>>;
+QBUEM_NOINLINE inline CanonMembers canon_members_(const json::Value &v) {
+  CanonMembers items;
+  for (const auto &[k, val] : v.items()) {
+    ::std::string dk = ::qbuem::json::detail::json_unescape(k);
+    // Transcode BEFORE moving dk — argument evaluation order is unspecified, so
+    // computing the UTF-16 sort key and std::move(dk) in one call would risk
+    // transcoding a moved-from (empty) string.
+    ::std::u16string u16 = canon_utf8_to_utf16_(dk);
+    items.emplace_back(::std::move(u16), ::std::make_pair(::std::move(dk), val));
+  }
+  ::std::sort(items.begin(), items.end(),
+              [](const auto &a, const auto &b) { return a.first < b.first; });
+  return items;
+}
+QBUEM_NOINLINE inline void canon_scalar_(const json::Value &v, ::std::string &out) {
+  if (v.is_string()) {
+    out += to_json_str(v.decoded()); // decode then re-escape minimally
+  } else if (v.is_bool()) {
+    out += v.as<bool>() ? "true" : "false";
+  } else if (v.is_int()) {
+    out += to_json_str(v.as<int64_t>());
+  } else if (v.is_double()) {
+    out += canon_number_(v.as<double>()); // RFC 8785 / ECMAScript Number::toString
+  } else {
+    out += "null";
+  }
+}
+QBUEM_NOINLINE inline void canon_name_(const ::std::string &name, bool is_first, ::std::string &out) {
+  if (!is_first) out += ',';
+  out += to_json_str(name); // canonical (minimal) key escaping
+  out += ':';
+}
 inline void canon_emit_(const json::Value &v, ::std::string &out) {
   if (v.is_object()) {
-    ::std::vector<::std::pair<::std::u16string, ::std::pair<::std::string, json::Value>>> items;
-    for (const auto &[k, val] : v.items()) {
-      ::std::string dk = ::qbuem::json::detail::json_unescape(k);
-      // Transcode BEFORE moving dk — argument evaluation order is unspecified, so
-      // computing the UTF-16 sort key and std::move(dk) in one call would risk
-      // transcoding a moved-from (empty) string.
-      ::std::u16string u16 = canon_utf8_to_utf16_(dk);
-      items.emplace_back(::std::move(u16), ::std::make_pair(::std::move(dk), val));
-    }
-    ::std::sort(items.begin(), items.end(),
-                [](const auto &a, const auto &b) { return a.first < b.first; });
+    const auto items = canon_members_(v);
     out += '{';
-    for (::std::size_t i = 0; i < items.size(); ++i) {
-      if (i) out += ',';
-      out += to_json_str(items[i].second.first); // canonical (minimal) key escaping
-      out += ':';
-      canon_emit_(items[i].second.second, out);
+    for (const auto &m : items) {
+      canon_name_(m.second.first, &m == &items.front(), out);
+      canon_emit_(m.second.second, out);
     }
     out += '}';
   } else if (v.is_array()) {
@@ -12908,16 +13051,8 @@ inline void canon_emit_(const json::Value &v, ::std::string &out) {
       canon_emit_(e, out);
     }
     out += ']';
-  } else if (v.is_string()) {
-    out += to_json_str(v.decoded()); // decode then re-escape minimally
-  } else if (v.is_bool()) {
-    out += v.as<bool>() ? "true" : "false";
-  } else if (v.is_int()) {
-    out += to_json_str(v.as<int64_t>());
-  } else if (v.is_double()) {
-    out += canon_number_(v.as<double>()); // RFC 8785 / ECMAScript Number::toString
   } else {
-    out += "null";
+    canon_scalar_(v, out);
   }
 }
 } // namespace json::detail
@@ -13071,26 +13206,67 @@ inline ::std::optional<Value> find_by_decoded_key_(const Value &obj,
   return ::std::nullopt;
 }
 
-inline bool value_equal(const Value &a, const Value &b) {
-  if (a.is_object() && b.is_object()) {
-    ::std::size_t na = 0, nb = 0;
-    for (const auto &[k, va] : a.items()) {
-      ++na;
-      auto ob = find_by_decoded_key_(b, k);
-      if (!ob || !value_equal(va, *ob)) return false;
+// The same for many members of an object: after a few it makes a table of them, and does not look
+// at each any more. Sorted, and no hash table, for which a stranger could choose keys that all
+// fall on the same place.
+class MembersByKey {
+  static constexpr ::std::size_t kFew = 32;
+  struct Table {
+    ::std::map<::std::string, Value, ::std::less<>> raw, decoded; // the first of each
+  };
+  const Value &obj_;
+  ::std::size_t asked_ = 0;
+  ::std::unique_ptr<Table> large_; // not here: there is one of these for each level
+
+public:
+  explicit MembersByKey(const Value &obj) : obj_(obj) {}
+  ::std::optional<Value> find(::std::string_view raw_key) {
+    if (++asked_ <= kFew) return find_by_decoded_key_(obj_, raw_key);
+    return find_in_table_(raw_key);
+  }
+
+private:
+  QBUEM_NOINLINE ::std::optional<Value> find_in_table_(::std::string_view raw_key) {
+    if (!large_) fill_();
+    const auto of = [this](::std::string_view key) -> ::std::optional<Value> {
+      if (const auto i = large_->raw.find(key); i != large_->raw.end()) return i->second;
+      if (const auto i = large_->decoded.find(key); i != large_->decoded.end()) return i->second;
+      return ::std::nullopt;
+    };
+    if (auto m = of(raw_key)) return m;
+    if (raw_key.find('\\') == raw_key.npos) return ::std::nullopt;
+    return of(::qbuem::json::detail::json_unescape(raw_key));
+  }
+  QBUEM_NOINLINE void fill_() {
+    large_ = ::std::make_unique<Table>();
+    for (const auto &[k, v] : obj_.items()) {
+      large_->raw.emplace(k, v);
+      if (k.find('\\') != k.npos) large_->decoded.emplace(::qbuem::json::detail::json_unescape(k), v);
     }
-    for (const auto &kv : b.items()) { (void)kv; ++nb; }
-    return na == nb;
   }
-  if (a.is_array() && b.is_array()) {
-    const auto x = a.elements(), y = b.elements();
-    auto i = x.begin();
-    auto j = y.begin();
-    for (; i != x.end() && j != y.end(); ++i, ++j)
-      if (!value_equal(*i, *j)) return false;
-    return i == x.end() && j == y.end();
+};
+
+QBUEM_NOINLINE inline bool objects_equal_(const Value &a, const Value &b) {
+  ::std::size_t na = 0;
+  MembersByKey in_b(b);
+  for (const auto &[k, va] : a.items()) {
+    ++na;
+    const auto ob = in_b.find(k);
+    if (!ob || !value_equal(va, *ob)) return false;
   }
-  if (a.is_string() && b.is_string()) return a.decoded() == b.decoded();
+  return na == b.size();
+}
+QBUEM_NOINLINE inline bool arrays_equal_(const Value &a, const Value &b) {
+  const auto x = a.elements(), y = b.elements();
+  auto i = x.begin();
+  auto j = y.begin();
+  for (; i != x.end() && j != y.end(); ++i, ++j)
+    if (!value_equal(*i, *j)) return false;
+  return i == x.end() && j == y.end();
+}
+QBUEM_NOINLINE inline bool scalars_equal_(const Value &a, const Value &b) {
+  if (a.is_string() && b.is_string()) // as written first, which needs no copies
+    return a.template as<::std::string_view>() == b.template as<::std::string_view>() || a.decoded() == b.decoded();
   // Integers compare exactly (a double compare would equate e.g. 2^53 and
   // 2^53+1); only mixed/real numbers fall back to a double compare so 1 == 1.0.
   if (a.is_int() && b.is_int()) {
@@ -13104,6 +13280,11 @@ inline bool value_equal(const Value &a, const Value &b) {
   if (a.is_null() && b.is_null()) return true;
   return false; // differing type
 }
+inline bool value_equal(const Value &a, const Value &b) {
+  if (a.is_object() && b.is_object()) return objects_equal_(a, b);
+  if (a.is_array() && b.is_array()) return arrays_equal_(a, b);
+  return scalars_equal_(a, b);
+}
 
 inline ::std::string diff_jptr_escape_(::std::string_view k) {
   ::std::string s;
@@ -13115,7 +13296,7 @@ inline ::std::string diff_jptr_escape_(::std::string_view k) {
   }
   return s;
 }
-inline void diff_op_(::std::string &out, bool &first, const char *op,
+QBUEM_NOINLINE inline void diff_op_(::std::string &out, bool &first, const char *op,
                      const ::std::string &path) {
   if (!first) out += ',';
   first = false;
@@ -13125,7 +13306,7 @@ inline void diff_op_(::std::string &out, bool &first, const char *op,
   out += to_json_str(path);
   out += '}';
 }
-inline void diff_op_value_(::std::string &out, bool &first, const char *op,
+QBUEM_NOINLINE inline void diff_op_value_(::std::string &out, bool &first, const char *op,
                            const ::std::string &path, const Value &v) {
   if (!first) out += ',';
   first = false;
@@ -13137,38 +13318,73 @@ inline void diff_op_value_(::std::string &out, bool &first, const char *op,
   out += v.dump();
   out += '}';
 }
-inline void diff_emit_(const Value &from, const Value &to,
-                       const ::std::string &path, ::std::string &out,
-                       bool &first) {
-  if (value_equal(from, to)) return;
-  if (from.is_object() && to.is_object()) {
-    for (const auto &[k, fv] : from.items()) {
-      (void)fv;
-      if (!find_by_decoded_key_(to, k)) // key removed (match by decoded name)
-        diff_op_(out, first, "remove",
-                 path + "/" +
-                     diff_jptr_escape_(::qbuem::json::detail::json_unescape(k)));
-    }
-    for (const auto &[k, tv] : to.items()) {
-      const ::std::string p =
-          path + "/" + diff_jptr_escape_(::qbuem::json::detail::json_unescape(k));
-      auto fv = find_by_decoded_key_(from, k);
-      if (!fv) diff_op_value_(out, first, "add", p, tv);
-      else diff_emit_(*fv, tv, p, out, first);
-    }
-  } else if (from.is_array() && to.is_array()) {
-    const ::std::size_t la = from.size(), lb = to.size();
-    if (lb < la) {
-      diff_op_value_(out, first, "replace", path, to); // shrink → whole-array
-    } else {
-      for (::std::size_t i = 0; i < la; ++i)
-        diff_emit_(from[i], to[i], path + "/" + ::std::to_string(i), out, first);
-      for (::std::size_t i = la; i < lb; ++i)
-        diff_op_value_(out, first, "add", path + "/-", to[i]);
-    }
-  } else {
-    diff_op_value_(out, first, "replace", path, to);
+// `path` gets longer and shorter again, so that not each level has one of its own.
+inline void diff_emit_(const Value &from, const Value &to, ::std::string &path,
+                       ::std::string &out, bool &first);
+QBUEM_NOINLINE inline void diff_name_(::std::string &path, ::std::string_view raw_key) {
+  path += '/';
+  path += diff_jptr_escape_(::qbuem::json::detail::json_unescape(raw_key));
+}
+QBUEM_NOINLINE inline void diff_index_(::std::string &path, ::std::size_t i) {
+  path += '/';
+  path += ::std::to_string(i);
+}
+QBUEM_NOINLINE inline void diff_added_(const Value &to, ::std::size_t i, ::std::string &path,
+                                       ::std::string &out, bool &first) {
+  path += "/-";
+  for (const Value &e : to.elements())
+    if (i == 0) diff_op_value_(out, first, "add", path, e);
+    else --i;
+}
+// True if there is nothing to look at below them, and no need to know where they are.
+inline bool diff_same_leaf_(const Value &a, const Value &b) {
+  return !a.is_object() && !a.is_array() && scalars_equal_(a, b);
+}
+QBUEM_NOINLINE inline void diff_objects_(const Value &from, const Value &to, ::std::string &path,
+                                           ::std::string &out, bool &first) {
+  const ::std::size_t before = path.size();
+  MembersByKey in_from(from), in_to(to);
+  for (const auto &[k, fv] : from.items()) {
+    (void)fv;
+    if (in_to.find(k)) continue;
+    diff_name_(path, k); // key removed (match by decoded name)
+    diff_op_(out, first, "remove", path);
+    path.resize(before);
   }
+  for (const auto &[k, tv] : to.items()) {
+    const auto fv = in_from.find(k);
+    if (fv && diff_same_leaf_(*fv, tv)) continue;
+    diff_name_(path, k);
+    if (!fv) diff_op_value_(out, first, "add", path, tv);
+    else diff_emit_(*fv, tv, path, out, first);
+    path.resize(before);
+  }
+}
+QBUEM_NOINLINE inline void diff_arrays_(const Value &from, const Value &to, ::std::string &path,
+                                          ::std::string &out, bool &first) {
+  if (to.size() < from.size())
+    return diff_op_value_(out, first, "replace", path, to); // shrink → whole-array
+  const ::std::size_t before = path.size();
+  ::std::size_t i = 0;
+  auto j = to.elements().begin(); // to[i] would count from the beginning
+  for (const Value &e : from.elements()) {
+    if (const Value other = *j; !diff_same_leaf_(e, other)) {
+      diff_index_(path, i);
+      diff_emit_(e, other, path, out, first);
+      path.resize(before);
+    }
+    ++i;
+    ++j;
+  }
+  if (i < to.size()) diff_added_(to, i, path, out, first);
+  path.resize(before);
+}
+inline void diff_emit_(const Value &from, const Value &to, ::std::string &path,
+                       ::std::string &out, bool &first) {
+  // Not first of all whether they are equal: at each level that would look at all below it again.
+  if (from.is_object() && to.is_object()) return diff_objects_(from, to, path, out, first);
+  if (from.is_array() && to.is_array()) return diff_arrays_(from, to, path, out, first);
+  if (!value_equal(from, to)) diff_op_value_(out, first, "replace", path, to);
 }
 } // namespace json::detail
 
@@ -13178,7 +13394,8 @@ inline void diff_emit_(const Value &from, const Value &to,
 inline void diff_to(::std::string &buf, const Value &from, const Value &to) {
   buf += '[';
   bool first = true;
-  json::detail::diff_emit_(from, to, ::std::string(), buf, first);
+  ::std::string path;
+  json::detail::diff_emit_(from, to, path, buf, first);
   buf += ']';
 }
 // Parse both JSON strings, then diff them onto `buf`. Throws on invalid input.
@@ -13288,7 +13505,9 @@ struct JpParser {
   // Every level of filter nesting (parentheses, `!`, and nested `[?...]`) passes
   // through parse_unary exactly once; cap the depth so a pathologically nested
   // query string can't overflow the stack (mirrors the tape parser's kMaxDepth).
-  static constexpr size_t kFilterMaxDepth = 512;
+  // Small, because a level takes some 1.5 KB of the stack here and when it is evaluated, and a thread
+  // may have only 512 KB (macOS).
+  static constexpr size_t kFilterMaxDepth = 64;
   struct DepthGuard {
     size_t &d;
     explicit DepthGuard(size_t &x) : d(x) { ++d; }
@@ -13671,6 +13890,8 @@ struct JpParser {
   }
 
   Comparable parse_comparable() {
+    DepthGuard guard(fdepth); // length(length(...
+    if (fdepth > 2 * kFilterMaxDepth) fail("JSONPath: filter expression nested too deeply");
     ws();
     if (p >= end) fail("JSONPath: expected a value in filter expression");
     const char c = *p;
@@ -13852,10 +14073,26 @@ struct JpParser {
 // Mutually-recursive evaluator: a filter selector evaluates a filter expression,
 // whose existence tests / count() / value() run sub-queries (apply_segments),
 // which may themselves apply more filter selectors.
+//
+// `$..*..*..*` selects each value once for every way that leads to it, as RFC 9535 wants: 413
+// bytes gave 63 million of them. So a query may look at a number of values that is
+// kLeastWork and kWorkPerNode for each node of the document, and more is an error.
+struct Root : Value {
+  static constexpr size_t kLeastWork = 10'000'000;
+  static constexpr size_t kWorkPerNode = 100;
+  explicit Root(const Value &v)
+      : Value(v), left(kLeastWork + kWorkPerNode * v.document_nodes_()) {}
+  void spend(size_t n) const {
+    if (n > left)
+      throw ::std::runtime_error("JSONPath: the query selects too much of this document");
+    left -= n;
+  }
+  mutable size_t left;
+};
 inline ::std::vector<Value> apply_segments(const Value &start,
                                            const ::std::vector<JpSegment> &segs,
-                                           const Value &root);
-inline bool filter_eval(const FilterExpr &e, const Value &cur, const Value &root);
+                                           const Root &root);
+inline bool filter_eval(const FilterExpr &e, const Value &cur, const Root &root);
 
 // Recursion is bounded by the parser's kMaxDepth (1024) — `v` views a parsed
 // tape, which cannot be nested deeper than the parser allowed, so `$..` over
@@ -13870,7 +14107,7 @@ inline void jp_collect_descendants(const Value &v, ::std::vector<Value> &out) {
 }
 
 inline void jp_apply_selector(const Value &v, const JpSelector &s,
-                              const Value &root, ::std::vector<Value> &out) {
+                              const Root &root, ::std::vector<Value> &out) {
   using K = JpSelector::Kind;
   if (s.kind == K::Filter) {
     // RFC 9535: a filter selector selects array elements and object member values
@@ -13929,19 +14166,25 @@ inline void jp_apply_selector(const Value &v, const JpSelector &s,
 // nested filter selectors can evaluate `$`-rooted sub-queries.
 inline ::std::vector<Value> apply_segments(const Value &start,
                                            const ::std::vector<JpSegment> &segs,
-                                           const Value &root) {
+                                           const Root &root) {
   ::std::vector<Value> nodes;
   if (start.is_valid()) nodes.push_back(start);
   for (const JpSegment &seg : segs) {
     ::std::vector<Value> next;
+    const auto select = [&](const Value &from, const JpSelector &s) {
+      const size_t before = next.size();
+      jp_apply_selector(from, s, root, next);
+      root.spend(next.size() - before + 1);
+    };
     for (const Value &node : nodes) {
       if (seg.descendant) {
         ::std::vector<Value> desc;
         jp_collect_descendants(node, desc);
+        root.spend(desc.size());
         for (const Value &d : desc)
-          for (const JpSelector &s : seg.selectors) jp_apply_selector(d, s, root, next);
+          for (const JpSelector &s : seg.selectors) select(d, s);
       } else {
-        for (const JpSelector &s : seg.selectors) jp_apply_selector(node, s, root, next);
+        for (const JpSelector &s : seg.selectors) select(node, s);
       }
     }
     nodes = ::std::move(next);
@@ -13977,7 +14220,7 @@ inline CmpVal cmpval_from_node(const Value &n) {
 // Resolve a singular query (name/index steps only) to its one node, or an invalid
 // Value (= Nothing) if any step misses.
 inline Value resolve_singular(const SingularQuery &q, const Value &cur,
-                              const Value &root) {
+                              const Root &root) {
   Value v = q.from_root ? root : cur;
   for (const auto &st : q.steps) {
     if (!v.is_valid()) return Value{};
@@ -14009,7 +14252,7 @@ inline int64_t utf8_scalar_count(::std::string_view s) {
 }
 
 inline CmpVal eval_comparable(const Comparable &c, const Value &cur,
-                              const Value &root) {
+                              const Root &root) {
   CmpVal v;
   switch (c.t) {
     case Comparable::T::Null: v.k = CmpVal::K::Null; return v;
@@ -14090,7 +14333,7 @@ inline bool cmp_apply(int op, const CmpVal &a, const CmpVal &b) {
   }
 }
 
-inline bool filter_eval(const FilterExpr &e, const Value &cur, const Value &root) {
+inline bool filter_eval(const FilterExpr &e, const Value &cur, const Root &root) {
   switch (e.t) {
     case FilterExpr::T::Or:
       for (const FilterExpr &k : e.kids) if (filter_eval(k, cur, root)) return true;
@@ -14116,7 +14359,7 @@ inline bool filter_eval(const FilterExpr &e, const Value &cur, const Value &root
   using namespace json::detail::jsonpath;
   JpParser parser{path.data(), path.data(), path.data() + path.size()};
   const ::std::vector<JpSegment> segs = parser.parse();
-  return apply_segments(root, segs, root);
+  return apply_segments(root, segs, Root(root));
 }
 
 // jsonpath(root, path) — the RFC 9535 spelling, an exact alias for query(root,

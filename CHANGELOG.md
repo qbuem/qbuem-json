@@ -10,6 +10,24 @@ Windows/MSVC is intentionally unsupported by design.
 
 ## [Unreleased]
 
+### Security
+What a small input could do to a program that takes patches or paths from strangers. Documents alone were never affected.
+- **JSON Patch**: 26 operations that copy a value into itself took 1 GB, 40 would have taken a terabyte. What is copied may have 64 MiB
+  and 8 times the size of the document now, what is moved 1 GiB more; beyond that `patch()` returns false and nothing has changed.
+- **JSON Patch**: with 3 000 operations, each inside of the one before, a document could be nested deeper than what can be parsed, and
+  the stack ran over. Deeper than 1024 is refused now.
+- **`merge_patch()`** took the square of the number of members: 0.2 s for 49 KB, more than 5 s for 500 KB. Now 2.4 ms and 30 ms (M1 Pro).
+- **JSONPath**: a filter with 512 parentheses, or any number of `length(`, ran over the stack of a thread with 512 KB, which is what
+  macOS gives. Filters may be nested 64 deep now.
+- **JSONPath**: `$..*..*..*..*` selected 63 million values of a document of 400 bytes. A query may look at 10 million values and 100 for
+  each one in the document now; beyond that it throws `std::runtime_error`.
+- `diff()` ran over a stack of 512 KB with two documents nested 1 000 deep, which the parser allows (Linux, up to 750 KB). `diff()`, comparing,
+  `canonicalize()` and `merge_patch()` need less now: at most 430 KB for 1 000 levels, optimized, with GCC 14, Clang 18 and Apple clang. A thread
+  with a smaller stack (musl gives 128 KB), or a build without optimization, still needs more than that for such documents.
+- `merge_patch()` with a key whose text looks like an escape, such as `"a\\\\u0062"`, changed the member `"a\\u0062"` (that is `ab`).
+- `diff()`, and the comparison in the operation `test`, took the square of the number of members or elements: 0.7 s for two objects with
+  20 000 members. Now 11 ms.
+
 ## [2.0.1] — 2026-12-26
 
 ### Fixed
