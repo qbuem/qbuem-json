@@ -1,0 +1,26 @@
+var structqbuem_1_1json_1_1DocumentState =
+[
+    [ "RelaxedSize", "structqbuem_1_1json_1_1DocumentState_1_1RelaxedSize.html", "structqbuem_1_1json_1_1DocumentState_1_1RelaxedSize" ],
+    [ "DocumentState", "structqbuem_1_1json_1_1DocumentState.html#a5dfd517af2aa32b4ec1acdbd2695f579", null ],
+    [ "DocumentState", "structqbuem_1_1json_1_1DocumentState.html#ab71ad133bfa149b3da4b0b3e874534a3", null ],
+    [ "DocumentState", "structqbuem_1_1json_1_1DocumentState.html#a2453af661bee2966ed3957d7825d68e6", null ],
+    [ "deref", "structqbuem_1_1json_1_1DocumentState.html#a6dd2b3a305f52b562bc8bd396ffd28a3", null ],
+    [ "edit_", "structqbuem_1_1json_1_1DocumentState.html#acb954610abb065bdc8c800c9245ff9f9", null ],
+    [ "forget_text_", "structqbuem_1_1json_1_1DocumentState.html#a4c8ed5b5ed582a381ca9a87bf23a95d2", null ],
+    [ "has_escapes_", "structqbuem_1_1json_1_1DocumentState.html#a98328801859d9d11000fdb36daa225a2", null ],
+    [ "operator=", "structqbuem_1_1json_1_1DocumentState.html#a3254426aa14628a8cba40778f45fc038", null ],
+    [ "ref", "structqbuem_1_1json_1_1DocumentState.html#a9adfac4f5e5587db1b732774fc973202", null ],
+    [ "share", "structqbuem_1_1json_1_1DocumentState.html#a9686d4508cfb2e2b153e187196682a67", null ],
+    [ "unshare_", "structqbuem_1_1json_1_1DocumentState.html#a52d90473fb5033ce747c6c2fa34904d6", null ],
+    [ "edited_", "structqbuem_1_1json_1_1DocumentState.html#ab73582fc5b1c2e9a8a3a3b598db5a782", null ],
+    [ "edits", "structqbuem_1_1json_1_1DocumentState.html#aad830ef04ac0cc5df5cccd0f3405aa39", null ],
+    [ "escapes_", "structqbuem_1_1json_1_1DocumentState.html#a10086181b86e9ef0b07f3540e4d5a286", null ],
+    [ "idx", "structqbuem_1_1json_1_1DocumentState.html#a530e67b3715ad7c637a3bddf57d1fdff", null ],
+    [ "last_dump_size_", "structqbuem_1_1json_1_1DocumentState.html#aa37d81c082c6269b250482c73a34ca0e", null ],
+    [ "own_text", "structqbuem_1_1json_1_1DocumentState.html#a033aed90dc8f01c5bb763dc6e3243d19", null ],
+    [ "ref_count", "structqbuem_1_1json_1_1DocumentState.html#a87bbeb3eee1a90ae20546dbe72570aed", null ],
+    [ "saved_", "structqbuem_1_1json_1_1DocumentState.html#af8805b1c55c03219be638529a4735b4d", null ],
+    [ "shared_", "structqbuem_1_1json_1_1DocumentState.html#a6deacf1af1202bea7032db6d5ff90a52", null ],
+    [ "source", "structqbuem_1_1json_1_1DocumentState.html#af9679f5431ef372c2e2e1dd1f8c83374", null ],
+    [ "tape", "structqbuem_1_1json_1_1DocumentState.html#ae0cf1e7954f3e71a1a8c9b330ebdb6a0", null ]
+];

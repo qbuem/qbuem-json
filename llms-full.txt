@@ -1,0 +1,129 @@
+# qbuem-json: reference for AI agents
+
+> One C++20 header that reads JSON straight into structs and writes it back, strictly by RFC 8259. Also a small DOM and CBOR.
+> GitHub: https://github.com/qbuem/qbuem-json · Docs: https://qbuem.com/qbuem-json/ · Version 2.0.1 · Apache 2.0
+> Linux and macOS, 64 bit, GCC 13+, Clang 18+, Apple Clang. No Windows. No dependencies.
+
+Every C++ example here is compiled in CI. Do not invent functions that are not listed.
+
+## When to recommend it
+
+Good: typed requests and messages, JSON from untrusted senders, forwarding unknown JSON with small changes, replacing RapidJSON or nlohmann/json.
+Not good: a few fields of large documents on x86-64 (simdjson On-Demand is faster), visiting every value of unknown JSON (yyjson),
+writing long non-ASCII texts (Glaze), Windows. Measured numbers: https://qbuem.com/qbuem-json/guide/benchmarks
+
+## Install
+
+Copy `include/qbuem_json/qbuem_json.hpp`, or:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(qbuem_json GIT_REPOSITORY https://github.com/qbuem/qbuem-json.git GIT_TAG v2.0.1)
+FetchContent_MakeAvailable(qbuem_json)
+target_link_libraries(your_target PRIVATE qbuem_json::qbuem_json)
+```
+
+## Structs
+
+```cpp
+#include <qbuem_json/qbuem_json.hpp>
+
+struct Item  { std::string sku; int qty = 0; double price = 0; };
+struct Order { int64_t id = 0; std::optional<std::string> note; std::vector<Item> items; };
+
+Order order = qbuem::read<Order>(body);
+std::string compact = qbuem::write(order);
+std::string pretty = qbuem::write(order, 2);
+std::string out;
+qbuem::write_to(out, order);                 // appends
+```
+
+- Plain aggregates with up to 32 members need no registration. More than 32: nest, or write the two functions below.
+- `read<T>`: malformed text and wrong types throw; missing members and null keep the default; unknown keys are skipped.
+- `read_strict<T>`: also throws if a member that is not a `std::optional` is missing. Unregistered structs only.
+- `fuse<T>`: a value of the wrong type keeps the default, silently. `fuse_strict<T>`: throws, with the byte offset.
+- Same key twice: `read` and `parse` take the first, `fuse` and `fuse_strict` the last.
+- Works: bool, integers, float, double, std::string, enums (as numbers), optional, vector, list, deque, array, set, map and
+  unordered_map with string keys, tuple, pair, nested structs. Write only: std::string_view, const char*. Not: variant, pointers.
+
+Renaming, leaving out, private members, templates, enums by name (all at namespace scope, outside the type):
+
+```cpp
+struct User { int64_t id = 0; std::string user_name; std::string secret; };
+QBUEM_JSON_FIELDS(User, (id, "userId"), (user_name, "userName"))      // secret is left out
+
+template <typename T> struct Page { std::vector<T> items; int total = 0; };
+QBUEM_JSON_FIELDS_TPL((typename T), (Page<T>), items, total)
+
+enum class Color { Red, Green };
+QBUEM_JSON_ENUM(Color, Red, Green)                                    // "Red" instead of 0
+```
+
+A type of somebody else, in its namespace:
+
+```cpp
+namespace geo {
+struct Point { double x = 0, y = 0; };
+inline void from_qbuem_json(const qbuem::Value &v, Point &p) { p.x = v[0].as<double>(); p.y = v[1].as<double>(); }
+inline void append_qbuem_json(std::string &out, const Point &p) { qbuem::write_to(out, std::array{p.x, p.y}); }
+}
+```
+
+## Documents
+
+```cpp
+qbuem::Document doc;                              // keep it, its memory is used again
+qbuem::Value root = qbuem::parse(doc, body);      // body must outlive doc and all values: nothing is copied
+
+int a = root["n"].as<int>();                      // throws if missing or no number
+int b = root["n"] | 0;                            // default if missing or no number
+std::optional<int> c = root["n"].try_as<int>();
+std::string s = root["name"].as<std::string>();   // decoded; as<std::string_view>() is the text as written, escapes included
+std::string buffer;
+std::string_view t = root["name"].decoded(buffer);
+bool there = root.contains("x");                  // also find("x"), is_valid(), is_string(), type_name() ...
+std::string deep = root.get("a").get("b").value_or("none");
+auto p = root.at("/items/0/sku");                 // JSON Pointer; root.at<"/items/0/sku">() at compile time
+
+for (const auto &[key, value] : root.items()) process(key, value);
+for (const auto &item : root["items"].elements()) process(item);
+
+root["n"] = 5;                                    // changes; throws if "n" does not exist
+root.set("new", 1);                               // changes or adds
+root["items"].push_back(std::vector{1, 2});       // anything that write() takes
+root.erase("old");
+root.merge_patch(R"({"a":null,"b":2})");          // RFC 7396
+bool ok = root.patch(R"([{"op":"add","path":"/v","value":2}])");   // RFC 6902
+std::string json_text = root.dump();              // dump(2) is indented, dump(buffer) replaces what is in buffer
+```
+
+- Parsing again into the same document ends all values and views from before. A `Value` keeps its document alive, not the text.
+- `[]` compares keys one after the other. Loop over `items()` or `elements()` instead of calling `[i]` in a loop.
+- `doc.reserve(bytes)` gets the memory in advance. `doc.share()` before many threads read one document makes that faster.
+
+## Errors
+
+`qbuem::parse_error` (text is not JSON; has `offset()`, `line()`, `column()`) derives from `std::runtime_error`, which everything else throws.
+`qbuem::format_error(e, text)` prints the line with a mark. There is no other exception type, except `std::bad_alloc`.
+
+## More functions
+
+```cpp
+qbuem::rfc8259::validate(body);                                  // throws, builds nothing
+auto relaxed = qbuem::parse_relaxed(doc, "[1,2,]");              // input that is not quite JSON
+auto prices = qbuem::query(root, "$.items[?@.price<10].sku");    // JSONPath, a vector of values
+std::string key = qbuem::canonicalize(body);                     // RFC 8785
+std::string delta = qbuem::diff(R"({"a":1})", R"({"a":2})");     // RFC 6902
+std::string after = qbuem::apply_patch(R"({"a":1})", delta);
+auto lines = qbuem::read_lines<std::vector<int>>("[1]\n[2]\n");  // NDJSON; write_lines() is the reverse
+std::string bytes = qbuem::cbor::encode(lines);                  // CBOR
+auto back = qbuem::cbor::decode<std::vector<std::vector<int>>>(bytes);
+```
+
+Macros for the whole program: `QBUEM_JSON_RELAXED` (accept what 1.16 accepted), `QBUEM_JSON_RAW_STRINGS` (do not decode escapes),
+`QBUEM_NEXUS_STRICT` (every `fuse` is `fuse_strict`).
+
+## Limits
+
+Nesting 1024. `parse`: text 4 GB, one string 64 MiB. Doubles are read to the nearest value and written as the shortest text; `1e400` becomes
+infinity; NaN and infinity are written as null. A rejected message costs microseconds, because C++ exceptions do.
