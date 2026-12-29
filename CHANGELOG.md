@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Scope: Linux (x86_64 / aarch64) and macOS (Apple Silicon), GCC and Clang.
 Windows/MSVC is intentionally unsupported by design.
 
-## [Unreleased]
+## [2.0.2] — 2026-12-30
 
 ### Security
 What a small input could do to a program that takes patches or paths from strangers. Documents alone were never affected.
